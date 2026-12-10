@@ -3,19 +3,43 @@ import {
   Background, Controls, Handle, Position, ReactFlow, ReactFlowProvider, SelectionMode, useReactFlow,
 } from '@xyflow/react'
 import {
-  checkStructure, contracts, editHistory, groupSelection, makeHistory, newNode, nodeIssues, ports,
-  redoHistory, removeSelection, undoHistory, withEdge,
+  canUseReference, checkStructure, contracts, editHistory, graphForRun, groupSelection, isCreative, makeHistory, newNode,
+  modelFor, nodeIssues, ports, redoHistory, referenceIssue, removeSelection, undoHistory, withEdge, writeCreation,
 } from './model.mjs'
+import { Creator, imageVersionOf, ParameterControls, quote } from './creator.jsx'
 
 const apiRoot = '/api/design-studio'
 const editKinds = Object.keys(contracts)
 const names = { text: '文本', prompt: '提示词', image: '图片', video: '视频', audio: '音频', reference: '参考图', media: '素材' }
 const emptySelection = () => ({ nodes: new Set(), edges: new Set() })
+const paidKinds = ['image', 'video']
+const liveTitle = (title, kind, available) => available && paidKinds.includes(kind) ? title.replace('（模拟）', '') : title
+const channelMessages = {
+  ready: '渠道已就绪 · 需确认才提交',
+  channel_missing: '还没配置渠道',
+  config_invalid: '渠道配置无效，请检查本地配置',
+  credential_missing: '宿主未读到渠道凭据',
+  models_missing: '本次运行缺少所需类型的模型',
+  offline_before_submit: '提交前连接不可用',
+  no_paid_nodes: '没有付费节点',
+}
+const phases = {
+  waiting: '等待上游', submitting: '正在提交', submission_unknown: '提交结果不明，不会重提',
+  remote_pending: '等待远端成片', progress_unavailable: '进度不可查', ready: '可取件',
+  download_error: '取件未成功，可再取原任务', invalid_reference: '参考图无法读取，未提交',
+  failed: '上游报告失败', completed: '已校验并保存',
+}
+const manualPhases = ['remote_pending', 'progress_unavailable', 'ready', 'download_error']
 const endpoint = connection => [
   { nodeId: connection.source, portId: connection.sourceHandle },
   { nodeId: connection.target, portId: connection.targetHandle },
 ]
 const candidateId = '00000000-0000-4000-8000-000000000000'
+const collapseKey = 'dsb-canvas.creator-collapsed.v1'
+const emptyCreation = () => ({ prompt: '', reference: null })
+const readCollapsed = () => {
+  try { return localStorage.getItem(collapseKey) === '1' } catch { return false }
+}
 
 async function request(route = '', data, extras = {}) {
   const response = await fetch(apiRoot + route, {
@@ -29,6 +53,7 @@ async function request(route = '', data, extras = {}) {
 }
 
 function CanvasNode({ data, selected }) {
+  const [opened, open] = useState(null)
   return <article className={`media-node ${selected ? 'is-selected' : ''} ${data.invalid ? 'is-invalid' : ''}`} aria-label={data.title}>
     <header>{data.title}</header>
     {data.summary && <small>{data.summary}</small>}
@@ -42,19 +67,33 @@ function CanvasNode({ data, selected }) {
         <Handle type="source" position={Position.Right} id={port.id} style={{ top: 10 }} />
         {names[port.id]} · {names[port.type]}
       </div>)}
+    {data.results?.versions.map((version, index) =>
+      version.source.kind === 'mock'
+        ? <small key={version.id}>模拟结果 · v{data.results.seq}</small>
+        : <div key={version.id} className="nodrag nowheel">
+        <button type="button" onClick={() => open(opened === version.id ? null : version.id)}>
+          {version.kind === 'video' ? '预览视频' : `预览图片 ${index + 1}`} · v{data.results.seq}
+        </button>
+        {opened === version.id && <Media version={version} />}
+      </div>)}
   </article>
 }
 const nodeTypes = { media: CanvasNode }
 
-function NodeSettings({ node, issue, versions, assetNames, edit, upload }) {
+function NodeSettings({ node, issue, versions, assetNames, edit, upload, liveAvailable, models }) {
   if (!node) return <p>点击一个节点编辑参数。按住 Shift 拖框可多选。</p>
   if (node.kind === 'group') return <p>编组里只能放未分组的节点。解组会保留节点位置和连线。</p>
   return <div className="settings">
-    <div className="inspector-title">{node.title}</div>
+    <div className="inspector-title">{liveTitle(node.title, node.kind, liveAvailable)}</div>
     {issue?.invalid && <p className="warn">{issue.invalid}</p>}
     {issue?.missing.length > 0 && <p className="warn">未接：{issue.missing.map(port => names[port]).join('、')}</p>}
-    {contracts[node.kind].fields.map(field => {
-      const value = node.params[field.id]
+    {isCreative(node) && <details className="advanced">
+      <summary>高级属性 · 参数镜像</summary>
+      <ParameterControls kind={node.kind} params={node.params} models={models[node.kind]}
+        onParam={(key, value) => edit(node.id, key, value)} area="属性" />
+    </details>}
+    {contracts[node.kind].fields.filter(field => !isCreative(node) || field.id === 'count').map(field => {
+      const value = node.params[field.id] ?? contracts[node.kind].defaults[field.id]
       const apply = next => edit(node.id, field.id, next)
       return <label key={field.id}>{field.label}
         {field.asset ?
@@ -74,6 +113,46 @@ function NodeSettings({ node, issue, versions, assetNames, edit, upload }) {
     {node.kind === 'import' && <label>从文件导入<input type="file" accept="image/png,image/jpeg,image/webp,audio/mpeg,audio/wav,video/mp4"
       onChange={event => { const file = event.target.files[0]; event.target.value = ''; if (file) void upload(file, node.id) }} /></label>}
   </div>
+}
+
+function RunHistory({ document, busy, act }) {
+  return <section><strong>运行记录 · {document.runs.length}</strong>
+    <ul className="asset-list">{document.runs.slice(-12).reverse().map(item => {
+      const revision = document.revisions.find(entry => entry.id === item.revisionId)
+      const steps = document.nodeRuns.filter(step => step.runId === item.id)
+      const outputs = steps.filter(step => step.inputs.media && !Object.keys(step.outputs).length && step.status === 'completed')
+        .map(step => {
+          const version = document.assetVersions.find(asset => asset.id === step.inputs.media.assetVersionId)
+          return <small key={step.id}>输出锁定素材版本：{version?.id.slice(0, 8)}</small>
+        })
+      if (item.mode === 'mock') return <li key={item.id}>模拟完成 · v{revision?.seq} · {steps.length} 个节点
+        {item.fallback && <small>{channelMessages[item.fallback]}</small>}
+        {outputs}
+      </li>
+      const completed = item.status === 'completed'
+      const canContinue = item.canContinue && item.status === 'running' && steps.some(step => step.execution?.phase === 'waiting' &&
+        (revision?.graph.edges.filter(edge => edge.target.nodeId === step.nodeId) ?? []).every(edge =>
+          steps.find(candidate => candidate.nodeId === edge.source.nodeId)?.status === 'completed'))
+      return <li key={item.id}>
+        {completed ? '真实运行完成' : item.status === 'blocked' ? '真实运行停在待处理状态' : '真实运行'} · v{revision?.seq}
+        {item.issue && <small>{item.issue}</small>}
+        {!completed && !item.canResume && <small>恢复原渠道配置后可查询或取件</small>}
+        {steps.filter(step => step.execution).map(step => {
+          const { execution } = step
+          return <div key={step.id} className="step" data-step-phase={execution.phase}>
+            <small>{execution.kind === 'video' ? '视频' : '图片'} · {execution.model} ·
+              {execution.phase === 'download_error' && !execution.hasRemote ? '产物未保存，远端没有可续取任务' : phases[execution.phase]}</small>
+            {item.canResume && execution.hasRemote && manualPhases.includes(execution.phase) && <>
+              {execution.kind === 'video' && <button disabled={busy} onClick={() => act(item.id, step.id, 'query')}>查询进度</button>}
+              <button disabled={busy} onClick={() => act(item.id, step.id, 'collect')}>手动取件</button>
+            </>}
+          </div>
+        })}
+        {canContinue && <button disabled={busy} onClick={() => act(item.id, null, 'continue')}>继续已确认的后续节点</button>}
+        {outputs}
+      </li>
+    })}</ul>
+  </section>
 }
 
 function Assets({ versions, assetNames, selected, select }) {
@@ -116,6 +195,11 @@ function Studio() {
   const [busy, setBusy] = useState(false)
   const [message, setMessage] = useState({ text: '正在加载本地项目…' })
   const [assetPreview, setAssetPreview] = useState(null)
+  const [approval, setApproval] = useState(null)
+  const [collapsed, setCollapsed] = useState(readCollapsed)
+  const [draftKind, setDraftKind] = useState('image')
+  const [draftCreation, setDraftCreation] = useState(emptyCreation)
+  const [draftParams, setDraftParams] = useState(() => ({ image: { ...contracts.image.defaults }, video: { ...contracts.video.defaults } }))
 
   const remember = useCallback(next => {
     historyRef.current = next
@@ -218,8 +302,11 @@ function Studio() {
   }
   function remove() {
     const chosen = selectedRef.current
-    commit(removeSelection(historyRef.current.present, chosen.nodes, chosen.edges))
-    choose(emptySelection())
+    const graph = removeSelection(historyRef.current.present, chosen.nodes, chosen.edges)
+    const broken = graph.nodes.filter(node => chosen.nodes.has(node.creation?.reference?.nodeId))
+    commit(graph)
+    if (broken.length) setMessage({ text: '引用的节点已被删除', error: true })
+    choose(broken.length === 1 ? { nodes: new Set([broken[0].id]), edges: new Set() } : emptySelection())
   }
   function group() {
     try {
@@ -274,6 +361,40 @@ function Studio() {
       setMessage({ text: '模拟运行完成，未请求任何模型。' })
     })
   }
+  function prepareGeneration() {
+    const graph = historyRef.current.present
+    const issues = Object.values(nodeIssues(graph, docRef.current.assetVersions))
+    if (!issues.length || issues.some(issue => issue.invalid || issue.missing.length)) {
+      setMessage({ text: '先添加节点并修复标红项，再确认提交', error: true })
+      return
+    }
+    setMessage({ text: '等待用户确认' })
+    setApproval({ id: globalThis.crypto.randomUUID(), graph, targetId: null,
+      configurationId: docRef.current.generation.configurationId })
+  }
+  function generate() {
+    void task(async () => {
+      if (approval.graph !== historyRef.current.present) throw new Error('图已经改变，请取消后重新确认')
+      const result = await save()
+      const receipt = await request('/confirm', {
+        revisionId: result.graph.headRevisionId, operationId: approval.id, targetNodeId: approval.targetId,
+        configurationId: approval.configurationId,
+      })
+      updateDocument(receipt.document)
+      setApproval(null)
+      const run = receipt.document.runs.find(item => item.id === receipt.runId)
+      setMessage({ text: run.mode === 'mock' ? `${channelMessages[run.fallback]}，只生成模拟结果`
+        : '本次运行已记录；视频请用右侧的查询或手动取件，不会自动轮询。' })
+    })
+  }
+  function act(runId, stepId, action) {
+    void task(async () => {
+      const result = await request('/action', { runId, stepId, action })
+      updateDocument(result.document)
+      const phase = result.document.nodeRuns.find(step => step.id === stepId)?.execution?.phase
+      setMessage({ text: phase ? phases[phase] : '已检查可继续的节点' })
+    })
+  }
   async function upload(file, nodeId) {
     await task(async () => {
       const result = await request(`/upload?name=${encodeURIComponent(file.name)}`, undefined,
@@ -290,16 +411,38 @@ function Studio() {
   const versions = document?.assetVersions ?? []
   const issues = useMemo(() => graph ? nodeIssues(graph, versions) : {}, [graph, versions])
   const assetNames = useMemo(() => new Map(document?.assets.map(asset => [asset.id, asset.name])), [document])
+  const liveAvailable = Boolean(document?.generation?.available)
+  const imageLive = liveAvailable && !!document.generation.models.image.length
+  const videoLive = liveAvailable && !!document.generation.models.video.length
+  const cardResults = useMemo(() => {
+    const results = new Map()
+    if (!document) return results
+    const byRun = new Map(document.runs.map(run => [run.id, run]))
+    const byRevision = new Map(document.revisions.map(revision => [revision.id, revision.seq]))
+    const byVersion = new Map(document.assetVersions.map(version => [version.id, version]))
+    for (const step of document.nodeRuns) {
+      const run = byRun.get(step.runId)
+      if (step.execution?.phase !== 'completed' && !(step.status === 'completed' && run?.mode === 'mock')) continue
+      const values = step.outputs.images ?? [step.outputs.video ?? step.outputs.image]
+      const versions = values.map(value => byVersion.get(value?.assetVersionId)).filter(Boolean)
+      if (versions.length) results.set(step.nodeId, { versions, seq: byRevision.get(run?.revisionId) })
+    }
+    return results
+  }, [document])
   const nodes = useMemo(() => (graph?.nodes ?? []).map(node => {
-    const base = { id: node.id, position: drag.get(node.id) ?? node.position, selected: selection.nodes.has(node.id), deletable: false }
+    // 保留画布测量值，运行状态替换渲染数据时节点仍可见。
+    const base = { id: node.id, position: drag.get(node.id) ?? node.position, selected: selection.nodes.has(node.id),
+      measured: flow.getInternalNode(node.id)?.measured, deletable: false }
     if (node.kind === 'group') return { ...base, type: 'group', style: node.params, className: 'group-box', ariaLabel: '编组' }
     const issue = issues[node.id]
-    const summary = node.kind === 'text' ? node.params.text.slice(0, 44)
+    const summary = node.creation ? node.creation.prompt.slice(0, 62)
+      : node.kind === 'text' ? node.params.text.slice(0, 44)
       : node.kind === 'import' ? assetNames.get(versions.find(item => item.id === node.params.assetVersionId)?.assetId)
         : null
     return { ...base, type: 'media', parentId: node.parentId ?? undefined,
-      data: { title: node.title, summary, ...ports(node, versions), missing: issue.missing, invalid: Boolean(issue.invalid || issue.missing.length) } }
-  }), [graph, drag, selection, issues, versions, assetNames])
+      data: { title: liveTitle(node.title, node.kind, node.kind === 'image' ? imageLive : videoLive), summary, ...ports(node, versions),
+        results: cardResults.get(node.id), missing: issue.missing, invalid: Boolean(issue.invalid || issue.missing.length) } }
+  }), [graph, drag, selection, issues, versions, assetNames, imageLive, videoLive, cardResults, flow])
   const edges = useMemo(() => (graph?.edges ?? []).map(edge => ({
     id: edge.id, source: edge.source.nodeId, sourceHandle: edge.source.portId, target: edge.target.nodeId,
     targetHandle: edge.target.portId, selected: selection.edges.has(edge.id), deletable: false,
@@ -307,17 +450,96 @@ function Studio() {
 
   if (!graph) return <div className="loading" role="status">{message.text}</div>
   const active = graph.nodes.find(node => selection.nodes.size === 1 && selection.nodes.has(node.id))
+  const target = isCreative(active) ? active : null
+  const selectionError = target || (!selection.nodes.size && !selection.edges.size) ? null
+    : '请只选中一个图片或视频节点；清除选区后可新建。'
+  const kind = target?.kind ?? draftKind
+  const params = target?.params ?? draftParams[kind]
+  const models = document.generation.models
+  const legacySource = portId => graph.nodes.find(node => graph.edges.some(edge =>
+    edge.target.nodeId === target?.id && edge.target.portId === portId && edge.source.nodeId === node.id))
+  const legacyPrompt = target && !target.creation ? legacySource('prompt') : null
+  const legacyReference = target && !target.creation ? legacySource('reference') : null
+  const creation = target?.creation ?? (target ? {
+    prompt: legacyPrompt?.params.text ?? '',
+    reference: legacyReference ? {
+      nodeId: legacyReference.id,
+      assetVersionId: imageVersionOf(legacyReference, cardResults, versions)?.id ?? null,
+      label: legacyReference.title,
+    } : null,
+  } : draftCreation)
+  const imageReferences = !imageLive || document.generation.imageReferences
+  const refError = referenceIssue(creation.reference, kind, graph, versions, target?.id) ||
+    (kind === 'image' && creation.reference && !imageReferences ? '当前图片协议未开放参考图，请移除参考' : null)
+  const updateCreation = value => {
+    if (target) commit(writeCreation(historyRef.current.present, target.id, value))
+    else setDraftCreation(value)
+  }
+  async function uploadReference(file) {
+    await task(async () => {
+      if (file.size > 7 * 1024 * 1024 || !['image/png', 'image/jpeg', 'image/webp'].includes(file.type))
+        throw new Error('参考图须为 PNG、JPEG 或 WebP，不超过 7 MiB')
+      const loaded = await request(`/upload?name=${encodeURIComponent(file.name)}`, undefined,
+        { method: 'POST', headers: { 'content-type': 'application/octet-stream' }, body: file })
+      updateDocument(loaded.document)
+      const version = loaded.document.assetVersions.find(item => item.id === loaded.versionId)
+      if (!canUseReference(version)) throw new Error('文件内容不是可用的参考图')
+      updateCreation({ ...creation, reference: { nodeId: null, assetVersionId: version.id, label: file.name.slice(0, 180) } })
+    })
+  }
+  function createFromBar() {
+    if (busyRef.current || selectionError || approval) return
+    const issue = refError || (!creation.prompt.trim() && '请填写提示词') || contracts[kind].validate(params, versions)
+    if (issue) { setMessage({ text: issue, error: true }); return }
+    let node = target
+    let next = historyRef.current.present
+    if (!node) {
+      const rect = boundsRef.current.getBoundingClientRect()
+      const center = flow.screenToFlowPosition({ x: rect.left + rect.width / 2 - 92, y: rect.top + rect.height / 2 - 55 })
+      const slots = [[0, 0], [225, 0], [-225, 0], [0, -155], [0, 155], [225, -155], [-225, -155]]
+      const position = slots.map(([dx, dy]) => ({ x: center.x + dx, y: center.y + dy })).find(point =>
+        !next.nodes.some(item => !item.parentId && item.kind !== 'group' &&
+          Math.abs(item.position.x - point.x) < 200 && Math.abs(item.position.y - point.y) < 110)) ?? center
+      node = { ...newNode(kind, position), params: { ...params } }
+      next = { ...next, nodes: [...next.nodes, node] }
+    }
+    if (!commit(writeCreation(next, node.id, creation))) return
+    choose({ nodes: new Set([node.id]), edges: new Set() })
+    if (!target) setDraftCreation(emptyCreation())
+    setMessage({ text: '等待用户确认' })
+    setApproval({ id: globalThis.crypto.randomUUID(), graph: historyRef.current.present, targetId: node.id,
+      configurationId: docRef.current.generation.configurationId })
+  }
+  function rememberCollapse(value) {
+    setCollapsed(value)
+    try { localStorage.setItem(collapseKey, value ? '1' : '0') } catch {}
+  }
+  const nodeChoices = graph.nodes.filter(node => node.id !== target?.id).map(node => {
+    const label = liveTitle(node.title, node.kind, node.kind === 'image' ? imageLive : videoLive)
+    const version = imageVersionOf(node, cardResults, versions)
+    return { id: node.id, label, hint: node.creation?.prompt.slice(0, 24) || node.id.slice(0, 8),
+      reference: version ? { nodeId: node.id, assetVersionId: version.id, label } : null,
+      reason: version ? null : '没有已落盘的可用图片' }
+  })
+  const assetChoices = versions.filter(canUseReference).map(version => {
+    const label = assetNames.get(version.assetId)
+    return { id: version.id, label: `${label} · v${version.seq}`, reference: { nodeId: null, assetVersionId: version.id, label } }
+  })
+  const paidNodes = approval ? graphForRun(approval.graph, approval.targetId)?.nodes.filter(isCreative) ?? [] : []
+  const canSubmit = liveAvailable && paidNodes.length > 0 && paidNodes.every(node => models[node.kind].length > 0)
+  const staleModel = canSubmit && paidNodes.some(node => !modelFor(models, node.kind, node.params))
   const dirty = JSON.stringify(graph) !== JSON.stringify(document.graph.draft)
   return <div className="studio" onKeyDown={keys}>
     <header className="toolbar">
-      <div className="brand">设计模式 <small>本地工作台 · 模拟</small></div>
-      <div className="action-row">{editKinds.map(kind => <button key={kind} disabled={busy} onClick={() => add(kind)}>＋ {contracts[kind].title}</button>)}</div>
+      <div className="brand">设计模式 <small>{channelMessages[document.generation.state]}{!liveAvailable && ' · 仅模拟'}</small></div>
+      <div className="action-row">{editKinds.map(kind => <button key={kind} disabled={busy} onClick={() => add(kind)}>＋ {liveTitle(contracts[kind].title, kind, kind === 'image' ? imageLive : videoLive)}</button>)}</div>
       <div className="action-row">
         <button onClick={back} disabled={busy || !history.past.length}>撤销</button><button onClick={forward} disabled={busy || !history.future.length}>重做</button>
         <button onClick={group} disabled={busy || selection.nodes.size < 2}>编组</button>
         <button onClick={ungroup} disabled={busy || !graph.nodes.some(node => node.kind === 'group' && selection.nodes.has(node.id))}>解组</button>
         <button onClick={remove} disabled={busy || !selection.nodes.size && !selection.edges.size}>删除选中</button>
         <button className="primary" onClick={saveOnly} disabled={busy}>保存</button>
+        <button className="primary" onClick={prepareGeneration} disabled={busy}>确认生成</button>
         <button className="primary" onClick={run} disabled={busy}>模拟运行</button>
         <button disabled={busy} onClick={() => {
           if (dirty && !globalThis.confirm('从磁盘重载会丢弃当前未保存的编辑，继续吗？')) return
@@ -336,23 +558,42 @@ function Studio() {
           minZoom={0.15} maxZoom={3}>
           <Background gap={20} /><Controls showInteractive={false} />
         </ReactFlow>
+        <Creator collapsed={collapsed} onCollapse={rememberCollapse} targetKey={target?.id ?? 'draft'}
+          lockedKind={target?.kind} selectionError={selectionError} kind={kind} params={params} models={models}
+          imageReferences={imageReferences} liveAvailable={liveAvailable}
+          creation={creation} changeCreation={updateCreation} changeKind={setDraftKind} referenceError={refError}
+          changeParam={(key, value) => target ? edit(target.id, key, value) :
+            setDraftParams(current => ({ ...current, [kind]: { ...current[kind], [key]: value } }))}
+          nodes={nodeChoices} assets={assetChoices} uploadReference={uploadReference} onCreate={createFromBar} busy={busy} />
       </div>
       <aside className="inspector">
         <fieldset disabled={busy} key={active?.id ?? 'no-node'}>
-          <NodeSettings node={active} issue={issues[active?.id]} versions={versions} assetNames={assetNames} edit={edit} upload={upload} />
+          <NodeSettings node={active} issue={issues[active?.id]} versions={versions} assetNames={assetNames}
+            edit={edit} upload={upload} liveAvailable={active?.kind === 'image' ? imageLive : videoLive} models={models} />
+          {(legacyPrompt || legacyReference) && <small>用创作条编辑后，该节点改用内置提示词和参考图，原输入线可通过撤销恢复。</small>}
         </fieldset>
         <Assets versions={versions} assetNames={assetNames} selected={assetPreview} select={setAssetPreview} />
-        <section><strong>运行记录 · {document.runs.length}</strong>
-          <ul className="asset-list">{document.runs.slice(-10).reverse().map(item =>
-            <li key={item.id}>
-              模拟完成 · v{document.revisions.find(revision => revision.id === item.revisionId)?.seq} · {document.nodeRuns.filter(step => step.runId === item.id).length} 个节点
-              {document.nodeRuns.filter(step => step.runId === item.id && !Object.keys(step.outputs).length && step.inputs.media).map(step => {
-                const version = versions.find(candidate => candidate.id === step.inputs.media.assetVersionId)
-                return <small key={step.id}>交付目标：{assetNames.get(version?.assetId)} · {version?.id.slice(0, 8)}</small>
-              })}
-            </li>)}</ul>
-        </section>
+        <RunHistory document={document} busy={busy} act={act} />
       </aside>
     </div>
+    {approval && <div className="approval-backdrop"><section className="approval" role="dialog" aria-label="确认渠道生成">
+      <strong>确认本次运行</strong>
+      <p>最多提交 {canSubmit && !staleModel ? paidNodes.length : 0} 个付费节点，每节点仅提交一次。
+        {!canSubmit && ' 本次只生成模拟结果。'}</p>
+      {staleModel && <p className="warn">所选模型已不在渠道配置里，请重新选择。</p>}
+      <ul>{paidNodes.map(node => {
+        const model = modelFor(models, node.kind, node.params)
+        return <li key={node.id}>{liveTitle(node.title, node.kind, canSubmit)} · {model?.id ?? node.params.modelId ?? '未配置模型'} ·
+          {node.kind === 'video' ? ` ${node.params.duration} 秒 / ${node.params.resolution}` : ` 不适用秒数 / ${node.params.size}`} ·
+          {canSubmit ? ` ${quote(node.kind, node.params, model)}` : ' 模拟'}</li>
+      })}</ul>
+      {canSubmit && <small>预估按本地配置的人民币单价计算，实扣以渠道账单为准。</small>}
+      {canSubmit && (paidNodes.some(node => node.creation?.reference) ||
+        approval.graph.edges.some(edge => edge.target.portId === 'reference' && paidNodes.some(node => node.id === edge.target.nodeId))) &&
+        <p>确认后，受支持的参考图会从本机发送到已配置的渠道。</p>}
+      {message.error && <p className="warn" role="alert">{message.text}</p>}
+      <button type="button" disabled={busy} onClick={() => setApproval(null)}>取消</button>
+      <button className="primary" type="button" disabled={busy || staleModel} onClick={generate}>确认提交</button>
+    </section></div>}
   </div>
 }

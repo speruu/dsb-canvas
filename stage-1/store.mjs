@@ -1,11 +1,16 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { mkdir, open, readFile, rename, rm } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
-import { checkStructure, contracts, emptyGraph, nodeIssues, orderGraph, uuid } from './model.mjs'
+import { fingerprint } from './channel.mjs'
+import { checkStructure, contracts, creationInputs, emptyGraph, graphForRun, nodeIssues, orderGraph, uuid } from './model.mjs'
 
 const timestamp = () => new Date().toISOString()
 export const uploadLimit = 20 * 1024 * 1024
 const documentLimit = 32 * 1024 * 1024
+// 旧标签和旧取件地址的摘要只用于识别迁移，不用于构造请求地址。
+const legacyKind = '0906d2f9ae88923306f24048bb0ee997'
+const legacyChannel = 'b8ca06fa9f29534e1fc97825657bba96'
+const isLegacy = value => typeof value === 'string' && fingerprint(value) === legacyKind
 
 export function failure(status, message) {
   return Object.assign(new Error(message), { status })
@@ -49,7 +54,7 @@ function sniff(bytes) {
   throw failure(415, '不识别该文件；支持 PNG、JPEG、WebP、WAV、MP3、MP4')
 }
 
-function addAsset(document, { name, kind, mediaType, bytes, digest, source }) {
+export function addAsset(document, { name, kind, mediaType, bytes, digest, source }) {
   const projectId = document.project.id
   const createdAt = timestamp()
   const asset = { id: randomUUID(), projectId, name, kind, createdAt }
@@ -67,6 +72,14 @@ function checkedDocument(document) {
       document.graph.projectId !== document.project.id || !Number.isSafeInteger(document.graph.draftSeq) ||
       !['revisions', 'assets', 'assetVersions', 'runs', 'nodeRuns'].every(key => Array.isArray(document[key])) ||
       checkStructure(document.graph.draft, document.assetVersions)) throw new Error('状态文件损坏或版本不支持')
+  for (const run of document.runs) {
+    if (!isLegacy(run.mode)) continue
+    run.mode = 'live'
+    run.channelId = legacyChannel
+  }
+  for (const version of document.assetVersions) {
+    if (isLegacy(version.source?.kind)) version.source.kind = 'live'
+  }
   return document
 }
 
@@ -100,6 +113,17 @@ export function createStore(dataRoot) {
   }
   return {
     read: () => schedule(async () => structuredClone(await load())),
+    transact: change => schedule(async () => {
+      const next = structuredClone(await load())
+      const writeOutput = async (kind, name, nodeRunId, { bytes, mediaType }) => {
+        const digest = createHash('sha256').update(bytes).digest('hex')
+        await replaceFile(join(blobs, digest), bytes)
+        return addAsset(next, { name, kind, mediaType, bytes: bytes.length, digest, source: { kind: 'live', nodeRunId } })
+      }
+      const result = await change(next, writeOutput)
+      await commit(next)
+      return structuredClone(result)
+    }),
     save: ({ draftSeq, graph } = {}) => schedule(async () => {
       const current = await load()
       if (draftSeq !== current.graph.draftSeq) throw failure(409, '保存冲突：磁盘上有更新版本，当前编辑没有被覆盖')
@@ -135,19 +159,27 @@ export function createStore(dataRoot) {
       if (!version?.sha256 || !/^[0-9a-f]{64}$/.test(version.sha256)) throw failure(404, '找不到真实素材文件')
       return { version: structuredClone(version), filePath: join(blobs, version.sha256) }
     }),
-    run: revisionId => schedule(async () => {
+    run: (revisionId, { operationId, fallback, targetNodeId = null } = {}) => schedule(async () => {
       const next = structuredClone(await load())
+      const existing = operationId && next.runs.find(item => item.id === operationId)
+      if (existing && (existing.revisionId !== revisionId || (existing.targetNodeId ?? null) !== targetNodeId))
+        throw failure(409, '确认与图版本或目标不匹配')
+      if (existing && existing.status !== 'preflight') return { runId: existing.id, document: next }
       const revision = next.revisions.find(item => item.id === revisionId && item.projectId === next.project.id && item.graphId === next.graph.id)
       if (!revision) throw failure(404, '找不到已保存的图版本')
-      const { graph } = revision
-      const problem = checkStructure(graph, next.assetVersions)
+      const graph = graphForRun(revision.graph, targetNodeId)
+      if (!graph) throw failure(400, '创作目标不存在或不是生图／生视频节点')
+      const problem = checkStructure(revision.graph, next.assetVersions)
       if (problem) throw failure(400, problem)
-      const issues = nodeIssues(graph, next.assetVersions)
+      const issues = nodeIssues(graph, next.assetVersions, revision.graph)
+      const invalid = Object.values(issues).find(issue => issue.invalid)
+      if (invalid) throw failure(400, invalid.invalid)
       if (Object.values(issues).some(issue => issue.invalid || issue.missing.length) || !Object.keys(issues).length)
         throw failure(400, '图为空或存在未接必填端口／无效参数')
       const run = {
-        id: randomUUID(), projectId: next.project.id, graphId: next.graph.id, revisionId, status: 'completed',
-        mode: 'mock', createdAt: timestamp(), finishedAt: null,
+        id: operationId ?? randomUUID(), projectId: next.project.id, graphId: next.graph.id, revisionId, status: 'completed',
+        mode: 'mock', createdAt: existing?.createdAt ?? timestamp(), finishedAt: null,
+        ...(targetNodeId ? { targetNodeId } : {}), ...(fallback ? { fallback } : {}),
       }
       const byId = new Map(graph.nodes.map(node => [node.id, node]))
       const incoming = new Map()
@@ -162,8 +194,8 @@ export function createStore(dataRoot) {
         const nodeRun = {
           id: randomUUID(), projectId: next.project.id, runId: run.id, nodeId, status: 'completed', inputs: {}, outputs: {},
         }
-        nodeRun.inputs = Object.fromEntries((incoming.get(nodeId) ?? []).map(edge =>
-          [edge.target.portId, outputsByNode.get(edge.source.nodeId)[edge.source.portId]]))
+        nodeRun.inputs = { ...Object.fromEntries((incoming.get(nodeId) ?? []).map(edge =>
+          [edge.target.portId, outputsByNode.get(edge.source.nodeId)[edge.source.portId]])), ...creationInputs(node) }
         if (node.kind === 'text') nodeRun.outputs.text = { kind: 'text', text: node.params.text }
         if (node.kind === 'import') {
           const version = next.assetVersions.find(item => item.id === node.params.assetVersionId)
@@ -179,7 +211,8 @@ export function createStore(dataRoot) {
         next.nodeRuns.push(nodeRun)
       }
       run.finishedAt = timestamp()
-      next.runs.push(run)
+      if (existing) next.runs[next.runs.indexOf(existing)] = run
+      else next.runs.push(run)
       await commit(next)
       return { runId: run.id, document: structuredClone(next) }
     }),

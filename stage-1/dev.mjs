@@ -4,6 +4,9 @@ import { fileURLToPath } from 'node:url'
 import { pipeline } from 'node:stream/promises'
 import { build } from 'esbuild'
 import { createStore, failure, uploadLimit } from './store.mjs'
+import { createGeneration } from './generation.mjs'
+import { loadChannel } from './channel.mjs'
+import { createProvider } from './provider.mjs'
 
 const stageRoot = new URL('./', import.meta.url)
 const routeRoot = '/api/design-studio'
@@ -11,7 +14,7 @@ const bodyLimit = 2 * 1024 * 1024
 const loopback = [127, 0, 0, 1].join('.')
 const html = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>设计模式 · 阶段 1 本地工作台</title>
+<title>设计模式 · 本地工作台</title>
 <style>html,body{height:100%;margin:0}#design-studio-app{display:block;height:100%}</style>
 </head><body><div id="design-studio-app"></div><script type="module" src="/board.mjs"></script></body></html>`
 
@@ -45,7 +48,10 @@ const json = (response, status, value) => {
   response.end(JSON.stringify(value))
 }
 
-export async function startDevServer({ port = 4179, dataRoot = fileURLToPath(new URL('.data/', stageRoot)) } = {}) {
+export async function startDevServer({
+  port = 4179, dataRoot = fileURLToPath(new URL('.data/', stageRoot)), adapter,
+  configFile = new URL('../config.local.json', stageRoot),
+} = {}) {
   const bundled = await build({
     entryPoints: [fileURLToPath(new URL('entry.jsx', stageRoot))],
     bundle: true, write: false, minify: true, format: 'esm', target: 'chrome130',
@@ -53,6 +59,7 @@ export async function startDevServer({ port = 4179, dataRoot = fileURLToPath(new
   })
   const board = bundled.outputFiles[0].contents
   const store = createStore(dataRoot)
+  const generation = createGeneration(store, adapter ?? createProvider({ channel: await loadChannel(configFile) }))
   await store.read()
   const server = createServer(async (request, response) => {
     response.setHeader('cache-control', 'no-store')
@@ -76,31 +83,56 @@ export async function startDevServer({ port = 4179, dataRoot = fileURLToPath(new
           response.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8' })
           return response.end(board)
         }
-        if (url.pathname === routeRoot) return json(response, 200, await store.read())
+        if (url.pathname === routeRoot) return json(response, 200, generation.view(await store.read()))
         if (url.pathname === routeRoot + '/media') {
           const { filePath, version } = await store.getMedia(url.searchParams.get('id'))
-          response.writeHead(200, { 'content-type': version.mediaType, 'content-length': version.byteLength })
+          const headers = { 'content-type': version.mediaType, 'content-length': version.byteLength, 'accept-ranges': 'bytes' }
+          const range = request.headers.range
+          if (range) {
+            const match = /^bytes=(\d+)-(\d*)$/.exec(range)
+            const start = Number(match?.[1])
+            const end = Math.min(Number(match?.[2] || version.byteLength - 1), version.byteLength - 1)
+            if (!match || !Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start > end) {
+              response.writeHead(416, { 'content-range': `bytes */${version.byteLength}` })
+              return response.end()
+            }
+            response.writeHead(206, { ...headers, 'content-length': end - start + 1,
+              'content-range': `bytes ${start}-${end}/${version.byteLength}` })
+            return await pipeline(createReadStream(filePath, { start, end }), response)
+          }
+          response.writeHead(200, headers)
           return await pipeline(createReadStream(filePath), response)
         }
       }
       if (request.method === 'POST') {
-        if (url.pathname === routeRoot + '/save') return json(response, 200, await store.save(await readJson(request)))
+        if (url.pathname === routeRoot + '/save') return json(response, 200, generation.view(await store.save(await readJson(request))))
         if (url.pathname === routeRoot + '/run') {
           const { revisionId } = await readJson(request)
-          return json(response, 200, await store.run(revisionId))
+          const payload = await store.run(revisionId)
+          return json(response, 200, { ...payload, document: generation.view(payload.document) })
+        }
+        if (url.pathname === routeRoot + '/confirm') {
+          const { revisionId, operationId, targetNodeId, configurationId } = await readJson(request)
+          generation.checkConfiguration(configurationId)
+          return json(response, 200, await generation.confirm(revisionId, operationId, targetNodeId))
+        }
+        if (url.pathname === routeRoot + '/action') {
+          const { runId, stepId, action } = await readJson(request)
+          return json(response, 200, await generation.act(runId, stepId, action))
         }
         if (url.pathname === routeRoot + '/upload') {
           if (request.headers['content-type'] !== 'application/octet-stream') throw failure(415, '需要二进制文件')
           const bytes = await boundedRead(request, uploadLimit)
-          return json(response, 201, await store.importFile(url.searchParams.get('name') ?? '', bytes))
+          const payload = await store.importFile(url.searchParams.get('name') ?? '', bytes)
+          return json(response, 201, { ...payload, document: generation.view(payload.document) })
         }
       }
       if (request.method === 'GET' && url.pathname === '/favicon.ico') { response.writeHead(204); return response.end() }
       return json(response, 404, { error: '找不到该入口' })
     } catch (error) {
       if (response.headersSent) return response.destroy()
-      if (!error.status) console.error(error)
-      return json(response, error.status ?? 500, { error: error.status ? error.message : '本地项目读写失败，请检查终端日志' })
+      if (!error.status) console.error('[design-studio] 本地请求处理失败')
+      return json(response, error.status ?? 500, { error: error.status ? error.message : '本地项目读写失败' })
     }
   })
   await new Promise((accept, reject) => {
@@ -116,5 +148,5 @@ export async function startDevServer({ port = 4179, dataRoot = fileURLToPath(new
 
 if (import.meta.main) {
   const instance = await startDevServer()
-  console.log(`阶段 1 本地工作台：${instance.url}（不连接模型，不写 DS Bot profile）`)
+  console.log(`本地工作台：${instance.url}（不写 DS Bot profile）`)
 }

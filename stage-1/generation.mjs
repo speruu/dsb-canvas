@@ -1,0 +1,323 @@
+import { randomUUID } from 'node:crypto'
+import { readFile } from 'node:fs/promises'
+import { checkStructure, creationInputs, graphForRun, modelFor, nodeIssues, orderGraph, uuid } from './model.mjs'
+import { addAsset, failure } from './store.mjs'
+
+const clock = () => new Date().toISOString()
+const paid = node => node.kind === 'image' || node.kind === 'video'
+const recoverable = new Set(['remote_pending', 'progress_unavailable', 'ready', 'download_error'])
+const maxImageReferenceBytes = 7 * 1024 * 1024
+
+function requireRun(document, runId) {
+  const run = document.runs.find(item => item.id === runId && item.projectId === document.project.id && item.mode === 'live')
+  if (!run) throw failure(404, '找不到这次真实运行')
+  return run
+}
+
+function requireGraph(document, revisionId, targetNodeId = null) {
+  const revision = document.revisions.find(item => item.id === revisionId && item.projectId === document.project.id && item.graphId === document.graph.id)
+  if (!revision) throw failure(404, '找不到已保存的图版本')
+  const problem = checkStructure(revision.graph, document.assetVersions)
+  if (problem) throw failure(400, problem)
+  const graph = graphForRun(revision.graph, targetNodeId)
+  if (!graph) throw failure(400, '创作目标不存在或不是生图／生视频节点')
+  const issues = Object.values(nodeIssues(graph, document.assetVersions, revision.graph))
+  const invalid = issues.find(issue => issue.invalid)
+  if (invalid) throw failure(400, invalid.invalid)
+  if (!issues.length || issues.some(issue => issue.missing.length)) throw failure(400, '请先修复图中的红色项目')
+  return graph
+}
+
+function stepsFor(document, runId) {
+  return document.nodeRuns.filter(item => item.runId === runId && item.projectId === document.project.id)
+}
+
+function updateRun(document, run) {
+  const steps = stepsFor(document, run.id)
+  if (steps.some(step => step.status === 'failed')) run.status = 'blocked'
+  else if (steps.every(step => step.status === 'completed')) {
+    run.status = 'completed'
+    run.finishedAt ??= clock()
+  } else run.status = 'running'
+}
+
+export function createGeneration(store, adapter) {
+  const actions = new Map()
+  const submissions = new Set()
+  const preflights = new Set()
+  function once(runId, work) {
+    if (actions.has(runId)) return actions.get(runId)
+    const operation = Promise.resolve().then(work).finally(() => {
+      if (actions.get(runId) === operation) actions.delete(runId)
+    })
+    actions.set(runId, operation)
+    return operation
+  }
+
+  function view(document) {
+    return {
+      ...document,
+      generation: { state: adapter.state(), available: adapter.available(), models: adapter.models,
+        imageReferences: adapter.imageReferences, configurationId: adapter.configurationId() },
+      runs: document.runs.map(({ channelId, configurationId, ...run }) => {
+        if (run.mode === 'live') {
+          run.canResume = !!channelId && channelId === adapter.channelId
+          run.canContinue = run.canResume && configurationId === adapter.configurationId() && adapter.available()
+        }
+        return run.status === 'preflight' && !preflights.has(run.id)
+          ? { ...run, status: 'blocked', issue: '确认过程已中断；未启动的新节点不会自动提交' } : run
+      }),
+      nodeRuns: document.nodeRuns.map(step => {
+        if (!step.execution) return step
+        const { remoteId, indexes, ...execution } = step.execution
+        if (!submissions.has(step.id) && execution.phase === 'submitting') execution.phase = 'submission_unknown'
+        return { ...step, execution: { ...execution, hasRemote: Boolean(remoteId) } }
+      }),
+    }
+  }
+  async function result(runId) {
+    return { runId, document: view(await store.read()) }
+  }
+  async function patchStep(runId, stepId, change) {
+    return store.transact(document => {
+      const run = requireRun(document, runId)
+      const step = stepsFor(document, runId).find(item => item.id === stepId)
+      if (!step) throw failure(404, '找不到节点运行记录')
+      change(step)
+      updateRun(document, run)
+      return step
+    })
+  }
+  async function take(runId, step) {
+    const { remoteId, kind, indexes } = step.execution
+    let media
+    try {
+      media = []
+      for (const index of indexes) media.push(await adapter.content(remoteId, kind, index))
+    } catch (error) {
+      await patchStep(runId, step.id, next => {
+        next.execution.phase = error.status === 409 ? 'remote_pending' : 'download_error'
+      })
+      return
+    }
+    await saveMedia(runId, step, media)
+  }
+  async function saveMedia(runId, step, media) {
+    const { kind } = step.execution
+    try {
+      await store.transact(async (document, writeOutput) => {
+        const run = requireRun(document, runId)
+        const next = stepsFor(document, runId).find(item => item.id === step.id)
+        if (next.status === 'completed') return
+        const versions = []
+        for (const [index, entry] of media.entries()) {
+          const name = kind === 'image' ? `生成图片 ${index + 1}` : '生成视频'
+          versions.push(await writeOutput(kind, name, step.id, entry))
+        }
+        const values = versions.map(version => ({ kind, assetVersionId: version.id }))
+        next.outputs[kind] = values[0]
+        if (kind === 'image') next.outputs.images = values
+        next.execution.phase = 'completed'
+        next.status = 'completed'
+        updateRun(document, run)
+      })
+    } catch {
+      await patchStep(runId, step.id, next => { next.execution.phase = 'download_error' })
+    }
+  }
+
+  async function local(runId, node, stepId, inputs) {
+    await store.transact(document => {
+      const run = requireRun(document, runId)
+      const step = stepsFor(document, runId).find(item => item.id === stepId)
+      step.inputs = inputs
+      if (node.kind === 'text') step.outputs.text = { kind: 'text', text: node.params.text }
+      if (node.kind === 'import') {
+        const version = document.assetVersions.find(item => item.id === node.params.assetVersionId)
+        step.outputs.media = { kind: version.kind, assetVersionId: version.id }
+      }
+      if (node.kind === 'speech') {
+        const version = addAsset(document, { name: '语音（模拟）', kind: 'audio', mediaType: null, bytes: 0,
+          digest: null, source: { kind: 'mock', nodeRunId: step.id } })
+        step.outputs.audio = { kind: 'audio', assetVersionId: version.id }
+      }
+      step.status = 'completed'
+      updateRun(document, run)
+    })
+  }
+
+  async function submit(runId, node, step, inputs) {
+    let reference
+    if (node.kind === 'image' && inputs.reference) {
+      try {
+        const { version, filePath } = await store.getMedia(inputs.reference.assetVersionId)
+        if (version.kind !== 'image' || version.byteLength > maxImageReferenceBytes) throw failure(400, '参考图超过传输限制')
+        const bytes = await readFile(filePath)
+        if (!bytes.length || bytes.length > maxImageReferenceBytes) throw failure(400, '参考图超过传输限制')
+        reference = { mediaType: version.mediaType, bytes }
+      } catch {
+        await patchStep(runId, step.id, next => {
+          next.status = 'failed'
+          next.execution.phase = 'invalid_reference'
+        })
+        return
+      }
+    }
+    submissions.add(step.id)
+    try {
+      await patchStep(runId, step.id, next => {
+        next.inputs = inputs
+        next.status = 'active'
+        next.execution.phase = 'submitting'
+        next.execution.submittedAt = clock()
+      })
+      let receipt
+      try {
+        receipt = node.kind === 'image'
+          ? await adapter.submitImage({ model: step.execution.model, prompt: inputs.prompt.text,
+            size: node.params.size, count: node.params.count ?? 1, reference })
+          : { taskId: await adapter.submitVideo({ ...node.params, model: step.execution.model, prompt: inputs.prompt.text }), indexes: [0] }
+      } catch {
+        await patchStep(runId, step.id, next => { next.execution.phase = 'submission_unknown' })
+        return
+      }
+      if (receipt.media) {
+        await saveMedia(runId, step, receipt.media)
+        return
+      }
+      const recorded = await patchStep(runId, step.id, next => {
+        next.execution.remoteId = receipt.taskId
+        next.execution.indexes = receipt.indexes
+        next.execution.phase = node.kind === 'image' ? 'ready' : 'remote_pending'
+      })
+      if (node.kind === 'image') await take(runId, recorded)
+    } finally {
+      submissions.delete(step.id)
+    }
+  }
+
+  async function advance(runId, allowPaid) {
+    const initial = await store.read()
+    const run = requireRun(initial, runId)
+    const graph = requireGraph(initial, run.revisionId, run.targetNodeId)
+    const byId = new Map(graph.nodes.map(node => [node.id, node]))
+    const incoming = new Map()
+    for (const edge of graph.edges) incoming.set(edge.target.nodeId, [...(incoming.get(edge.target.nodeId) ?? []), edge])
+    for (const nodeId of orderGraph(graph)) {
+      const document = await store.read()
+      const steps = new Map(stepsFor(document, runId).map(step => [step.nodeId, step]))
+      const node = byId.get(nodeId)
+      const step = steps.get(nodeId)
+      if (!step || step.status !== 'waiting' || (paid(node) && !allowPaid)) continue
+      const dependencies = incoming.get(nodeId) ?? []
+      if (dependencies.some(edge => steps.get(edge.source.nodeId)?.status !== 'completed')) continue
+      const inputs = { ...Object.fromEntries(dependencies.map(edge =>
+        [edge.target.portId, steps.get(edge.source.nodeId).outputs[edge.source.portId]])), ...creationInputs(node) }
+      if (paid(node)) await submit(runId, node, step, inputs)
+      else await local(runId, node, step.id, inputs)
+    }
+  }
+
+  async function confirm(revisionId, operationId, targetNodeId = null) {
+    if (!uuid(operationId) || (targetNodeId !== null && !uuid(targetNodeId))) throw failure(400, '确认标识无效')
+    return once(operationId, async () => {
+      const reserved = await store.transact(document => {
+        const existing = document.runs.find(item => item.id === operationId)
+        if (existing) {
+          if (existing.revisionId !== revisionId || (existing.targetNodeId ?? null) !== targetNodeId)
+            throw failure(409, '确认与图版本或目标不匹配')
+          return { runId: existing.id, start: false }
+        }
+        const active = document.runs.find(item => item.revisionId === revisionId && item.mode === 'live' &&
+          ((item.targetNodeId ?? null) === targetNodeId || !item.targetNodeId || !targetNodeId) &&
+          (item.status === 'running' || (item.status === 'preflight' && actions.has(item.id))))
+        if (active) {
+          if ((active.targetNodeId ?? null) !== targetNodeId) throw failure(409, '同一版本已有重叠的运行，请先处理原记录')
+          return { runId: active.id, start: false }
+        }
+        const graph = requireGraph(document, revisionId, targetNodeId)
+        const paidNodes = graph.nodes.filter(paid)
+        const missingKind = paidNodes.some(node => !adapter.models[node.kind].length)
+        const wantLive = adapter.available() && paidNodes.length > 0 && !missingKind
+        if (wantLive && paidNodes.some(node => !modelFor(adapter.models, node.kind, node.params)))
+          throw failure(400, '所选模型已不在渠道配置里，请重新选择')
+        if (wantLive && graph.edges.some(edge => edge.target.portId === 'reference' &&
+            graph.nodes.some(node => node.id === edge.target.nodeId && node.kind === 'video')))
+          throw failure(400, '真实视频仅支持文生视频，请先移除视频参考图连线')
+        if (wantLive && !adapter.imageReferences && paidNodes.some(node => node.kind === 'image' &&
+            (node.creation?.reference || graph.edges.some(edge => edge.target.nodeId === node.id && edge.target.portId === 'reference'))))
+          throw failure(400, '当前图片协议未开放参考图，请移除参考或更换渠道配置')
+        const run = {
+          id: operationId, projectId: document.project.id, graphId: document.graph.id,
+          revisionId, mode: 'live', status: 'preflight', createdAt: clock(), finishedAt: null,
+          channelId: adapter.channelId, configurationId: adapter.configurationId(),
+          ...(targetNodeId ? { targetNodeId } : {}),
+        }
+        document.runs.push(run)
+        const fallback = !paidNodes.length ? 'no_paid_nodes'
+          : !adapter.available() ? adapter.state() : missingKind ? 'models_missing' : 'offline_before_submit'
+        return { runId: run.id, start: true, wantLive, fallback }
+      })
+      if (!reserved.start) return result(reserved.runId)
+      preflights.add(operationId)
+      try {
+        if (!reserved.wantLive || !await adapter.reachable()) {
+          await store.run(revisionId, { operationId, fallback: reserved.fallback, targetNodeId })
+          return result(operationId)
+        }
+        await store.transact(document => {
+          const run = requireRun(document, operationId)
+          const graph = requireGraph(document, run.revisionId, run.targetNodeId)
+          for (const node of graph.nodes.filter(item => item.kind !== 'group')) {
+            document.nodeRuns.push({ id: randomUUID(), projectId: run.projectId, runId: run.id, nodeId: node.id,
+              status: 'waiting', inputs: {}, outputs: {},
+              ...(paid(node) ? { execution: { phase: 'waiting', kind: node.kind,
+                model: modelFor(adapter.models, node.kind, node.params).id } } : {}) })
+          }
+          run.status = 'running'
+        })
+      } finally {
+        preflights.delete(operationId)
+      }
+      await advance(operationId, true)
+      return result(operationId)
+    })
+  }
+
+  async function act(runId, stepId, action) {
+    if (!uuid(runId) || !['query', 'collect', 'continue'].includes(action)) throw failure(400, '操作无效')
+    return once(runId, async () => {
+      const document = await store.read()
+      const run = requireRun(document, runId)
+      if (!run.channelId || run.channelId !== adapter.channelId)
+        throw failure(409, '请恢复原渠道配置后再处理该运行')
+      if (action === 'continue') {
+        if (run.configurationId !== adapter.configurationId())
+          throw failure(409, '渠道配置和确认时不同，请恢复原配置后再继续')
+        if (run.status !== 'running' || !adapter.available() || !await adapter.reachable()) throw failure(409, '后续节点暂不能提交')
+        await advance(runId, true)
+        return result(runId)
+      }
+      const step = stepsFor(document, runId).find(item => item.id === stepId)
+      if (step?.status === 'completed') return result(runId)
+      if (!step?.execution?.remoteId || !recoverable.has(step.execution.phase)) throw failure(409, '该节点没有可恢复的远端任务')
+      if (action === 'query') {
+        if (step.execution.kind !== 'video') throw failure(400, '只有视频节点支持查询')
+        let observed
+        try { observed = await adapter.status(step.execution.remoteId) } catch { observed = 'progress_unavailable' }
+        await patchStep(runId, step.id, next => {
+          next.execution.phase = observed === 'pending' ? 'remote_pending' : observed
+          if (observed === 'failed') next.status = 'failed'
+        })
+      } else {
+        await take(runId, step)
+        await advance(runId, false)
+      }
+      return result(runId)
+    })
+  }
+  function checkConfiguration(expected) {
+    if (expected !== adapter.configurationId()) throw failure(409, '渠道配置已变化，请刷新后重新确认')
+  }
+  return { view, confirm, act, checkConfiguration }
+}

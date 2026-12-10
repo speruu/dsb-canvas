@@ -8,7 +8,7 @@ import { startDevServer } from './dev.mjs'
 const scratch = fileURLToPath(new URL('.test-data/', import.meta.url))
 await mkdir(scratch, { recursive: true })
 const root = await mkdtemp(join(scratch, 'browser-'))
-const server = await startDevServer({ port: 0, dataRoot: root })
+const server = await startDevServer({ port: 0, dataRoot: root, configFile: join(root, 'config.local.json') })
 const getDocument = async () => (await fetch(server.url + '/api/design-studio')).json()
 let browser
 let page
@@ -24,6 +24,7 @@ try {
   assert.equal((await fetch(server.url + '/api/design-studio/save', { method: 'POST',
     headers: { origin: 'https://untrusted.test', 'content-type': 'application/json' }, body: '{}' })).status, 403)
   await page.goto(server.url)
+  await page.getByText('还没配置渠道 · 仅模拟', { exact: true }).waitFor()
   await button('＋ 文本').click()
   const prompt = page.getByRole('textbox', { name: '文本' })
   await prompt.fill('产品侧面，柔光')
@@ -67,10 +68,14 @@ try {
   await page.locator('.group-box').waitFor({ state: 'visible' })
   await button('解组').click()
   await page.locator('.group-box').waitFor({ state: 'detached' })
-  await button('模拟运行').click()
-  await page.getByRole('status').filter({ hasText: '模拟运行完成' }).waitFor()
+  await button('确认生成').click()
+  await page.getByText(/最多提交 0 个付费节点/).waitFor()
+  await button('确认提交').click()
+  await page.getByRole('status').filter({ hasText: '还没配置渠道，只生成模拟结果' }).waitFor()
   let saved = await getDocument()
   assert.equal(saved.runs.length, 1)
+  assert.equal(saved.runs[0].mode, 'mock')
+  assert.equal(saved.runs[0].fallback, 'channel_missing')
   assert.equal(saved.graph.draft.edges.length, 1)
   assert.equal(saved.assetVersions.filter(version => version.source.kind === 'mock').length, 1)
   await button('撤销').click()
@@ -90,9 +95,9 @@ try {
     .querySelector('.react-flow__viewport')).transform !== original, originalTransform)
   const zoomed = await viewport.evaluate(element => getComputedStyle(element).transform)
   const pane = await page.locator('.react-flow__pane').boundingBox()
-  await page.mouse.move(pane.x + 160, pane.y + pane.height - 90)
+  await page.mouse.move(pane.x + 28, pane.y + pane.height * 0.57)
   await page.mouse.down()
-  await page.mouse.move(pane.x + 215, pane.y + pane.height - 105, { steps: 6 })
+  await page.mouse.move(pane.x + 76, pane.y + pane.height * 0.57 - 15, { steps: 6 })
   await page.mouse.up()
   assert.notEqual(await viewport.evaluate(element => getComputedStyle(element).transform), zoomed)
   await button('＋ 导入素材').click()
@@ -111,7 +116,10 @@ try {
   await page.getByRole('status').filter({ hasText: '已保存 · 版本 2' }).waitFor()
   assert.equal((await getDocument()).assetVersions.filter(version => version.source.kind === 'import').length, 1)
   assert.deepEqual(errors, [])
-  await page.screenshot({ path: fileURLToPath(new URL('../evidence/stage-1-browser.png', import.meta.url)) })
+  if (process.env.DSB_TEST_EVIDENCE_DIR) {
+    await mkdir(process.env.DSB_TEST_EVIDENCE_DIR, { recursive: true })
+    await page.screenshot({ path: join(process.env.DSB_TEST_EVIDENCE_DIR, 'stage-1-browser.png') })
+  }
   console.log('PASS Chromium: create, edit, zoom/pan, drag, valid and invalid connections, undo/redo, group/ungroup, import/preview, delete, mock run, save/reload; run history retained')
 } catch (error) {
   await page?.screenshot({ path: join(root, 'failure.png') }).catch(() => {})

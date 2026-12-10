@@ -4,7 +4,7 @@
   "type": "module",
   "scripts": {
     "start": "node stage-1/dev.mjs",
-    "test": "node stage-1/model.test.mjs",
+    "test": "node stage-1/model.test.mjs && node stage-1/browser.test.mjs && node stage-1/generation.test.mjs && node stage-1/live-flow.test.mjs && node stage-1/creator.test.mjs",
     "check:privacy": "node scripts/check-privacy.mjs"
   },
   "dependencies": {

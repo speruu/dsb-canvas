@@ -1,0 +1,11 @@
+{
+  "baseUrl": "https://<你的中转站>/v1",
+  "credentialEnv": "<你的凭据环境变量名>",
+  "protocol": "compatible-v1",
+  "imagePath": "images/generations",
+  "imageFormat": "standard",
+  "models": {
+    "image": [{ "id": "<你的生图模型 ID>", "cnyPerUnit": null }],
+    "video": [{ "id": "<你的生视频模型 ID>", "cnyPerUnit": null }]
+  }
+}

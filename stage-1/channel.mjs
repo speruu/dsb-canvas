@@ -1,0 +1,47 @@
+import { createHash } from 'node:crypto'
+import { readFile } from 'node:fs/promises'
+import { validModelId } from './model.mjs'
+
+const emptyModels = Object.freeze({ image: Object.freeze([]), video: Object.freeze([]) })
+const disabled = state => ({ state, models: emptyModels })
+const kinds = ['image', 'video']
+const record = value => value && typeof value === 'object' && !Array.isArray(value)
+export const fingerprint = value => createHash('sha256').update(value).digest('hex').slice(0, 32)
+
+export function parseChannel(value) {
+  if (!record(value)) return disabled('config_invalid')
+  if (!Object.keys(value).length) return disabled('channel_missing')
+  if (value.protocol !== 'compatible-v1' || typeof value.baseUrl !== 'string' ||
+      typeof value.credentialEnv !== 'string' || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(value.credentialEnv) ||
+      !record(value.models) || Object.keys(value.models).some(kind => !kinds.includes(kind))) return disabled('config_invalid')
+  let base
+  try { base = new URL(value.baseUrl) } catch { return disabled('config_invalid') }
+  const pathname = base.pathname.replace(/\/$/, '')
+  if (base.protocol !== 'https:' || base.username || base.password || base.search || base.hash ||
+      !/\/v1$/.test(pathname)) return disabled('config_invalid')
+  const imagePath = value.imagePath ?? 'images/generations'
+  const imageFormat = value.imageFormat ?? 'standard'
+  if (!['standard', 'task-content'].includes(imageFormat) || typeof imagePath !== 'string' ||
+      !/^[A-Za-z0-9_-]+(?:\/[A-Za-z0-9_-]+)*$/.test(imagePath)) return disabled('config_invalid')
+  const models = {}
+  for (const kind of kinds) {
+    const entries = value.models[kind] ?? []
+    if (!Array.isArray(entries) || entries.length > 100 || entries.some(entry => !record(entry) || !validModelId(entry.id) ||
+        (entry.cnyPerUnit != null && (!Number.isFinite(entry.cnyPerUnit) || entry.cnyPerUnit < 0 || entry.cnyPerUnit > Number.MAX_SAFE_INTEGER / 15))))
+      return disabled('config_invalid')
+    if (new Set(entries.map(entry => entry.id)).size !== entries.length) return disabled('config_invalid')
+    models[kind] = entries.map(({ id, cnyPerUnit }) => ({ id, cnyPerUnit: cnyPerUnit ?? null }))
+  }
+  if (!kinds.some(kind => models[kind].length)) return disabled('config_invalid')
+  const baseUrl = base.origin + pathname
+  return { state: 'configured', baseUrl, credentialEnv: value.credentialEnv, imagePath, imageFormat, models,
+    channelId: fingerprint(baseUrl) }
+}
+
+export async function loadChannel(file) {
+  try {
+    return parseChannel(JSON.parse((await readFile(file, 'utf8')).replace(/^\uFEFF/, '')))
+  } catch (error) {
+    return disabled(error.code === 'ENOENT' ? 'channel_missing' : 'config_invalid')
+  }
+}

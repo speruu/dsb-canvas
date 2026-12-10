@@ -21,10 +21,10 @@ export const contracts = {
       ? null : '请选择已导入的素材版本',
   },
   image: {
-    title: '生图（模拟）', defaults: { size: imageSizes[0] },
+    title: '生图（模拟）', defaults: { size: imageSizes[0], count: 1 },
     inputs: [input('prompt', ['text']), input('reference', ['image'], false)], outputs: [output('image', 'image')],
-    fields: [option('size', '尺寸', imageSizes)],
-    validate: ({ size }) => imageSizes.includes(size) ? null : '请选择有效尺寸',
+    fields: [option('size', '尺寸', imageSizes), { id: 'count', label: '张数', min: 1, max: 4 }],
+    validate: ({ size, count = 1 }) => imageSizes.includes(size) && Number.isInteger(count) && count >= 1 && count <= 4 ? null : '请选择有效尺寸，张数为 1–4',
   },
   video: {
     title: '生视频（模拟）', defaults: { duration: 5, resolution: '720p', aspectRatio: '16:9' },
@@ -48,6 +48,10 @@ export const contracts = {
 
 export const emptyGraph = () => ({ nodes: [], edges: [] })
 export const uuid = value => typeof value === 'string' && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(value)
+export const isCreative = node => node?.kind === 'image' || node?.kind === 'video'
+export const validModelId = value => typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$/.test(value)
+export const modelFor = (models, kind, params) => params.modelId
+  ? models[kind].find(model => model.id === params.modelId) : models[kind][0]
 const newId = () => globalThis.crypto.randomUUID()
 const record = value => value !== null && typeof value === 'object' && !Array.isArray(value)
 export function newNode(kind, position, id = newId()) {
@@ -57,6 +61,7 @@ export function newNode(kind, position, id = newId()) {
 export function ports(node, versions) {
   if (!node || !Object.hasOwn(contracts, node.kind)) return { inputs: [], outputs: [] }
   const contract = contracts[node.kind]
+  if (isCreative(node) && node.creation) return { ...contract, inputs: [] }
   if (node.kind !== 'import') return contract
   const selected = versions.find(item => item.id === node.params.assetVersionId && item.source.kind === 'import')
   return { ...contract, outputs: selected ? [output('media', selected.kind)] : [] }
@@ -92,8 +97,14 @@ export function checkStructure(graph, versions) {
         typeof node.title !== 'string' || !node.title.trim() || node.title.length > 100 ||
         !record(node.position) || !['x', 'y'].every(axis => Number.isFinite(node.position[axis]) && Math.abs(node.position[axis]) <= 1e8) ||
         !(node.parentId === null || uuid(node.parentId)) || !record(node.params)) return '节点字段无效或 ID 重复'
+    if (node.creation !== undefined &&
+        (!isCreative(node) || !record(node.creation) || typeof node.creation.prompt !== 'string' ||
+         node.creation.prompt.length > 4000 || !validReferenceShape(node.creation.reference))) return '创作条字段无效'
     const expected = node.kind === 'group' ? ['width', 'height'] : Object.keys(contracts[node.kind].defaults)
-    if (Object.keys(node.params).length !== expected.length || !expected.every(key => {
+    if (Object.keys(node.params).some(key => !(expected.includes(key) || (isCreative(node) && key === 'modelId'))) ||
+        (Object.hasOwn(node.params, 'modelId') && node.params.modelId !== '' && !validModelId(node.params.modelId)) ||
+        !expected.every(key => {
+      if (node.kind === 'image' && key === 'count' && !Object.hasOwn(node.params, key)) return true
       const value = node.params[key]
       return typeof value === 'string' && value.length <= 4000 || typeof value === 'number' && Number.isFinite(value)
     })) return '节点参数结构不合法'
@@ -120,13 +131,73 @@ export function checkStructure(graph, versions) {
   return orderGraph(graph) === null ? '连线会形成环路' : null
 }
 
-export function nodeIssues(graph, versions) {
+function validReferenceShape(reference) {
+  return reference === null || (record(reference) &&
+    typeof reference.label === 'string' && Boolean(reference.label.trim()) && reference.label.length <= 180 &&
+    (reference.nodeId === null ? uuid(reference.assetVersionId) :
+      uuid(reference.nodeId) && (reference.assetVersionId === null || uuid(reference.assetVersionId))))
+}
+
+export function canUseReference(version) {
+  return version?.kind === 'image' && typeof version.sha256 === 'string' &&
+    ['image/png', 'image/jpeg', 'image/webp'].includes(version.mediaType) &&
+    version.byteLength > 0 && version.byteLength <= 7 * 1024 * 1024
+}
+
+export function referenceIssue(reference, kind, graph, versions, ownerId) {
+  if (!reference) return null
+  if (reference.nodeId !== null) {
+    const source = graph.nodes.find(node => node.id === reference.nodeId)
+    if (!source) return '引用的节点已被删除'
+    if (source.id === ownerId || !['image', 'import'].includes(source.kind)) return '该节点不能作为图片参考'
+  }
+  if (kind === 'video') return '视频参考图上游未验证'
+  if (!reference.assetVersionId) return '引用节点没有可用的图片版本'
+  if (!canUseReference(versions.find(version => version.id === reference.assetVersionId)))
+    return '参考图须为已落盘的 PNG、JPEG 或 WebP，且不超过 7 MiB'
+  return null
+}
+
+export function nodeIssues(graph, versions, referenceGraph = graph) {
   const linked = new Set(graph.edges.map(edge => `${edge.target.nodeId}/${edge.target.portId}`))
   return Object.fromEntries(graph.nodes.filter(node => node.kind !== 'group').map(node => {
     const missing = ports(node, versions).inputs.filter(port => port.required && !linked.has(`${node.id}/${port.id}`)).map(port => port.id)
-    const invalid = contracts[node.kind].validate(node.params, versions)
+    const invalid = (node.creation && (
+      referenceIssue(node.creation.reference, node.kind, referenceGraph, versions, node.id) ||
+      (!node.creation.prompt.trim() && '提示词必填')
+    )) || contracts[node.kind].validate(node.params, versions)
     return [node.id, { missing, invalid }]
   }))
+}
+
+export function writeCreation(graph, nodeId, creation) {
+  return {
+    nodes: graph.nodes.map(node => node.id === nodeId ? { ...node, creation } : node),
+    edges: graph.edges.filter(edge => edge.target.nodeId !== nodeId || !['prompt', 'reference'].includes(edge.target.portId)),
+  }
+}
+
+export function graphForRun(graph, targetNodeId = null) {
+  if (targetNodeId === null) return graph
+  if (!isCreative(graph.nodes.find(node => node.id === targetNodeId))) return null
+  const selected = new Set([targetNodeId])
+  const queue = [targetNodeId]
+  const incoming = new Map()
+  for (const edge of graph.edges) incoming.set(edge.target.nodeId, [...(incoming.get(edge.target.nodeId) ?? []), edge.source.nodeId])
+  for (let index = 0; index < queue.length; index += 1) {
+    for (const id of incoming.get(queue[index]) ?? []) {
+      if (!selected.has(id)) { selected.add(id); queue.push(id) }
+    }
+  }
+  return { nodes: graph.nodes.filter(node => selected.has(node.id)),
+    edges: graph.edges.filter(edge => selected.has(edge.target.nodeId) && selected.has(edge.source.nodeId)) }
+}
+
+export function creationInputs(node) {
+  if (!node.creation) return {}
+  const inputs = { prompt: { kind: 'text', text: node.creation.prompt } }
+  if (node.creation.reference) inputs.reference = { kind: 'image', assetVersionId: node.creation.reference.assetVersionId }
+  return inputs
 }
 
 export function withEdge(graph, source, target, id = newId()) {

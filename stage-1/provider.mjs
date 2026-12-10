@@ -1,0 +1,203 @@
+import { failure } from './store.mjs'
+import { fingerprint, parseChannel } from './channel.mjs'
+
+const mediaLimit = 64 * 1024 * 1024
+const jsonLimit = 1024 * 1024
+const imageJsonLimit = 32 * 1024 * 1024
+const idPattern = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$/
+
+function checkId(value) {
+  if (typeof value !== 'string' || !idPattern.test(value)) throw failure(502, '上游未返回有效任务标识')
+  return value
+}
+
+function contentPath(taskId, index = 0) {
+  return `videos/${encodeURIComponent(checkId(taskId))}/content${index === 0 ? '' : `?index=${index}`}`
+}
+
+async function boundedBytes(response, limit) {
+  const declared = response.headers.get('content-length')
+  if (declared !== null && Number(declared) > limit) {
+    await response.body?.cancel().catch(() => {})
+    throw failure(502, '上游响应超过体积限制')
+  }
+  if (!response.body) throw failure(502, '上游响应缺少正文')
+  const reader = response.body.getReader()
+  const chunks = []
+  let size = 0
+  try {
+    while (true) {
+      const result = await reader.read()
+      if (result.done) break
+      size += result.value.length
+      if (size > limit) throw failure(502, '上游响应超过体积限制')
+      chunks.push(result.value)
+    }
+  } catch (error) {
+    await reader.cancel().catch(() => {})
+    throw error
+  } finally {
+    reader.releaseLock()
+  }
+  if (!size || (declared !== null && !response.headers.get('content-encoding') && Number(declared) !== size))
+    throw failure(502, '上游响应不完整')
+  return Buffer.concat(chunks, size)
+}
+
+function validMp4(bytes) {
+  const kinds = new Set()
+  let offset = 0
+  while (offset < bytes.length) {
+    if (bytes.length - offset < 8) return false
+    let size = bytes.readUInt32BE(offset)
+    const kind = bytes.toString('ascii', offset + 4, offset + 8)
+    let headerSize = 8
+    if (size === 1) {
+      if (bytes.length - offset < 16) return false
+      size = Number(bytes.readBigUInt64BE(offset + 8))
+      headerSize = 16
+    } else if (size === 0) size = bytes.length - offset
+    if ((offset === 0 && kind !== 'ftyp') || size < headerSize ||
+        !Number.isSafeInteger(size) || size > bytes.length - offset) return false
+    if (size > headerSize) kinds.add(kind)
+    offset += size
+  }
+  return ['ftyp', 'moov', 'mdat'].every(kind => kinds.has(kind))
+}
+
+function validPng(bytes) {
+  if (bytes.length < 45 || bytes.subarray(0, 8).toString('hex') !== '89504e470d0a1a0a') return false
+  let offset = 8
+  let pixels = false
+  while (offset + 12 <= bytes.length) {
+    const size = bytes.readUInt32BE(offset)
+    const type = bytes.toString('ascii', offset + 4, offset + 8)
+    if (offset === 8 && (type !== 'IHDR' || size !== 13)) return false
+    offset += size + 12
+    if (offset > bytes.length) return false
+    if (type === 'IDAT') pixels = true
+    if (type === 'IEND') return size === 0 && pixels && offset === bytes.length
+  }
+  return false
+}
+
+export function createProvider({
+  channel = parseChannel({}), fetchImpl = globalThis.fetch, readCredential = name => process.env[name],
+} = {}) {
+  const endpoint = path => new URL(path, channel.baseUrl + '/')
+  function credential() {
+    if (!channel.credentialEnv) return null
+    const value = readCredential(channel.credentialEnv)?.trim()
+    return value && /^[!-~]+$/.test(value) ? value : null
+  }
+  const state = () => channel.state !== 'configured' ? channel.state : credential() ? 'ready' : 'credential_missing'
+  async function request(path, { body, authenticate = true, timeout = 90_000 } = {}) {
+    if (channel.state !== 'configured') throw failure(503, '还没配置渠道')
+    const url = endpoint(path)
+    if (url.origin !== endpoint('').origin || url.username || url.password || url.hash)
+      throw failure(502, '取件地址不符合已配置渠道')
+    const headers = {}
+    if (authenticate) {
+      const value = credential()
+      if (!value) throw failure(503, '宿主未读到渠道凭据')
+      headers.authorization = `Bearer ${value}`
+    }
+    if (body !== undefined) headers['content-type'] = 'application/json'
+    return fetchImpl(url, {
+      method: body === undefined ? 'GET' : 'POST',
+      headers,
+      body: body === undefined ? undefined : JSON.stringify(body),
+      redirect: 'error',
+      signal: AbortSignal.timeout(timeout),
+    })
+  }
+  async function data(response, limit = jsonLimit) {
+    if (!response.ok) {
+      await response.body?.cancel().catch(() => {})
+      throw failure(response.status, '上游请求未获成功响应')
+    }
+    try {
+      const value = JSON.parse((await boundedBytes(response, limit)).toString('utf8'))
+      if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('format')
+      return value
+    } catch {
+      throw failure(502, '上游响应结构无法确认')
+    }
+  }
+  function media(bytes, kind) {
+    if (!(kind === 'video' ? validMp4(bytes) : validPng(bytes))) throw failure(502, '媒体文件不完整或格式不匹配')
+    return { bytes, mediaType: kind === 'video' ? 'video/mp4' : 'image/png' }
+  }
+  async function fetchMedia(path, kind) {
+    const response = await request(path, { authenticate: false, timeout: 60_000 })
+    const mediaType = kind === 'video' ? 'video/mp4' : 'image/png'
+    if (!response.ok || response.headers.get('content-type')?.split(';')[0].trim().toLowerCase() !== mediaType) {
+      await response.body?.cancel().catch(() => {})
+      throw failure(response.ok ? 502 : response.status, '取件未返回预期媒体')
+    }
+    return media(await boundedBytes(response, mediaLimit), kind)
+  }
+  return {
+    state, models: channel.models, channelId: channel.channelId,
+    configurationId: () => fingerprint(JSON.stringify({ channel, state: state() })),
+    available: () => state() === 'ready',
+    imageReferences: channel.imageFormat === 'task-content' || channel.state !== 'configured',
+    async reachable() {
+      try {
+        const response = await request('models', { authenticate: false, timeout: 6000 })
+        await response.body?.cancel().catch(() => {})
+        return true
+      } catch { return false }
+    },
+    async submitImage({ model, prompt, size, reference, count }) {
+      const taskContent = channel.imageFormat === 'task-content'
+      if (reference && !taskContent) throw failure(400, '当前图片协议未开放参考图')
+      const body = { model, prompt, size, n: count }
+      if (taskContent) Object.assign(body, { output_format: 'png', response_format: 'url' })
+      if (reference) body.input_references = [{ type: 'image_url',
+        image_url: { url: `data:${reference.mediaType};base64,${reference.bytes.toString('base64')}` } }]
+      const response = await data(await request(channel.imagePath, { body, timeout: 180_000 }), taskContent ? jsonLimit : imageJsonLimit)
+      if (!Array.isArray(response.data) || response.data.length < 1 || response.data.length > count) throw failure(502, '图片产物数量无法确认')
+      if (!taskContent) {
+        // 普通图片接口可能不返回可续取的任务编号。链接与编码仅在本次请求内使用。
+        const entries = []
+        for (const entry of response.data) {
+          if (typeof entry?.b64_json === 'string') {
+            const encoded = entry.b64_json
+            if (!/^[A-Za-z0-9+/]+={0,2}$/.test(encoded)) throw failure(502, '图片编码无效')
+            const bytes = Buffer.from(encoded, 'base64')
+            if (bytes.toString('base64') !== encoded) throw failure(502, '图片编码无效')
+            entries.push(media(bytes, 'image'))
+          } else if (typeof entry?.url === 'string') {
+            entries.push(await fetchMedia(entry.url, 'image'))
+          } else throw failure(502, '图片响应缺少产物')
+        }
+        return { media: entries }
+      }
+      const taskId = checkId(response.id)
+      const indexes = response.data.map(({ index, url }) => {
+        if (!Number.isInteger(index) || index < 0 || index >= count || typeof url !== 'string')
+          throw failure(502, '图片产物编号无效')
+        const canonical = endpoint(contentPath(taskId, index)).href
+        if (url !== canonical && !(index === 0 && url === canonical + '?index=0'))
+          throw failure(502, '图片取件地址不符合已确认协议')
+        return index
+      })
+      if (new Set(indexes).size !== indexes.length) throw failure(502, '图片返回重复产物编号')
+      return { taskId, indexes: indexes.sort((left, right) => left - right) }
+    },
+    async submitVideo({ model, prompt, duration, resolution, aspectRatio }) {
+      const body = { model, prompt, duration, resolution, aspect_ratio: aspectRatio }
+      const response = await data(await request('video/generations', { body, timeout: 30_000 }))
+      return checkId(response.id ?? response.task_id)
+    },
+    async status(taskId) {
+      const response = await data(await request(`videos/${encodeURIComponent(checkId(taskId))}`, { timeout: 15_000 }))
+      if (['completed', 'succeeded'].includes(response.status)) return 'ready'
+      if (['failed', 'canceled', 'cancelled'].includes(response.status)) return 'failed'
+      if (['queued', 'in_progress', 'processing', 'running'].includes(response.status)) return 'pending'
+      return 'progress_unavailable'
+    },
+    content: (taskId, kind, index = 0) => fetchMedia(contentPath(taskId, index), kind),
+  }
+}

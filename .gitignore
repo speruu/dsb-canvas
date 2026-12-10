@@ -2,6 +2,7 @@
 .env
 .env.*
 *.local
+config.local.json
 secrets/
 
 # DS Bot profile 数据（绝不能进仓库）
@@ -30,6 +31,8 @@ evidence/
 *.jpg
 *.mp4
 !docs/assets/*.svg
+!stage-1/fixtures/synthetic-clip.mp4
+!stage-1/fixtures/synthetic-image.png
 
 # 编辑器与系统
 .DS_Store
