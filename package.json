@@ -1,0 +1,19 @@
+{
+  "name": "dsb-canvas",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "node stage-1/dev.mjs",
+    "test": "node stage-1/model.test.mjs",
+    "check:privacy": "node scripts/check-privacy.mjs"
+  },
+  "dependencies": {
+    "@xyflow/react": "12.11.6",
+    "esbuild": "0.28.2",
+    "react": "19.2.7",
+    "react-dom": "19.2.7"
+  },
+  "devDependencies": {
+    "playwright-core": "1.60.0"
+  }
+}

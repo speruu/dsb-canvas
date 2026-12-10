@@ -1,0 +1,187 @@
+import { createHash, randomUUID } from 'node:crypto'
+import { mkdir, open, readFile, rename, rm } from 'node:fs/promises'
+import { join, resolve } from 'node:path'
+import { checkStructure, contracts, emptyGraph, nodeIssues, orderGraph, uuid } from './model.mjs'
+
+const timestamp = () => new Date().toISOString()
+export const uploadLimit = 20 * 1024 * 1024
+const documentLimit = 32 * 1024 * 1024
+
+export function failure(status, message) {
+  return Object.assign(new Error(message), { status })
+}
+
+function initialDocument() {
+  const projectId = randomUUID()
+  return {
+    schemaVersion: 1,
+    project: { id: projectId, name: '本地设计项目', createdAt: timestamp() },
+    graph: { id: randomUUID(), projectId, name: '主画布', headRevisionId: null, draftSeq: 0, draft: emptyGraph() },
+    revisions: [], assets: [], assetVersions: [], runs: [], nodeRuns: [],
+  }
+}
+
+async function replaceFile(filePath, bytes) {
+  const temporary = `${filePath}.${randomUUID()}.tmp`
+  try {
+    const file = await open(temporary, 'wx')
+    try {
+      await file.writeFile(bytes)
+      await file.sync()
+    } finally {
+      await file.close()
+    }
+    await rename(temporary, filePath)
+  } finally {
+    await rm(temporary, { force: true }).catch(() => {})
+  }
+}
+
+function sniff(bytes) {
+  const tag = (offset, text) => bytes.subarray(offset, offset + text.length).toString('ascii') === text
+  const hex = (count, prefix) => bytes.subarray(0, count).toString('hex') === prefix
+  if (bytes.length >= 24 && hex(8, '89504e470d0a1a0a') && tag(12, 'IHDR')) return ['image', 'image/png']
+  if (bytes.length >= 16 && hex(3, 'ffd8ff')) return ['image', 'image/jpeg']
+  if (bytes.length >= 16 && tag(0, 'RIFF') && tag(8, 'WEBP')) return ['image', 'image/webp']
+  if (bytes.length >= 44 && tag(0, 'RIFF') && tag(8, 'WAVE')) return ['audio', 'audio/wav']
+  if (bytes.length >= 16 && (tag(0, 'ID3') || (bytes[0] === 0xff && (bytes[1] & 0xe0) === 0xe0))) return ['audio', 'audio/mpeg']
+  if (bytes.length >= 16 && tag(4, 'ftyp')) return ['video', 'video/mp4']
+  throw failure(415, '不识别该文件；支持 PNG、JPEG、WebP、WAV、MP3、MP4')
+}
+
+function addAsset(document, { name, kind, mediaType, bytes, digest, source }) {
+  const projectId = document.project.id
+  const createdAt = timestamp()
+  const asset = { id: randomUUID(), projectId, name, kind, createdAt }
+  const version = {
+    id: randomUUID(), projectId, assetId: asset.id, seq: 1, createdAt, kind, mediaType,
+    byteLength: bytes, sha256: digest, source,
+  }
+  document.assets.push(asset)
+  document.assetVersions.push(version)
+  return version
+}
+
+function checkedDocument(document) {
+  if (document?.schemaVersion !== 1 || !uuid(document.project?.id) || !uuid(document.graph?.id) ||
+      document.graph.projectId !== document.project.id || !Number.isSafeInteger(document.graph.draftSeq) ||
+      !['revisions', 'assets', 'assetVersions', 'runs', 'nodeRuns'].every(key => Array.isArray(document[key])) ||
+      checkStructure(document.graph.draft, document.assetVersions)) throw new Error('状态文件损坏或版本不支持')
+  return document
+}
+
+export function createStore(dataRoot) {
+  const folder = resolve(dataRoot)
+  const documentPath = join(folder, 'document.json')
+  const blobs = join(folder, 'blobs')
+  let tail = Promise.resolve()
+  let document
+  const schedule = operation => {
+    const next = tail.then(operation)
+    tail = next.catch(() => {})
+    return next
+  }
+  async function load() {
+    if (document) return document
+    await mkdir(blobs, { recursive: true })
+    try {
+      document = checkedDocument(JSON.parse(await readFile(documentPath, 'utf8')))
+    } catch (error) {
+      if (error.code !== 'ENOENT') throw error
+      await commit(initialDocument())
+    }
+    return document
+  }
+  async function commit(next) {
+    const bytes = Buffer.from(JSON.stringify(next, null, 2) + '\n')
+    if (bytes.length > documentLimit) throw failure(413, '项目 JSON 已达 32 MiB，不能继续追加；请备份后迁移')
+    await replaceFile(documentPath, bytes)
+    document = next
+  }
+  return {
+    read: () => schedule(async () => structuredClone(await load())),
+    save: ({ draftSeq, graph } = {}) => schedule(async () => {
+      const current = await load()
+      if (draftSeq !== current.graph.draftSeq) throw failure(409, '保存冲突：磁盘上有更新版本，当前编辑没有被覆盖')
+      const problem = checkStructure(graph, current.assetVersions)
+      if (problem) throw failure(400, problem)
+      if (JSON.stringify(current.graph.draft) === JSON.stringify(graph)) return structuredClone(current)
+      const next = structuredClone(current)
+      const seq = draftSeq + 1
+      const cleanGraph = structuredClone(graph)
+      const revision = { id: randomUUID(), projectId: next.project.id, graphId: next.graph.id,
+        parentRevisionId: next.graph.headRevisionId, seq, createdAt: timestamp(), graph: cleanGraph }
+      next.revisions.push(revision)
+      next.graph = { ...next.graph, draftSeq: seq, headRevisionId: revision.id, draft: structuredClone(cleanGraph) }
+      await commit(next)
+      return structuredClone(next)
+    }),
+    importFile: (rawName, bytes) => schedule(async () => {
+      if (!Buffer.isBuffer(bytes) || !bytes.length || bytes.length > uploadLimit) throw failure(413, '文件不能为空，最大 20 MiB')
+      const name = rawName.replace(/[\\/\u0000-\u001f]/g, '_').trim().slice(0, 180) || '未命名素材'
+      const [kind, mediaType] = sniff(bytes)
+      const digest = createHash('sha256').update(bytes).digest('hex')
+      const next = structuredClone(await load())
+      const existing = next.assetVersions.some(version => version.sha256 === digest)
+      if (!existing) await replaceFile(join(blobs, digest), bytes)
+      const version = addAsset(next, { name, kind, mediaType, bytes: bytes.length, digest, source: { kind: 'import' } })
+      await commit(next)
+      return { versionId: version.id, document: structuredClone(next) }
+    }),
+    getMedia: versionId => schedule(async () => {
+      if (!uuid(versionId)) throw failure(404, '找不到该素材版本')
+      const current = await load()
+      const version = current.assetVersions.find(item => item.id === versionId && item.projectId === current.project.id)
+      if (!version?.sha256 || !/^[0-9a-f]{64}$/.test(version.sha256)) throw failure(404, '找不到真实素材文件')
+      return { version: structuredClone(version), filePath: join(blobs, version.sha256) }
+    }),
+    run: revisionId => schedule(async () => {
+      const next = structuredClone(await load())
+      const revision = next.revisions.find(item => item.id === revisionId && item.projectId === next.project.id && item.graphId === next.graph.id)
+      if (!revision) throw failure(404, '找不到已保存的图版本')
+      const { graph } = revision
+      const problem = checkStructure(graph, next.assetVersions)
+      if (problem) throw failure(400, problem)
+      const issues = nodeIssues(graph, next.assetVersions)
+      if (Object.values(issues).some(issue => issue.invalid || issue.missing.length) || !Object.keys(issues).length)
+        throw failure(400, '图为空或存在未接必填端口／无效参数')
+      const run = {
+        id: randomUUID(), projectId: next.project.id, graphId: next.graph.id, revisionId, status: 'completed',
+        mode: 'mock', createdAt: timestamp(), finishedAt: null,
+      }
+      const byId = new Map(graph.nodes.map(node => [node.id, node]))
+      const incoming = new Map()
+      for (const edge of graph.edges) {
+        const list = incoming.get(edge.target.nodeId) ?? []
+        list.push(edge)
+        incoming.set(edge.target.nodeId, list)
+      }
+      const outputsByNode = new Map()
+      for (const nodeId of orderGraph(graph)) {
+        const node = byId.get(nodeId)
+        const nodeRun = {
+          id: randomUUID(), projectId: next.project.id, runId: run.id, nodeId, status: 'completed', inputs: {}, outputs: {},
+        }
+        nodeRun.inputs = Object.fromEntries((incoming.get(nodeId) ?? []).map(edge =>
+          [edge.target.portId, outputsByNode.get(edge.source.nodeId)[edge.source.portId]]))
+        if (node.kind === 'text') nodeRun.outputs.text = { kind: 'text', text: node.params.text }
+        if (node.kind === 'import') {
+          const version = next.assetVersions.find(item => item.id === node.params.assetVersionId)
+          nodeRun.outputs.media = { kind: version.kind, assetVersionId: version.id }
+        }
+        if (['image', 'video', 'speech'].includes(node.kind)) {
+          const port = contracts[node.kind].outputs[0]
+          const asset = addAsset(next, { name: node.title, kind: port.type, mediaType: null, bytes: 0,
+            digest: null, source: { kind: 'mock', nodeRunId: nodeRun.id } })
+          nodeRun.outputs[port.id] = { kind: port.type, assetVersionId: asset.id }
+        }
+        outputsByNode.set(nodeId, nodeRun.outputs)
+        next.nodeRuns.push(nodeRun)
+      }
+      run.finishedAt = timestamp()
+      next.runs.push(run)
+      await commit(next)
+      return { runId: run.id, document: structuredClone(next) }
+    }),
+  }
+}

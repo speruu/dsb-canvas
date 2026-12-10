@@ -14,6 +14,8 @@ logs/
 runs/
 tasks/
 cache/
+.data/
+.test-data/
 
 # 依赖与构建
 node_modules/
@@ -23,6 +25,7 @@ build/
 
 # 本地素材与截图
 screenshots/
+evidence/
 *.png
 *.jpg
 *.mp4

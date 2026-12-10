@@ -1,0 +1,179 @@
+const imageSizes = ['1024x1024', '1536x1024', '1024x1536']
+const videoResolutions = ['480p', '720p', '1080p']
+const ratios = ['16:9', '9:16', '1:1']
+const voices = ['demo-female', 'demo-male']
+const formats = ['mp3', 'wav']
+const media = ['image', 'video', 'audio']
+const input = (id, types, required = true) => ({ id, types, required })
+const output = (id, type) => ({ id, type })
+const option = (id, label, options) => ({ id, label, options })
+
+export const contracts = {
+  text: {
+    title: '文本', defaults: { text: '' }, inputs: [], outputs: [output('text', 'text')],
+    fields: [{ id: 'text', label: '文本', multiline: true, maxLength: 4000 }],
+    validate: ({ text }) => typeof text === 'string' && text.trim() && text.length <= 4000 ? null : '文本必填，最多 4000 字符',
+  },
+  import: {
+    title: '导入素材', defaults: { assetVersionId: '' }, inputs: [], outputs: [],
+    fields: [{ id: 'assetVersionId', label: '素材版本', asset: true }],
+    validate: ({ assetVersionId }, versions) => versions.some(asset => asset.id === assetVersionId && asset.source.kind === 'import')
+      ? null : '请选择已导入的素材版本',
+  },
+  image: {
+    title: '生图（模拟）', defaults: { size: imageSizes[0] },
+    inputs: [input('prompt', ['text']), input('reference', ['image'], false)], outputs: [output('image', 'image')],
+    fields: [option('size', '尺寸', imageSizes)],
+    validate: ({ size }) => imageSizes.includes(size) ? null : '请选择有效尺寸',
+  },
+  video: {
+    title: '生视频（模拟）', defaults: { duration: 5, resolution: '720p', aspectRatio: '16:9' },
+    inputs: [input('prompt', ['text']), input('reference', ['image'], false)], outputs: [output('video', 'video')],
+    fields: [{ id: 'duration', label: '秒数', min: 4, max: 15 }, option('resolution', '分辨率', videoResolutions), option('aspectRatio', '比例', ratios)],
+    validate: ({ duration, resolution, aspectRatio }) => Number.isInteger(duration) && duration >= 4 && duration <= 15
+      && videoResolutions.includes(resolution) && ratios.includes(aspectRatio) ? null : '时长须为 4–15 秒整数，且分辨率和比例须有效',
+  },
+  speech: {
+    title: '语音（模拟）', defaults: { voice: voices[0], format: formats[0] },
+    inputs: [input('text', ['text'])], outputs: [output('audio', 'audio')],
+    fields: [option('voice', '音色', voices), option('format', '格式', formats)],
+    validate: ({ voice, format }) => voices.includes(voice) && formats.includes(format) ? null : '请选择有效音色和格式',
+  },
+  output: {
+    title: '输出', defaults: { label: '成品' }, inputs: [input('media', media)], outputs: [],
+    fields: [{ id: 'label', label: '成品名称', maxLength: 100 }],
+    validate: ({ label }) => typeof label === 'string' && label.trim() && label.length <= 100 ? null : '成品名称必填，最多 100 字符',
+  },
+}
+
+export const emptyGraph = () => ({ nodes: [], edges: [] })
+export const uuid = value => typeof value === 'string' && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(value)
+const newId = () => globalThis.crypto.randomUUID()
+const record = value => value !== null && typeof value === 'object' && !Array.isArray(value)
+export function newNode(kind, position, id = newId()) {
+  return { id, kind, version: 1, title: contracts[kind].title, position, parentId: null, params: { ...contracts[kind].defaults } }
+}
+
+export function ports(node, versions) {
+  if (!node || !Object.hasOwn(contracts, node.kind)) return { inputs: [], outputs: [] }
+  const contract = contracts[node.kind]
+  if (node.kind !== 'import') return contract
+  const selected = versions.find(item => item.id === node.params.assetVersionId && item.source.kind === 'import')
+  return { ...contract, outputs: selected ? [output('media', selected.kind)] : [] }
+}
+
+export function orderGraph(graph) {
+  const nodes = graph.nodes.filter(node => node.kind !== 'group')
+  const pending = new Map(nodes.map(node => [node.id, 0]))
+  const leadsTo = new Map(nodes.map(node => [node.id, []]))
+  for (const edge of graph.edges) {
+    if (!leadsTo.has(edge.source.nodeId) || !pending.has(edge.target.nodeId)) throw new Error('连线引用无效节点')
+    leadsTo.get(edge.source.nodeId).push(edge.target.nodeId)
+    pending.set(edge.target.nodeId, pending.get(edge.target.nodeId) + 1)
+  }
+  const ready = nodes.filter(node => pending.get(node.id) === 0).map(node => node.id)
+  for (let index = 0; index < ready.length; index += 1) {
+    for (const next of leadsTo.get(ready[index])) {
+      const remaining = pending.get(next) - 1
+      pending.set(next, remaining)
+      if (remaining === 0) ready.push(next)
+    }
+  }
+  return ready.length === nodes.length ? ready : null
+}
+
+export function checkStructure(graph, versions) {
+  if (!record(graph) || !Array.isArray(graph.nodes) || !Array.isArray(graph.edges)) return '图结构不合法'
+  if (graph.nodes.length > 300 || graph.edges.length > 600) return '本阶段上限：300 个节点、600 条连线'
+  const nodes = new Map()
+  for (const node of graph.nodes) {
+    if (!record(node) || !uuid(node.id) || nodes.has(node.id) || node.version !== 1 ||
+        (node.kind !== 'group' && !Object.hasOwn(contracts, node.kind)) ||
+        typeof node.title !== 'string' || !node.title.trim() || node.title.length > 100 ||
+        !record(node.position) || !['x', 'y'].every(axis => Number.isFinite(node.position[axis]) && Math.abs(node.position[axis]) <= 1e8) ||
+        !(node.parentId === null || uuid(node.parentId)) || !record(node.params)) return '节点字段无效或 ID 重复'
+    const expected = node.kind === 'group' ? ['width', 'height'] : Object.keys(contracts[node.kind].defaults)
+    if (Object.keys(node.params).length !== expected.length || !expected.every(key => {
+      const value = node.params[key]
+      return typeof value === 'string' && value.length <= 4000 || typeof value === 'number' && Number.isFinite(value)
+    })) return '节点参数结构不合法'
+    if (node.kind === 'group' && (node.parentId !== null || !expected.every(key =>
+      Number.isFinite(node.params[key]) && node.params[key] >= 60 && node.params[key] <= 1e8))) return '编组不能嵌套，且尺寸必须有效'
+    if (node.kind === 'import' && node.params.assetVersionId !== '' &&
+        !versions.some(item => item.id === node.params.assetVersionId && item.source.kind === 'import')) return '无法访问所选素材版本'
+    nodes.set(node.id, node)
+  }
+  if (graph.nodes.some(node => node.parentId !== null && nodes.get(node.parentId)?.kind !== 'group')) return '父组不存在'
+  const usedInputs = new Set()
+  const edgeIds = new Set()
+  for (const edge of graph.edges) {
+    if (!record(edge) || !uuid(edge.id) || edgeIds.has(edge.id) || !record(edge.source) || !record(edge.target)) return '连线字段无效或 ID 重复'
+    edgeIds.add(edge.id)
+    const from = ports(nodes.get(edge.source.nodeId), versions).outputs.find(item => item.id === edge.source.portId)
+    const to = ports(nodes.get(edge.target.nodeId), versions).inputs.find(item => item.id === edge.target.portId)
+    if (!from || !to) return '端口不存在，或导入节点尚未选择素材'
+    if (!to.types.includes(from.type)) return `端口类型不匹配：${from.type} → ${to.types.join(' / ')}`
+    const key = `${edge.target.nodeId}/${edge.target.portId}`
+    if (usedInputs.has(key)) return '该输入端口已经连接'
+    usedInputs.add(key)
+  }
+  return orderGraph(graph) === null ? '连线会形成环路' : null
+}
+
+export function nodeIssues(graph, versions) {
+  const linked = new Set(graph.edges.map(edge => `${edge.target.nodeId}/${edge.target.portId}`))
+  return Object.fromEntries(graph.nodes.filter(node => node.kind !== 'group').map(node => {
+    const missing = ports(node, versions).inputs.filter(port => port.required && !linked.has(`${node.id}/${port.id}`)).map(port => port.id)
+    const invalid = contracts[node.kind].validate(node.params, versions)
+    return [node.id, { missing, invalid }]
+  }))
+}
+
+export function withEdge(graph, source, target, id = newId()) {
+  return { ...graph, edges: [...graph.edges, { id, source, target }] }
+}
+
+export function removeSelection(graph, selectedNodes, selectedEdges) {
+  const nodes = new Set(selectedNodes)
+  const edges = new Set(selectedEdges)
+  const byId = new Map(graph.nodes.map(node => [node.id, node]))
+  return {
+    nodes: graph.nodes.filter(node => !nodes.has(node.id)).map(node => {
+      if (!nodes.has(node.parentId)) return node
+      const parent = byId.get(node.parentId)
+      return { ...node, parentId: null, position: { x: node.position.x + parent.position.x, y: node.position.y + parent.position.y } }
+    }),
+    edges: graph.edges.filter(edge => !edges.has(edge.id) && !nodes.has(edge.source.nodeId) && !nodes.has(edge.target.nodeId)),
+  }
+}
+
+export function groupSelection(graph, selected, dimensions = new Map(), id = newId()) {
+  const children = graph.nodes.filter(node => selected.has(node.id))
+  if (children.length < 2 || children.some(node => node.parentId !== null || node.kind === 'group')) throw new Error('请选中至少两个未编组节点')
+  const left = Math.min(...children.map(node => node.position.x)) - 30
+  const top = Math.min(...children.map(node => node.position.y)) - 44
+  const right = Math.max(...children.map(node => node.position.x + (dimensions.get(node.id)?.width ?? 195))) + 30
+  const bottom = Math.max(...children.map(node => node.position.y + (dimensions.get(node.id)?.height ?? 100))) + 30
+  const group = { id, kind: 'group', version: 1, title: '编组', position: { x: left, y: top }, parentId: null,
+    params: { width: right - left, height: bottom - top } }
+  return {
+    ...graph,
+    nodes: [group, ...graph.nodes.map(node => selected.has(node.id)
+      ? { ...node, parentId: id, position: { x: node.position.x - left, y: node.position.y - top } }
+      : node)],
+  }
+}
+
+export const makeHistory = present => ({ past: [], present, future: [] })
+export function editHistory(history, next) {
+  if (JSON.stringify(history.present) === JSON.stringify(next)) return history
+  return { past: [...history.past, history.present].slice(-100), present: next, future: [] }
+}
+export function undoHistory(history) {
+  if (!history.past.length) return history
+  return { past: history.past.slice(0, -1), present: history.past.at(-1), future: [history.present, ...history.future] }
+}
+export function redoHistory(history) {
+  if (!history.future.length) return history
+  return { past: [...history.past, history.present], present: history.future[0], future: history.future.slice(1) }
+}

@@ -1,0 +1,47 @@
+:host { display:block; height:100%; background:#f6f8fb; color:#152239; font:14px system-ui,sans-serif; color-scheme:light }
+* { box-sizing:border-box }
+button, textarea, input, select { font:inherit }
+button:not(.react-flow__controls-button), input, select, textarea {
+  background:white; border:1px solid #c5d1e0; color:inherit; border-radius:6px; padding:6px 8px
+}
+button:not(:disabled) { cursor:pointer }
+button:disabled { opacity:.48 }
+button:not(.react-flow__controls-button):hover:not(:disabled) { border-color:#406ad1 }
+button.primary { color:#fff; background:#315cce; border-color:#315cce }
+.studio { display:flex; flex-direction:column; height:100%; min-height:440px }
+.toolbar { padding:10px 14px; background:white; border-bottom:1px solid #d5dfec; display:grid; gap:8px }
+.brand { font-weight:700; font-size:17px }
+.brand small { padding-left:8px; font-weight:400; color:#4c5e78 }
+.action-row { display:flex; flex-wrap:wrap; gap:6px }
+.status { color:#425878 }
+.warn { color:#ac1a37 }
+.workspace { display:grid; grid-template-columns:minmax(0,1fr) minmax(210px,285px); flex:1; min-height:0 }
+.canvas { position:relative; min-height:290px; min-width:0 }
+.inspector { overflow:auto; padding:12px; background:white; border-left:1px solid #d5dfec }
+.inspector p { margin:8px 0 }
+.inspector section { border-top:1px solid #d5dfec; margin-top:12px; padding-top:12px }
+fieldset { padding:0; border:0; margin:0; min-width:0 }
+.settings { display:grid; gap:8px }
+.settings label { display:grid; gap:4px }
+.settings textarea { resize:vertical; width:100% }
+.settings :is(input, select, textarea) { min-width:0; width:100% }
+.inspector-title { font-weight:700 }
+.asset-list { display:grid; gap:6px; list-style:none; margin:8px 0; padding:0 }
+.asset-list button, .asset-list :is(img, video, audio) { max-width:100% }
+.asset-list small { display:block }
+.media-node { min-width:184px; max-width:215px; background:#fff; border:1px solid #92a6c5; border-radius:9px; padding:8px 10px; box-shadow:0 2px 7px #213b6420 }
+.media-node header { font-size:13px; font-weight:700; margin-bottom:5px }
+.media-node small { display:block; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; margin-bottom:5px }
+.media-node.is-invalid { border-color:#bb3349 }
+.media-node.is-selected { box-shadow:0 0 0 2px #315cce }
+.port { position:relative; min-height:21px; font-size:11px; color:#3b5274; padding:2px 4px }
+.port-out { text-align:right }
+.port .react-flow__handle { width:10px; height:10px; background:#315cce }
+.port-in .react-flow__handle { left:-11px }
+.port-out .react-flow__handle { right:-11px }
+.port-missing { color:#ac1a37 }
+.port-missing .react-flow__handle { background:#ac1a37 }
+.react-flow__node.group-box { background:#c5d5f64d; border:1px dashed #6680bd; border-radius:12px }
+.react-flow__node.group-box::before { content:'编组'; position:absolute; top:8px; left:12px; color:#3b5274 }
+.react-flow__node.group-box.selected { border:2px solid #315cce }
+.loading { padding:16px }
