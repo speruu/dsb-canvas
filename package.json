@@ -1,19 +1,37 @@
 {
   "name": "dsb-canvas",
+  "version": "0.1.0",
   "private": true,
   "type": "module",
+  "license": "MIT",
+  "main": "./dist/host.mjs",
+  "files": [
+    "cordis.patch.yml",
+    "config.example.json",
+    "dist/host.mjs",
+    "dist/desktop.mjs",
+    "dist/THIRD-PARTY-LICENSES.txt",
+    "docs/stage-2.md",
+    "docs/stage-4.md",
+    "docs/stage-4-host-contract.md"
+  ],
+  "dsh": {
+    "bundle": { "patch": "./cordis.patch.yml" }
+  },
+  "dsBot": {
+    "ui": { "name": "设计模式", "entry": "./dist/desktop.mjs", "inject": ["react"] }
+  },
   "scripts": {
+    "build": "node scripts/build-plugin.mjs",
     "start": "node stage-1/dev.mjs",
     "test": "node stage-1/model.test.mjs && node stage-1/browser.test.mjs && node stage-1/generation.test.mjs && node stage-1/live-flow.test.mjs && node stage-1/creator.test.mjs",
     "check:privacy": "node scripts/check-privacy.mjs"
   },
-  "dependencies": {
+  "devDependencies": {
     "@xyflow/react": "12.11.6",
     "esbuild": "0.28.2",
     "react": "19.2.7",
-    "react-dom": "19.2.7"
-  },
-  "devDependencies": {
+    "react-dom": "19.2.7",
     "playwright-core": "1.60.0"
   }
 }
