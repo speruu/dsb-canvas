@@ -24,9 +24,10 @@ function Conversation() {
 function Fixture() {
   const [activePanel, selectPanel] = useState(null)
   const panel = useSidebarPanel(slots, activePanel)
-  return h('div', null,
-    h('aside', null, h(SidebarSlotRows, { wide: true, activePanel, onSelectPanel: selectPanel })),
-    h('main', null,
+  return h('div', { className: 'dsb-frame' },
+    h('aside', { style: { gridColumn: 1, gridRow: 1 } }, h(SidebarSlotRows, { wide: true, activePanel, onSelectPanel: selectPanel })),
+    h('main', { className: 'dsb-main', style: { gridColumn: 2 } },
+      h('div', { className: 'dsb-band' }),
       panel && h(SidebarMainPanel, { entry: panel, onClose: () => selectPanel(null) }),
       h('section', { id: 'conversation-seat', className: 'dsb-conversation-seat', hidden: Boolean(panel) }, h(Conversation))))
 }

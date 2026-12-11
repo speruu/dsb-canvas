@@ -1,0 +1,8 @@
+/* Only the stock main slot containing this plugin. The caption band stays above it. */
+.dsb-sidebar-plugin-panel:has(> [data-dsb-canvas]) {
+  position:relative; display:flex; flex-direction:column; padding:0; overflow:hidden;
+}
+.dsb-sidebar-plugin-panel:has(> [data-dsb-canvas]) > .dsb-sidebar-plugin-panel-head {
+  position:absolute; inset:0 12px auto auto; z-index:2; margin:0;
+}
+[data-dsb-canvas] { flex:1 1 0; min-height:0; min-width:0; --studio-close-space:110px }

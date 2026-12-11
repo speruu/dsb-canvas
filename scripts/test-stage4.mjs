@@ -10,7 +10,7 @@ import { sampleImage } from '../stage-1/fixtures.mjs'
 
 const asarPath = process.argv[2] ?? process.env.DSBOT_ASAR
 if (!asarPath) throw new Error('需要 DS Bot 0.4.9 的 app.asar 路径')
-const packPath = resolve(process.argv[3] ?? 'dist/dsb-canvas-0.1.0.tgz')
+const packPath = resolve(process.argv[3] ?? 'dist/dsb-canvas-0.2.0.tgz')
 const tempParent = resolve('stage-1/.test-data')
 await mkdir(tempParent, { recursive: true })
 const temp = await mkdtemp(join(tempParent, 'dsb-host-'))
@@ -49,7 +49,7 @@ try {
   execFileSync('tar', ['-xf', packPath, '-C', temp])
   const pkgRoot = join(temp, 'package')
   const pkg = JSON.parse(await readFile(join(pkgRoot, 'package.json'), 'utf8'))
-  assert.equal(pkg.version, '0.1.0')
+  assert.equal(pkg.version, '0.2.0')
   assert.equal(pkg.main, './dist/host.mjs')
   assert.equal(pkg.dependencies, undefined)
   const snapshot = await discoverUiPlugins({
@@ -143,8 +143,11 @@ try {
     fetch: (request, peer) => new URL(request.url).pathname.startsWith('/api/ui-plugins/')
       ? uiResource(request, peer) : dispatcher.fetch(request, peer),
   }
-  const html = '<!doctype html><meta charset="utf-8"><link rel="stylesheet" href="/host.css"><div id="root"></div><script type="module" src="/fixture.mjs"></script>'
-  const sidebarCss = await readStock('ui/src/sidebar-slots.css')
+  const html = '<!doctype html><html data-windows-titlebar><meta charset="utf-8"><link rel="stylesheet" href="/host.css"><div id="root"></div><script type="module" src="/fixture.mjs"></script>'
+  const stockIndex = await readStock('ui/dist/index.html')
+  const cssPath = stockIndex.match(/href="\.\/(assets\/[^"/]+\.css)"/)?.[1]
+  assert.ok(cssPath, 'missing desktop stylesheet in stock index')
+  const sidebarCss = await readStock('ui/dist/' + cssPath)
   const failures = []
   server = createServer((req, res) => {
     void (async () => {
@@ -223,6 +226,49 @@ try {
   assert.ok(mounted.height > 250)
   log(`PASS stock sidebar/main and loader: mounted creator and canvas (${Math.round(mounted.height)}px); CSS inside absolute / outside static`)
 
+  const layout = () => page.evaluate(() => {
+    const host = document.querySelector('[data-dsb-canvas]')
+    const shadow = host.shadowRoot
+    const bottom = document.querySelector('.dsb-main').getBoundingClientRect().bottom
+    const band = document.querySelector('.dsb-band')
+    const bandRect = band.getBoundingClientRect()
+    const top = shadow.querySelector('.project-trigger').getBoundingClientRect().top
+    const close = host.previousElementSibling.getBoundingClientRect()
+    return { band: bandRect.height, region: getComputedStyle(band).getPropertyValue('-webkit-app-region'),
+      topGap: top - bandRect.bottom, closeOffset: close.top - top,
+      canvasBottomGap: bottom - shadow.querySelector('.canvas').getBoundingClientRect().bottom,
+      creatorBottomGap: bottom - shadow.querySelector('.creator').getBoundingClientRect().bottom }
+  })
+  const expectedLayout = { band: 52, region: 'drag', topGap: 0, closeOffset: 0, canvasBottomGap: 0, creatorBottomGap: 0 }
+  assert.deepEqual(await layout(), expectedLayout)
+  const details = button('项目详情')
+  const drawer = page.getByRole('complementary', { name: '项目详情' })
+  assert.equal(await details.getAttribute('aria-expanded'), 'false')
+  await drawer.waitFor({ state: 'hidden' })
+  await details.click()
+  await drawer.getByText('本地设计项目').waitFor()
+  await drawer.getByText('节点参数', { exact: true }).waitFor()
+  await drawer.getByText('还没配置渠道', { exact: true }).waitFor()
+  if (process.env.DSB_TEST_EVIDENCE_DIR) {
+    await mkdir(process.env.DSB_TEST_EVIDENCE_DIR, { recursive: true })
+    await page.screenshot({ path: join(process.env.DSB_TEST_EVIDENCE_DIR, 'stage-4-layout.png'), animations: 'disabled' })
+  }
+  await button('素材库').click()
+  await drawer.getByText('素材库 · 0', { exact: true }).waitFor()
+  await button('运行记录').click()
+  await drawer.getByText('运行记录 · 0', { exact: true }).waitFor()
+  await details.click()
+  await drawer.waitFor({ state: 'hidden' })
+  assert.deepEqual(await layout(), expectedLayout)
+  await page.setViewportSize({ width: 740, height: 640 })
+  assert.deepEqual(await layout(), expectedLayout)
+  await details.click()
+  await drawer.getByText('运行记录 · 0', { exact: true }).waitFor()
+  await details.click()
+  await drawer.waitFor({ state: 'hidden' })
+  await page.setViewportSize({ width: 1320, height: 860 })
+  log('PASS stock layout at 1320 × 860 and 740 × 640: ' + JSON.stringify(expectedLayout) + '; drawer opens, switches and closes')
+
   await button('+ 参考').click()
   const sample = await sampleImage()
   await page.getByLabel('上传参考图片').setInputFiles({ name: 'fixture.png', mimeType: 'image/png', buffer: sample })
@@ -230,6 +276,8 @@ try {
   await page.getByRole('textbox', { name: '创作提示词' }).fill('fixture creation')
   await page.getByRole('button', { name: '创作 · 模拟', exact: true }).click()
   await button('确认提交').click()
+  await details.click()
+  await button('运行记录').click()
   await page.getByText(/模拟完成 · v1/).waitFor()
   await button('模拟运行').click()
   await page.getByText('运行记录 · 2', { exact: true }).waitFor()
@@ -260,6 +308,8 @@ try {
   }))
   assert.deepEqual(after, { ...before, sameHistory: true, sameDraft: true, draft: 'fixture draft', unmounted: true })
   await button('设计模式').click()
+  await details.click()
+  await button('运行记录').click()
   await page.getByText('运行记录 · 2', { exact: true }).waitFor()
   await button('Close').click()
   await page.locator('#draft').waitFor({ state: 'visible' })

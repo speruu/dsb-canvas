@@ -195,6 +195,8 @@ function Studio() {
   const [busy, setBusy] = useState(false)
   const [message, setMessage] = useState({ text: '正在加载本地项目…' })
   const [assetPreview, setAssetPreview] = useState(null)
+  const [inspectorOpen, setInspectorOpen] = useState(false)
+  const [inspectorView, setInspectorView] = useState('project')
   const [approval, setApproval] = useState(null)
   const [collapsed, setCollapsed] = useState(readCollapsed)
   const [draftKind, setDraftKind] = useState('image')
@@ -531,7 +533,13 @@ function Studio() {
   const dirty = JSON.stringify(graph) !== JSON.stringify(document.graph.draft)
   return <div className="studio" onKeyDown={keys}>
     <header className="toolbar">
-      <div className="brand">设计模式 <small>{channelMessages[document.generation.state]}{!liveAvailable && ' · 仅模拟'}</small></div>
+      <div className="brand">
+        <button type="button" className="project-trigger" aria-label="项目详情" aria-expanded={inspectorOpen}
+          aria-controls="studio-inspector" onClick={() => setInspectorOpen(!inspectorOpen)}>
+          <span>设计模式</span><span className="project-chevron" aria-hidden="true">⌄</span>
+        </button>
+        <small>{channelMessages[document.generation.state]}{!liveAvailable && ' · 仅模拟'}</small>
+      </div>
       <div className="action-row">{editKinds.map(kind => <button key={kind} disabled={busy} onClick={() => add(kind)}>＋ {liveTitle(contracts[kind].title, kind, kind === 'image' ? imageLive : videoLive)}</button>)}</div>
       <div className="action-row">
         <button onClick={back} disabled={busy || !history.past.length}>撤销</button><button onClick={forward} disabled={busy || !history.future.length}>重做</button>
@@ -548,7 +556,7 @@ function Studio() {
       </div>
       <div role="status" className={message.error ? 'warn' : 'status'}>{message.text} · {dirty ? '未保存' : `已保存 v${document.graph.draftSeq}`}</div>
     </header>
-    <div className="workspace">
+    <div className="workspace" data-inspector-open={inspectorOpen}>
       <div className="canvas" ref={boundsRef}>
         <ReactFlow nodes={nodes} edges={edges} nodeTypes={nodeTypes} nodesDraggable={!busy} nodesConnectable={!busy}
           onNodesChange={updateDrag} onNodeDragStop={settleDrag} onSelectionDragStop={settleDrag}
@@ -566,14 +574,42 @@ function Studio() {
             setDraftParams(current => ({ ...current, [kind]: { ...current[kind], [key]: value } }))}
           nodes={nodeChoices} assets={assetChoices} uploadReference={uploadReference} onCreate={createFromBar} busy={busy} />
       </div>
-      <aside className="inspector">
-        <fieldset disabled={busy} key={active?.id ?? 'no-node'}>
-          <NodeSettings node={active} issue={issues[active?.id]} versions={versions} assetNames={assetNames}
-            edit={edit} upload={upload} liveAvailable={active?.kind === 'image' ? imageLive : videoLive} models={models} />
-          {(legacyPrompt || legacyReference) && <small>用创作条编辑后，该节点改用内置提示词和参考图，原输入线可通过撤销恢复。</small>}
-        </fieldset>
-        <Assets versions={versions} assetNames={assetNames} selected={assetPreview} select={setAssetPreview} />
-        <RunHistory document={document} busy={busy} act={act} />
+      <aside id="studio-inspector" className="inspector" aria-label="项目详情" inert={!inspectorOpen}>
+        <div className="inspector-inner">
+          <header className="inspector-identity">
+            <span className="project-mark" aria-hidden="true">◇</span>
+            <div><strong>{document.project.name}</strong><small>{document.graph.name}</small></div>
+          </header>
+          <div className="inspector-nav" role="group" aria-label="详情分区">
+            {[['project', '项目'], ['assets', '素材库'], ['runs', '运行记录']].map(([view, label]) =>
+              <button key={view} type="button" aria-pressed={inspectorView === view} onClick={() => setInspectorView(view)}>
+                {label}
+              </button>)}
+          </div>
+          <div className="inspector-body">
+            <div hidden={inspectorView !== 'project'}>
+              <section>
+                <strong>生成渠道</strong>
+                <p className="channel-state"><span data-ready={liveAvailable} aria-hidden="true" />
+                  {channelMessages[document.generation.state]}</p>
+              </section>
+              <section>
+                <strong>节点参数</strong>
+                <fieldset disabled={busy} key={active?.id ?? 'no-node'}>
+                  <NodeSettings node={active} issue={issues[active?.id]} versions={versions} assetNames={assetNames}
+                    edit={edit} upload={upload} liveAvailable={active?.kind === 'image' ? imageLive : videoLive} models={models} />
+                  {(legacyPrompt || legacyReference) && <small>用创作条编辑后，该节点改用内置提示词和参考图，原输入线可通过撤销恢复。</small>}
+                </fieldset>
+              </section>
+            </div>
+            <div hidden={inspectorView !== 'assets'}>
+              <Assets versions={versions} assetNames={assetNames} selected={assetPreview} select={setAssetPreview} />
+            </div>
+            <div hidden={inspectorView !== 'runs'}>
+              <RunHistory document={document} busy={busy} act={act} />
+            </div>
+          </div>
+        </div>
       </aside>
     </div>
     {approval && <div className="approval-backdrop"><section className="approval" role="dialog" aria-label="确认渠道生成">

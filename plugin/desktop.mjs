@@ -1,7 +1,7 @@
 import { mountStudio } from '../stage-1/mount.jsx'
+import shellCss from './desktop.css'
 
 const panelId = 'dsb-canvas'
-const panelStyle = { display: 'block', width: '100%', minWidth: 0, height: 'clamp(440px, 68vh, 900px)' }
 
 export function apply(ctx) {
   const hostReact = ctx.get('react')
@@ -9,7 +9,8 @@ export function apply(ctx) {
   function Panel() {
     const container = hostReact.useRef(null)
     hostReact.useEffect(() => mountStudio(container.current), [])
-    return hostReact.createElement('div', { ref: container, style: panelStyle, 'data-dsb-canvas': '' })
+    return hostReact.createElement('div', { ref: container, 'data-dsb-canvas': '' },
+      hostReact.createElement('style', null, shellCss))
   }
 
   function Icon() {

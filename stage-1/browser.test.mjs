@@ -26,9 +26,11 @@ try {
   await page.goto(server.url)
   await page.getByText('还没配置渠道 · 仅模拟', { exact: true }).waitFor()
   await button('＋ 文本').click()
+  await button('项目详情').click()
   const prompt = page.getByRole('textbox', { name: '文本' })
   await prompt.fill('产品侧面，柔光')
   await prompt.press('Tab')
+  await button('项目详情').click()
   await button('＋ 生图（模拟）').click()
   const cards = page.locator('.react-flow__node-media')
   assert.equal(await cards.count(), 2)
@@ -82,11 +84,14 @@ try {
   await button('保存').click()
   await page.getByRole('status').filter({ hasText: '已保存 · 版本 2' }).waitFor()
   await page.reload()
+  await button('项目详情').click()
+  await button('运行记录').click()
   await page.getByText('运行记录 · 1', { exact: true }).waitFor()
   assert.equal(await cards.count(), 2)
   saved = await getDocument()
   assert.equal(saved.runs.length, 1)
   assert.equal(saved.graph.draftSeq, 2)
+  await button('项目详情').click()
 
   const viewport = page.locator('.react-flow__viewport')
   const originalTransform = await viewport.evaluate(element => getComputedStyle(element).transform)
@@ -101,11 +106,14 @@ try {
   await page.mouse.up()
   assert.notEqual(await viewport.evaluate(element => getComputedStyle(element).transform), zoomed)
   await button('＋ 导入素材').click()
+  await button('项目详情').click()
+  await button('项目').click()
   await page.getByLabel('从文件导入').setInputFiles({
     name: 'fixture.png', mimeType: 'image/png',
     buffer: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+j2ZkAAAAASUVORK5CYII=', 'base64'),
   })
   await page.getByRole('status').filter({ hasText: '素材已写入本地' }).waitFor()
+  await button('素材库').click()
   await button('fixture.png · v1 · 图片').click()
   await page.waitForFunction(() => document.querySelector('#design-studio-app').shadowRoot
     .querySelector('img[alt="本地素材预览"]')?.naturalWidth > 0)
