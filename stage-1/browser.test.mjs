@@ -39,6 +39,9 @@ try {
   }
   const creator = page.getByRole('region', { name: '创作输入条', exact: true })
   const create = creator.getByRole('button', { name: /创作 ·/ })
+  const creationPrompt = creator.getByLabel('创作提示词')
+  const linkedPromptNotice = creator.getByText('手填提示词会断开该节点的上游连线。可用工具栏的「撤销」恢复。', { exact: true })
+  assert.equal(await linkedPromptNotice.count(), 0)
   assert.equal(await creator.locator('.creator-action').getAttribute('title'), '先写明画面描述')
   const selectionWarning = '请只选中一个图片或视频节点；清除选区后可新建。'
   await creator.getByLabel('创作提示词').fill('保留的创作草稿')
@@ -85,6 +88,10 @@ try {
     await page.mouse.move(x(end), end.y + end.height / 2, { steps: 12 })
     await page.mouse.up()
   }
+  const canHitCenter = handle => handle.evaluate(element => {
+    const rect = element.getBoundingClientRect()
+    return element.getRootNode().elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2) === element
+  })
   await dragEdge(cards.nth(0).locator('[data-handleid="text"]'), cards.nth(1).locator('[data-handleid="reference"]'))
   assert.equal(await page.locator('.react-flow__edge').count(), 0)
   await dragEdge(cards.nth(0).locator('[data-handleid="text"]'), cards.nth(1).locator('[data-handleid="prompt"]'), true)
@@ -97,6 +104,19 @@ try {
   await page.locator('.react-flow__edge').waitFor({ state: 'detached' })
   await button('重做').click()
   await page.locator('.react-flow__edge').waitFor({ state: 'visible' })
+  await cards.nth(1).locator('header').click()
+  await linkedPromptNotice.waitFor({ state: 'visible' })
+  assert.equal(await creationPrompt.getAttribute('aria-describedby'), 'creator-prompt-connection')
+  assert.equal(await creationPrompt.inputValue(), '产品侧面，柔光')
+  await creationPrompt.press('End')
+  await creationPrompt.press('!')
+  await page.locator('.react-flow__edge').waitFor({ state: 'detached' })
+  await linkedPromptNotice.waitFor({ state: 'hidden' })
+  await button('撤销').click()
+  await page.locator('.react-flow__edge').waitFor({ state: 'visible' })
+  await cards.nth(1).locator('header').click()
+  await linkedPromptNotice.waitFor({ state: 'visible' })
+  assert.equal(await creationPrompt.inputValue(), '产品侧面，柔光')
 
   await cards.nth(0).locator('header').click()
   await cards.nth(1).locator('header').click({ modifiers: ['Shift'] })
@@ -162,7 +182,6 @@ try {
   await newImport.getByText('fixture.png', { exact: true }).waitFor()
   await newImport.getByRole('img', { name: '素材缩略图' }).waitFor()
   assert.equal(await page.locator('.react-flow__node.selected').count(), 0)
-  const creationPrompt = creator.getByLabel('创作提示词')
   assert.equal(await creationPrompt.isEnabled(), true)
   await creationPrompt.fill('@')
   const nodePicker = creator.getByLabel('节点搜索', { exact: true })
@@ -213,6 +232,8 @@ try {
   assert.equal((await getDocument()).assetVersions.filter(version => version.source.kind === 'import').length, 1)
 
   await button('折叠创作输入条').click()
+  // Make room for the full stagger. The compact viewports below exercise the alternate placement.
+  await page.setViewportSize({ width: 1320, height: 1900 })
   const zoom = await viewport.evaluate(element => new DOMMatrix(getComputedStyle(element).transform).a)
   for (let index = 0; index < 5; index += 1) await button('＋ 语音（模拟）').click()
   await button('保存').click()
@@ -225,6 +246,7 @@ try {
     assert.ok(Math.abs((after.x - before.x) * zoom - 46) < 0.01)
     assert.ok(Math.abs((after.y - before.y) * zoom - 150) < 0.01)
   }
+  await page.setViewportSize({ width: 1320, height: 860 })
   await button('展开创作输入条').click()
   const speechNotice = creator.getByText('选中的是「语音（模拟）」，改动请到右侧「节点参数」；点画布空白可继续新建。', { exact: false })
   await speechNotice.waitFor()
@@ -310,6 +332,9 @@ try {
   const clearDialog = page.getByRole('dialog', { name: '确认清空画布', exact: true })
   await button('清空画布').click()
   await clearDialog.waitFor()
+  const clearDescription = '将清除当前项目的所有节点和连线。素材库和运行记录会保留。'
+  await clearDialog.getByText(clearDescription, { exact: true }).waitFor({ state: 'visible' })
+  assert.equal(await clearDialog.getAttribute('aria-describedby'), 'clear-canvas-description')
   assert.deepEqual((await getDocument()).graph.draft, previousProject.graph.draft)
   await clearDialog.getByRole('button', { name: '取消', exact: true }).click()
   await clearDialog.waitFor({ state: 'hidden' })
@@ -340,12 +365,71 @@ try {
   await creator.getByLabel('创作提示词').fill('修复缺失提示词')
   await missingPrompt.waitFor({ state: 'hidden' })
   assert.equal(await create.isEnabled(), true)
+
+  const asset = newNode('import', { x: 180, y: 200 })
+  asset.params.assetVersionId = cleared.assetVersions.find(version => version.mediaType === 'image/png' && version.source.kind === 'import').id
+  const galleryImage = newNode('image', { x: 560, y: 60 })
+  const galleryVideo = newNode('video', { x: 560, y: 220 })
+  const galleryOutput = newNode('output', { x: 560, y: 395 })
+  const fanoutSetup = await fetch(server.url + '/api/design-studio/save', {
+    method: 'POST', headers: { origin: server.url, 'content-type': 'application/json' },
+    body: JSON.stringify({ draftSeq: cleared.graph.draftSeq,
+      graph: { nodes: [asset, galleryImage, galleryVideo, galleryOutput], edges: [] } }),
+  })
+  assert.equal(fanoutSetup.status, 200)
+  await page.reload()
+  await setInspector(false)
+  const handle = (node, port) => page.locator(`.react-flow__node[data-id="${node.id}"] [data-handleid="${port}"]`)
+  const visibleEdges = page.locator('.react-flow__edge')
+  const source = handle(asset, 'media')
+  await dragEdge(source, handle(galleryImage, 'reference'))
+  assert.equal(await visibleEdges.count(), 1)
+  await visibleEdges.first().locator('.react-flow__edge-interaction').dispatchEvent('click')
+  assert.equal(await page.locator('.react-flow__edge.selected').count(), 1)
+  assert.equal(await canHitCenter(source), true)
+  await dragEdge(source, handle(galleryVideo, 'reference'))
+  assert.equal(await visibleEdges.count(), 2)
+  await dragEdge(source, handle(galleryOutput, 'media'))
+  assert.equal(await visibleEdges.count(), 3)
+  const branches = await visibleEdges.evaluateAll(edges => edges.map(edge => edge.dataset.id))
+  const middle = await visibleEdges.nth(1).locator('.react-flow__edge-path').evaluate(path => {
+    const point = path.getPointAtLength(path.getTotalLength() / 2).matrixTransform(path.getScreenCTM())
+    return { x: point.x, y: point.y }
+  })
+  await page.mouse.click(middle.x, middle.y)
+  assert.equal(await page.locator('.react-flow__edge.selected').getAttribute('data-id'), branches[1])
+  await button('删除选中').click()
+  assert.deepEqual(await visibleEdges.evaluateAll(edges => edges.map(edge => edge.dataset.id)), [branches[0], branches[2]])
+  await button('保存').click()
+  await page.getByRole('status').filter({ hasText: '已保存' }).waitFor()
+  assert.deepEqual((await getDocument()).graph.draft.edges.map(edge => edge.target.nodeId), [galleryImage.id, galleryOutput.id])
+
+  const mediaPort = cards.filter({ hasText: 'fixture.png' }).locator('[data-handleid="media"]')
+  const referencePort = title => cards.filter({ hasText: title }).locator('[data-handleid="reference"]')
+  for (const [width, height] of [[1120, 720], [1040, 660]]) {
+    await page.setViewportSize({ width, height })
+    await setInspector(true)
+    await button('新建项目').click()
+    await page.getByRole('status').filter({ hasText: '已新建空白项目' }).waitFor()
+    await (await chooserFor(importButton)).setFiles(photo)
+    await page.getByRole('status').filter({ hasText: '素材已写入本地' }).waitFor()
+    await button('＋ 生图（模拟）').click()
+    await button('＋ 生视频（模拟）').click()
+    assert.equal(await canHitCenter(mediaPort), true)
+    assert.equal(await canHitCenter(referencePort('生图（模拟）')), true)
+    await dragEdge(mediaPort, referencePort('生图（模拟）'))
+    assert.equal(await visibleEdges.count(), 1)
+    assert.equal(await canHitCenter(mediaPort), true)
+    assert.equal(await canHitCenter(referencePort('生视频（模拟）')), true)
+    await dragEdge(mediaPort, referencePort('生视频（模拟）'))
+    assert.equal(await visibleEdges.count(), 2)
+  }
   assert.deepEqual(errors, [])
   if (process.env.DSB_TEST_EVIDENCE_DIR) {
     await mkdir(process.env.DSB_TEST_EVIDENCE_DIR, { recursive: true })
     await page.screenshot({ path: join(process.env.DSB_TEST_EVIDENCE_DIR, 'stage-1-browser.png') })
   }
-  console.log('PASS Chromium: imported node stays unselected and appears in @ picker; manual selection explains the block; empty canvas restores @; media, projects and canvas checks pass')
+  console.log('PASS Chromium: image fan-out to three targets, delete one branch, compact viewport fan-out; linked prompt warning and undo; clear confirmation explains retained data; media, projects and canvas checks pass')
 } catch (error) {
   await page?.screenshot({ path: join(root, 'failure.png') }).catch(() => {})
   console.error(`Browser fixture evidence: ${root}`)

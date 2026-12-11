@@ -31,6 +31,26 @@ test('type, required input, occupied input and cycles are different conditions',
   assert.match(checkStructure(wire(valid, image, 'missing', output, 'media'), []), /端口不存在/)
 })
 
+test('three edges from one output retain per-input validation and cycle detection', () => {
+  const source = newNode('image', { x: 0, y: 0 })
+  const image = newNode('image', { x: 250, y: 0 })
+  const video = newNode('video', { x: 250, y: 150 })
+  const output = newNode('output', { x: 250, y: 300 })
+  let graph = { nodes: [source, image, video, output], edges: [] }
+  graph = wire(graph, source, 'image', image, 'reference')
+  graph = wire(graph, source, 'image', video, 'reference')
+  graph = wire(graph, source, 'image', output, 'media')
+  assert.equal(checkStructure(graph, []), null)
+  assert.match(checkStructure(wire(graph, image, 'image', source, 'reference'), []), /环路/)
+  assert.match(checkStructure(wire(graph, image, 'image', video, 'reference'), []), /已经连接/)
+  assert.match(checkStructure(wire(graph, source, 'image', image, 'prompt'), []), /类型/)
+  assert.deepEqual(nodeIssues(graph, [])[image.id].missing, ['prompt'])
+  assert.deepEqual(nodeIssues(graph, [])[output.id].missing, [])
+  const remaining = removeSelection(graph, [], [graph.edges[1].id])
+  assert.deepEqual(remaining.edges, [graph.edges[0], graph.edges[2]])
+  assert.equal(checkStructure(remaining, []), null)
+})
+
 test('group and ungroup keep world coordinates; history does not store run data', () => {
   const prompt = text()
   const image = newNode('image', { x: 233, y: 40 })

@@ -67,7 +67,7 @@ async function studioRequest(route = '', data, extras = {}, projectKey) {
   return payload
 }
 
-function ConfirmDialog({ label, onCancel, children }) {
+function ConfirmDialog({ label, descriptionId, onCancel, children }) {
   const ref = useRef(null)
   useEffect(() => {
     const dialog = ref.current
@@ -75,7 +75,7 @@ function ConfirmDialog({ label, onCancel, children }) {
     dialog.querySelector('[data-dialog-cancel]')?.focus()
     return () => { if (dialog.open) dialog.close() }
   }, [])
-  return <dialog ref={ref} className="approval" aria-label={label} onCancel={event => {
+  return <dialog ref={ref} className="approval" aria-label={label} aria-describedby={descriptionId} onCancel={event => {
     event.preventDefault()
     onCancel()
   }}>{children}</dialog>
@@ -341,16 +341,35 @@ function Studio() {
       x: rect.left + rect.width * 0.36 + step * 46,
       y: rect.top + rect.height * 0.24 + step * 150,
     }
-    const position = flow.screenToFlowPosition(point)
+    const viewport = flow.getViewport()
+    const size = { width: 215, height: assetVersionId ? 160 : 105 }
+    const width = size.width * viewport.zoom
+    const height = size.height * viewport.zoom
+    const overflowX = Math.max(0, point.x + width - rect.right)
+    const overflowY = Math.max(0, point.y + height - rect.bottom)
+    let visiblePosition
+    if (overflowX || overflowY) {
+      // Keep earlier nodes in reach by trying open space in the current viewport before panning.
+      const margin = 40
+      const left = rect.left + 54 // Leave space for the zoom controls beside the input handles.
+      const top = rect.top + margin
+      const right = rect.right - width - margin
+      const bottom = rect.bottom - height - margin
+      if (right >= left && bottom >= top) {
+        const columns = [Math.max(left, Math.min(point.x, right)), right, left]
+        const rows = [Math.max(top, Math.min(point.y, bottom)), top]
+        visiblePosition = rows.flatMap(y => columns.map(x => flow.screenToFlowPosition({ x, y })))
+          .find(candidate => !flow.getIntersectingNodes({ ...candidate, ...size }).length)
+      }
+    }
+    const position = visiblePosition ?? flow.screenToFlowPosition(point)
     const node = newNode(kind, position)
     if (assetVersionId) node.params.assetVersionId = assetVersionId
     if (!commit({ ...graph, nodes: [...graph.nodes, node] })) return false
     choose(assetVersionId ? emptySelection() : { nodes: new Set([node.id]), edges: new Set() })
     setMessage({ text: `已添加：${node.title}` })
-    if (assetVersionId) {
-      const zoom = flow.getZoom()
-      if (point.x + 185 * zoom > rect.right || point.y + 150 * zoom > rect.bottom)
-        void flow.setCenter(position.x + 92, position.y + 75, { zoom })
+    if (!visiblePosition && (overflowX || overflowY)) {
+      void flow.setViewport({ x: viewport.x - overflowX, y: viewport.y - overflowY, zoom: viewport.zoom })
     }
     return true
   }
@@ -861,6 +880,7 @@ function Studio() {
       </button>
       <Creator collapsed={collapsed} onCollapse={rememberCollapse} targetKey={target?.id ?? 'draft'}
       lockedKind={target?.kind} selectionError={selectionError} selectionNotice={selectionNotice} kind={kind} params={params} models={models}
+      hasPromptConnection={Boolean(legacyPrompt)}
       imageReferences={imageReferences} liveAvailable={liveAvailable}
       missingFields={missingFields} locateMissing={locateMissing}
       creation={creation} changeCreation={updateCreation} changeKind={setDraftKind} referenceError={selectionBlocked ? null : refError}
@@ -868,9 +888,9 @@ function Studio() {
         setDraftParams(current => ({ ...current, [kind]: { ...current[kind], [key]: value } }))}
       nodes={nodeChoices} assets={assetChoices} uploadReference={uploadReference} onCreate={createFromBar} busy={busy} />
     </div>
-    {clearPending && <ConfirmDialog label="确认清空画布" onCancel={cancelDialog}>
+    {clearPending && <ConfirmDialog label="确认清空画布" descriptionId="clear-canvas-description" onCancel={cancelDialog}>
       <strong>确认清空画布</strong>
-      <p>清除当前项目的所有节点和连线，保留素材库及运行记录。</p>
+      <p id="clear-canvas-description">将清除当前项目的所有节点和连线。素材库和运行记录会保留。</p>
       {message.error && <p className="warn" role="alert">{message.text}</p>}
       <button type="button" data-dialog-cancel disabled={busy} onClick={cancelDialog}>取消</button>
       <button type="button" className="primary" disabled={busy} onClick={clearCanvas}>确认清空</button>

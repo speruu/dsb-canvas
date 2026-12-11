@@ -38,7 +38,7 @@ function queryAt(text, caret) {
 }
 
 export function Creator({
-  collapsed, onCollapse, targetKey, lockedKind, selectionError, selectionNotice, kind, params, models, creation, imageReferences, liveAvailable,
+  collapsed, onCollapse, targetKey, lockedKind, selectionError, selectionNotice, hasPromptConnection, kind, params, models, creation, imageReferences, liveAvailable,
   changeKind, changeParam, changeCreation, referenceError, missingFields, locateMissing, nodes, assets, uploadReference, onCreate, busy,
 }) {
   const [picker, setPicker] = useState(null)
@@ -100,7 +100,9 @@ export function Creator({
     {blockedBySelection && <small id="creator-selection-reason" className={selectionError ? 'warn' : undefined}>
       {selectionError || selectionNotice} 当前选区暂不能用 @ 引用。
     </small>}
-    {lockedKind && <small>选中的是{photo ? '图片' : '视频'}节点，类型跟随节点，不能切换。</small>}
+    {lockedKind && <small>选中的是{photo ? '图片' : '视频'}节点，类型跟随节点，不能切换。
+      {hasPromptConnection && <span id="creator-prompt-connection"> 手填提示词会断开该节点的上游连线。可用工具栏的「撤销」恢复。</span>}
+    </small>}
     <div className="creator-line">
       <div className="creator-reference">
         <button type="button" disabled={disabled || referenceLocked} onClick={() => setPicker(picker?.type === 'assets' ? null : { type: 'assets' })}>
@@ -111,7 +113,7 @@ export function Creator({
       </div>
       <div className="creator-editor">
         <textarea ref={input} aria-label="创作提示词" aria-invalid={Boolean(referenceError)} maxLength={4000}
-          aria-describedby={blockedBySelection ? 'creator-selection-reason' : undefined}
+          aria-describedby={blockedBySelection ? 'creator-selection-reason' : hasPromptConnection ? 'creator-prompt-connection' : undefined}
           rows={2} placeholder={blockedBySelection ? '当前选区下暂不可输入'
             : photo ? '描述画面，输入 @ 引用图片节点' : '描述镜头（当前仅文生视频）'}
           value={creation.prompt} disabled={disabled}
