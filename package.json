@@ -1,6 +1,6 @@
 {
   "name": "dsb-canvas",
-  "version": "0.2.2",
+  "version": "0.3.0",
   "private": true,
   "type": "module",
   "license": "MIT",
@@ -13,7 +13,8 @@
     "dist/THIRD-PARTY-LICENSES.txt",
     "docs/stage-2.md",
     "docs/stage-4.md",
-    "docs/stage-4-host-contract.md"
+    "docs/stage-4-host-contract.md",
+    "docs/stage-5.md"
   ],
   "dsh": {
     "bundle": { "patch": "./cordis.patch.yml" }

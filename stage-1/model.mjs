@@ -51,7 +51,7 @@ export const uuid = value => typeof value === 'string' && /^[0-9a-f]{8}(?:-[0-9a
 export const isCreative = node => node?.kind === 'image' || node?.kind === 'video'
 export const validModelId = value => typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$/.test(value)
 export const modelFor = (models, kind, params) => params.modelId
-  ? models[kind].find(model => model.id === params.modelId) : models[kind][0]
+  ? models[kind]?.find(model => model.id === params.modelId) : models[kind]?.[0]
 const newId = () => globalThis.crypto.randomUUID()
 const record = value => value !== null && typeof value === 'object' && !Array.isArray(value)
 export function newNode(kind, position, id = newId()) {
@@ -101,7 +101,7 @@ export function checkStructure(graph, versions) {
         (!isCreative(node) || !record(node.creation) || typeof node.creation.prompt !== 'string' ||
          node.creation.prompt.length > 4000 || !validReferenceShape(node.creation.reference))) return '创作条字段无效'
     const expected = node.kind === 'group' ? ['width', 'height'] : Object.keys(contracts[node.kind].defaults)
-    if (Object.keys(node.params).some(key => !(expected.includes(key) || (isCreative(node) && key === 'modelId'))) ||
+    if (Object.keys(node.params).some(key => !(expected.includes(key) || ((isCreative(node) || node.kind === 'speech') && key === 'modelId'))) ||
         (Object.hasOwn(node.params, 'modelId') && node.params.modelId !== '' && !validModelId(node.params.modelId)) ||
         !expected.every(key => {
       if (node.kind === 'image' && key === 'count' && !Object.hasOwn(node.params, key)) return true

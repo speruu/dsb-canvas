@@ -6,7 +6,8 @@ import test from 'node:test'
 import { createStore } from './store.mjs'
 import { createGeneration } from './generation.mjs'
 import { loadChannel, parseChannel } from './channel.mjs'
-import { dataRoot, fakeGateway, fixtureChannel, sampleGraph, sampleImage } from './fixtures.mjs'
+import { newNode } from './model.mjs'
+import { connect, dataRoot, fakeGateway, fixtureChannel, sampleGraph, sampleImage } from './fixtures.mjs'
 
 async function setup(root, kind, options) {
   const store = createStore(root)
@@ -151,7 +152,7 @@ test('local config handles missing, empty, invalid and valid files without loggi
   await writeFile(file, JSON.stringify(fixtureChannel))
   const valid = await loadChannel(file)
   assert.equal(valid.state, 'configured')
-  assert.equal(valid.models.video[0].cnyPerUnit, null)
+  assert.equal(valid.models.video.at(-1).cnyPerUnit, null)
   assert.equal(valid.models.video[1].cnyPerUnit, fixtureChannel.models.video[1].cnyPerUnit)
 })
 
@@ -203,4 +204,230 @@ test('task identifiers never go to a replacement channel; the original channel s
   assert.equal(step(collected, generation).execution.phase, 'completed')
   assert.equal(original.observations.video, 0)
   assert.equal(original.observations.download, 1)
+})
+
+function branchGraph(kinds = ['image', 'video', 'speech']) {
+  const text = newNode('text', { x: 40, y: 56 })
+  text.params.text = '合成夹具：共享文本'
+  let graph = { nodes: [text], edges: [] }
+  const branches = kinds.map((kind, index) => {
+    const node = newNode(kind, { x: 285, y: 96 + index * 160 })
+    const output = newNode('output', { x: 525, y: node.position.y })
+    graph.nodes.push(node, output)
+    graph = connect(graph, text, 'text', node, kind === 'speech' ? 'text' : 'prompt')
+    graph = connect(graph, node, kind === 'speech' ? 'audio' : kind, output, 'media')
+    return { node, output }
+  })
+  return { graph, branches }
+}
+
+async function setupBranches(kinds) {
+  const root = await dataRoot()
+  const store = createStore(root)
+  const { graph, branches } = branchGraph(kinds)
+  const saved = await store.save({ draftSeq: 0, graph })
+  return { root, store, graph, revisionId: saved.graph.headRevisionId, branches }
+}
+
+const withSpeech = { ...fixtureChannel, models: { ...fixtureChannel.models,
+  speech: [{ id: 'fixture-speech', cnyPerUnit: 1 / 8 }] } }
+
+test('default concurrency overlaps image and video; configured speech stays simulated; restart collects the original task', { timeout: 5000 }, async () => {
+  const { root, store, revisionId, branches: [image, video, speech] } = await setupBranches()
+  const entered = Promise.withResolvers()
+  const release = Promise.withResolvers()
+  let started = 0
+  const { adapter, observations } = fakeGateway({ config: withSpeech, beforeSubmit: async () => {
+    started += 1
+    if (started === 2) entered.resolve()
+    await release.promise
+  } })
+  const operationId = randomUUID()
+  const engine = createGeneration(store, adapter)
+  const confirmed = engine.confirm(revisionId, operationId)
+  try {
+    await Promise.race([entered.promise, confirmed])
+    const active = { document: engine.view(await store.read()) }
+    assert.equal(active.document.generation.concurrency, 2)
+    assert.equal(active.document.generation.speechState, 'unverified')
+    assert.equal(step(active, image.node).displayPhase, 'submitting')
+    assert.equal(step(active, video.node).displayPhase, 'submitting')
+    assert.equal(step(active, video.output).displayPhase, 'waiting')
+  } finally {
+    release.resolve()
+  }
+  const first = await confirmed
+  assert.equal(step(first, image.node).displayPhase, 'completed')
+  assert.equal(step(first, image.output).inputs.media.kind, 'image')
+  assert.equal(step(first, speech.node).simulated, true)
+  assert.equal(step(first, speech.output).inputs.media.kind, 'audio')
+  assert.equal(step(first, video.node).displayPhase, 'remote_pending')
+  assert.equal(step(first, video.output).displayPhase, 'waiting')
+  const reopened = createGeneration(createStore(root), adapter)
+  await reopened.confirm(revisionId, operationId)
+  const unknown = await reopened.act(operationId, step(first, video.node).id, 'query')
+  assert.equal(step(unknown, video.node).displayPhase, 'progress_unavailable')
+  assert.equal(step(unknown, video.output).displayPhase, 'waiting')
+  const finished = await reopened.act(operationId, step(first, video.node).id, 'collect')
+  assert.equal(finished.document.runs[0].status, 'completed')
+  assert.equal(step(finished, video.output).inputs.media.kind, 'video')
+  assert.equal(observations.image, 1)
+  assert.equal(observations.video, 1)
+  assert.equal(observations.visits.filter(visit => visit.method === 'POST').length, 2)
+})
+
+test('a definitive upstream failure only fails its own descendants, while an unknown submit still waits', async () => {
+  for (const drop of [false, true]) {
+    const { store, revisionId, branches: [image, video, speech] } = await setupBranches()
+    const { adapter, observations } = fakeGateway({ drop })
+    const engine = createGeneration(store, adapter)
+    const operationId = randomUUID()
+    const initial = await engine.confirm(revisionId, operationId)
+    assert.equal(step(initial, image.output).status, 'completed')
+    assert.equal(step(initial, speech.output).status, 'completed')
+    assert.equal(step(initial, video.output).displayPhase, 'waiting')
+    if (drop) {
+      assert.equal(step(initial, video.node).displayPhase, 'submission_unknown')
+      assert.equal(initial.document.runs[0].status, 'running')
+      await engine.confirm(revisionId, operationId)
+    } else {
+      observations.queryFailed = true
+      const failure = await engine.act(operationId, step(initial, video.node).id, 'query')
+      assert.equal(step(failure, video.node).status, 'failed')
+      assert.equal(step(failure, video.output).displayPhase, 'upstream_failed')
+      assert.deepEqual(step(failure, video.output).inputs, {})
+      assert.equal(failure.document.runs[0].outcome, 'partial')
+      assert.ok(failure.document.runs[0].finishedAt)
+    }
+    assert.equal(observations.image, 1)
+    assert.equal(observations.video, 1)
+  }
+})
+
+test('a failed image dependency never submits the paid child and leaves unrelated images running', async () => {
+  const { store, graph, branches: [source, child, independent] } = await setupBranches(['image', 'image', 'image'])
+  const imported = await store.importFile('synthetic.png', await sampleImage())
+  const reference = newNode('import', { x: 40, y: 250 })
+  reference.params.assetVersionId = imported.versionId
+  graph.nodes.push(reference)
+  const chained = connect(connect(graph, reference, 'media', source.node, 'reference'),
+    source.node, 'image', child.node, 'reference')
+  const saved = await store.save({ draftSeq: 1, graph: chained })
+  const damaged = { ...store, getMedia: async () => { throw new Error('simulated missing blob') } }
+  const { adapter, observations } = fakeGateway()
+  const result = await createGeneration(damaged, adapter).confirm(saved.graph.headRevisionId, randomUUID())
+  assert.equal(step(result, source.node).execution.phase, 'invalid_reference')
+  assert.equal(step(result, child.node).displayPhase, 'upstream_failed')
+  assert.equal(step(result, child.output).displayPhase, 'upstream_failed')
+  assert.deepEqual(step(result, child.node).inputs, {})
+  assert.equal(step(result, independent.output).inputs.media.kind, 'image')
+  assert.equal(observations.image, 1)
+})
+
+test('concurrency is shared across runs; queued work shows its state without resubmission', { timeout: 5000 }, async () => {
+  const { store, graph, revisionId } = await setupBranches(['image', 'image', 'image'])
+  graph.nodes[0].params.text += ' · 第二份版本'
+  const revised = await store.save({ draftSeq: 1, graph })
+  const release = Promise.withResolvers()
+  const entered = Promise.withResolvers()
+  let current = 0
+  let peak = 0
+  const { adapter, observations } = fakeGateway({
+    config: { ...fixtureChannel, concurrency: 1 },
+    beforeSubmit: async () => {
+      current += 1
+      peak = Math.max(peak, current)
+      entered.resolve()
+      await release.promise
+      current -= 1
+    },
+  })
+  const engine = createGeneration(store, adapter)
+  const operationId = randomUUID()
+  const first = engine.confirm(revisionId, operationId)
+  const duplicate = engine.confirm(revisionId, operationId)
+  const second = engine.confirm(revised.graph.headRevisionId, randomUUID())
+  try {
+    await Promise.race([entered.promise, first, second])
+    let snapshot = await store.read()
+    for (let attempts = 0; attempts < 40 && snapshot.runs.filter(run => run.status === 'running').length < 2; attempts += 1) {
+      await new Promise(resolve => setTimeout(resolve, 10))
+      snapshot = await store.read()
+    }
+    const view = engine.view(snapshot)
+    assert.equal(view.runs.filter(run => run.status === 'running').length, 2)
+    assert.equal(view.nodeRuns.filter(node => node.displayPhase === 'submitting').length, 1)
+    assert.ok(view.nodeRuns.some(node => node.displayPhase === 'queued'))
+  } finally {
+    release.resolve()
+  }
+  const results = await Promise.all([first, duplicate, second])
+  assert.equal(peak, 1)
+  assert.equal(observations.image, 6)
+  for (const result of results) {
+    assert.equal(result.document.runs.find(run => run.id === result.runId).status, 'completed')
+  }
+})
+
+test('paid downstream waits for media then needs explicit continuation; old records can still collect', async () => {
+  const { root, store, graph, branches: [upstream, downstream] } = await setupBranches(['image', 'image'])
+  const chained = connect(graph, upstream.node, 'image', downstream.node, 'reference')
+  const saved = await store.save({ draftSeq: 1, graph: chained })
+  const { adapter, observations } = fakeGateway()
+  observations.notReady = true
+  const engine = createGeneration(store, adapter)
+  const id = randomUUID()
+  const initial = await engine.confirm(saved.graph.headRevisionId, id)
+  assert.equal(step(initial, downstream.node).displayPhase, 'waiting')
+  assert.equal(observations.image, 1)
+  observations.notReady = false
+  const collected = await engine.act(id, step(initial, upstream.node).id, 'collect')
+  assert.equal(step(collected, downstream.node).displayPhase, 'queued')
+  assert.equal(observations.image, 1)
+  const finished = await engine.act(id, null, 'continue')
+  assert.equal(step(finished, downstream.node).displayPhase, 'completed')
+  assert.deepEqual(observations.imageReferences, [0, 1])
+
+  const previous = sampleGraph('video')
+  const previousRevision = await store.save({ draftSeq: saved.graph.draftSeq, graph: previous.graph })
+  const oldId = randomUUID()
+  const oldRun = await engine.confirm(previousRevision.graph.headRevisionId, oldId)
+  await store.transact(document => {
+    delete document.runs.find(run => run.id === oldId).budget
+  })
+  const reopened = createGeneration(createStore(root), adapter)
+  await assert.rejects(reopened.act(oldId, null, 'continue'), { status: 409 })
+  const legacy = await reopened.act(oldId, step(oldRun, previous.generation).id, 'collect')
+  assert.equal(legacy.document.schemaVersion, 1)
+  assert.equal(legacy.document.runs.find(run => run.id === oldId).status, 'completed')
+  assert.equal(observations.video, 1)
+})
+
+test('server rejects a total budget breach even when each wave fits, and refuses unknown rates', async () => {
+  const { store, revisionId } = await setupBranches(['image', 'image', 'image'])
+  for (const [config, error] of [
+    [{ ...fixtureChannel, maxRunCny: 1 / 2 }, /超过预算/],
+    [{ ...fixtureChannel, models: { image: [{ id: 'fixture-image' }] } }, /价格未核定/],
+  ]) {
+    const { adapter, observations } = fakeGateway({ config })
+    await assert.rejects(createGeneration(store, adapter).confirm(revisionId, randomUUID()), error)
+    assert.deepEqual(observations.visits, [])
+    assert.equal((await store.read()).runs.length, 0)
+  }
+  const { adapter } = fakeGateway({ config: { ...fixtureChannel, maxRunCny: 3 / 4 } })
+  const completed = await createGeneration(store, adapter).confirm(revisionId, randomUUID())
+  assert.equal(completed.document.runs[0].budget.totalCents, 75)
+  assert.equal(completed.document.runs[0].budget.waveCents, 50)
+})
+
+test('speech-only configuration uses a model selector without requesting upstream', async () => {
+  const { store, graph, branches: [speech] } = await setupBranches(['speech'])
+  speech.node.params.modelId = 'fixture-speech'
+  const saved = await store.save({ draftSeq: 1, graph })
+  const { adapter, observations } = fakeGateway({ config: { ...fixtureChannel, models: { speech: withSpeech.models.speech } } })
+  const completed = await createGeneration(store, adapter).confirm(saved.graph.headRevisionId, randomUUID())
+  assert.equal(completed.document.generation.speechState, 'unverified')
+  assert.equal(completed.document.runs[0].mode, 'mock')
+  assert.equal(completed.document.assetVersions[0].source.kind, 'mock')
+  assert.deepEqual(observations.visits, [])
 })

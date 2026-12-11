@@ -2,9 +2,10 @@ import { createHash } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import { validModelId } from './model.mjs'
 
-const emptyModels = Object.freeze({ image: Object.freeze([]), video: Object.freeze([]) })
-const disabled = state => ({ state, models: emptyModels })
-const kinds = ['image', 'video']
+const emptyModels = Object.freeze({ image: Object.freeze([]), video: Object.freeze([]), speech: Object.freeze([]) })
+export const defaultConcurrency = 2
+const disabled = state => ({ state, models: emptyModels, concurrency: defaultConcurrency, maxRunCny: null })
+const kinds = ['image', 'video', 'speech']
 const record = value => value && typeof value === 'object' && !Array.isArray(value)
 export const fingerprint = value => createHash('sha256').update(value).digest('hex').slice(0, 32)
 
@@ -21,6 +22,12 @@ export function parseChannel(value) {
       !/\/v1$/.test(pathname)) return disabled('config_invalid')
   const imagePath = value.imagePath ?? 'images/generations'
   const imageFormat = value.imageFormat ?? 'standard'
+  const concurrency = value.concurrency ?? defaultConcurrency
+  const maxRunCny = value.maxRunCny ?? null
+  if (!Number.isInteger(concurrency) || concurrency < 1 || concurrency > 16 ||
+      (maxRunCny !== null && (!Number.isFinite(maxRunCny) || maxRunCny < 0 ||
+        maxRunCny > Number.MAX_SAFE_INTEGER / 100 || !/^\d+(?:\.\d{1,2})?$/.test(String(maxRunCny)))))
+    return disabled('config_invalid')
   if (!['standard', 'task-content'].includes(imageFormat) || typeof imagePath !== 'string' ||
       !/^[A-Za-z0-9_-]+(?:\/[A-Za-z0-9_-]+)*$/.test(imagePath)) return disabled('config_invalid')
   const models = {}
@@ -34,7 +41,7 @@ export function parseChannel(value) {
   }
   if (!kinds.some(kind => models[kind].length)) return disabled('config_invalid')
   const baseUrl = base.origin + pathname
-  return { state: 'configured', baseUrl, credentialEnv: value.credentialEnv, imagePath, imageFormat, models,
+  return { state: 'configured', baseUrl, credentialEnv: value.credentialEnv, imagePath, imageFormat, models, concurrency, maxRunCny,
     channelId: fingerprint(baseUrl) }
 }
 

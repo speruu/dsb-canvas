@@ -1,12 +1,11 @@
 import { useEffect, useRef, useState } from 'react'
 import { canUseReference, contracts, modelFor } from './model.mjs'
+import { submissionQuote, yuan } from './budget.mjs'
 
 const imageRatios = [['1:1', '1024x1024'], ['3:2', '1536x1024'], ['2:3', '1024x1536']]
 export function quote(kind, params, model) {
-  if (model?.cnyPerUnit == null) return '价格未核定'
-  const units = kind === 'image' ? params.count ?? 1 : params.duration
-  if (!Number.isInteger(units) || units < 1) return '价格未核定'
-  return `约 ¥${(units * model.cnyPerUnit).toFixed(2)}`
+  const cents = submissionQuote(kind, params, model)
+  return cents === null ? '价格未核定' : `约 ${yuan(cents)}`
 }
 
 export function ParameterControls({ kind, params, models, onParam, area, disabled }) {

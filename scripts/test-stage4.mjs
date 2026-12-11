@@ -10,7 +10,8 @@ import { sampleImage } from '../stage-1/fixtures.mjs'
 
 const asarPath = process.argv[2] ?? process.env.DSBOT_ASAR
 if (!asarPath) throw new Error('需要 DS Bot 0.4.9 的 app.asar 路径')
-const packPath = resolve(process.argv[3] ?? 'dist/dsb-canvas-0.2.0.tgz')
+const repoPkg = JSON.parse(await readFile(resolve('package.json'), 'utf8'))
+const packPath = resolve(process.argv[3] ?? `dist/${repoPkg.name}-${repoPkg.version}.tgz`)
 const tempParent = resolve('stage-1/.test-data')
 await mkdir(tempParent, { recursive: true })
 const temp = await mkdtemp(join(tempParent, 'dsb-host-'))
@@ -43,13 +44,13 @@ try {
   const { discoverUiPlugins, createUiPluginsResource } = await import(
     'data:text/javascript;base64,' + Buffer.from(await readStock('node_modules/dsbot-engine/ui-plugins.js')).toString('base64'))
   const expected = ['LICENSE', 'README.md', 'config.example.json', 'cordis.patch.yml', 'dist/THIRD-PARTY-LICENSES.txt',
-    'dist/desktop.mjs', 'dist/host.mjs', 'docs/stage-2.md', 'docs/stage-4-host-contract.md', 'docs/stage-4.md', 'package.json']
+    'dist/desktop.mjs', 'dist/host.mjs', 'docs/stage-2.md', 'docs/stage-4-host-contract.md', 'docs/stage-4.md',
+    'docs/stage-5.md', 'package.json']
   const entries = execFileSync('tar', ['-tf', packPath], { encoding: 'utf8' }).trim().split(/\r?\n/)
   assert.deepEqual(entries.sort(), expected.map(name => 'package/' + name).sort())
   execFileSync('tar', ['-xf', packPath, '-C', temp])
   const pkgRoot = join(temp, 'package')
   const pkg = JSON.parse(await readFile(join(pkgRoot, 'package.json'), 'utf8'))
-  const repoPkg = JSON.parse(await readFile(resolve('package.json'), 'utf8'))
   assert.equal(pkg.version, repoPkg.version)
   assert.equal(pkg.main, './dist/host.mjs')
   assert.equal(pkg.dependencies, undefined)

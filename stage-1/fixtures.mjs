@@ -14,8 +14,9 @@ export const fixtureChannel = {
   baseUrl: 'https://gateway.example.test/v1',
   protocol: 'compatible-v1', credentialEnv: 'FIXTURE_CREDENTIAL',
   imagePath: 'fixture/images', imageFormat: 'task-content',
-  models: { image: [{ id: 'fixture-image' }], video: [
-    { id: 'fixture-video' }, { id: 'fixture-video-priced', cnyPerUnit: 1 / 2 },
+  models: { image: [{ id: 'fixture-image', cnyPerUnit: 1 / 4 }], video: [
+    { id: 'fixture-video', cnyPerUnit: 1 / 2 }, { id: 'fixture-video-priced', cnyPerUnit: 1 / 2 },
+    { id: 'fixture-video-unpriced' },
   ] },
 }
 
@@ -75,6 +76,7 @@ export function fakeGateway(options = {}) {
       if (route === `/v1/videos/${fakeVideo}`) {
         assert.equal(hasAuth, true)
         observations.query += 1
+        if (observations.queryFailed) return Response.json({ status: 'failed' })
         return observations.queryStatus === 200
           ? Response.json({ status: 'completed', progress: 100, metadata: { url: 'https://untrusted.example/never-use' }, billing: { status: 'settled' } })
           : new Response(null, { status: observations.queryStatus })
@@ -95,7 +97,7 @@ export function fakeGateway(options = {}) {
   return { adapter, observations }
 }
 
-const connect = (graph, source, sourcePort, target, targetPort) =>
+export const connect = (graph, source, sourcePort, target, targetPort) =>
   withEdge(graph, { nodeId: source.id, portId: sourcePort }, { nodeId: target.id, portId: targetPort })
 
 export function sampleGraph(kind, { referenceId, count = 1 } = {}) {

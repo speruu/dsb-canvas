@@ -4,8 +4,11 @@
   "protocol": "compatible-v1",
   "imagePath": "images/generations",
   "imageFormat": "standard",
+  "concurrency": 2,
+  "maxRunCny": null,
   "models": {
     "image": [{ "id": "<你的生图模型 ID>", "cnyPerUnit": null }],
-    "video": [{ "id": "<你的生视频模型 ID>", "cnyPerUnit": null }]
+    "video": [{ "id": "<你的生视频模型 ID>", "cnyPerUnit": null }],
+    "speech": []
   }
 }

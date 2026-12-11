@@ -1,10 +1,11 @@
 import { randomUUID } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
-import { checkStructure, creationInputs, graphForRun, modelFor, nodeIssues, orderGraph, uuid } from './model.mjs'
+import { checkStructure, creationInputs, graphForRun, isCreative, modelFor, nodeIssues, orderGraph, uuid } from './model.mjs'
+import { funding } from './budget.mjs'
+import { defaultConcurrency } from './channel.mjs'
 import { addAsset, failure } from './store.mjs'
 
 const clock = () => new Date().toISOString()
-const paid = node => node.kind === 'image' || node.kind === 'video'
 const recoverable = new Set(['remote_pending', 'progress_unavailable', 'ready', 'download_error'])
 const maxImageReferenceBytes = 7 * 1024 * 1024
 
@@ -34,20 +35,42 @@ function stepsFor(document, runId) {
 
 function updateRun(document, run) {
   const steps = stepsFor(document, run.id)
-  if (steps.some(step => step.status === 'failed')) run.status = 'blocked'
-  else if (steps.every(step => step.status === 'completed')) {
-    run.status = 'completed'
+  if (steps.every(step => step.status === 'completed' || step.status === 'failed')) {
+    const failures = steps.some(step => step.status === 'failed')
+    const generated = steps.some(step => (step.execution || step.simulated) && step.status === 'completed')
+    run.status = failures ? 'blocked' : 'completed'
+    if (failures && generated) run.outcome = 'partial'
     run.finishedAt ??= clock()
   } else run.status = 'running'
+}
+
+function incomingEdges(graph) {
+  const incoming = new Map(graph.nodes.map(node => [node.id, []]))
+  for (const edge of graph.edges) incoming.get(edge.target.nodeId).push(edge)
+  return incoming
 }
 
 export function createGeneration(store, adapter) {
   const actions = new Map()
   const submissions = new Set()
   const preflights = new Set()
-  function once(runId, work) {
-    if (actions.has(runId)) return actions.get(runId)
-    const operation = Promise.resolve().then(work).finally(() => {
+  const limits = { concurrency: adapter.concurrency ?? defaultConcurrency, maxRunCny: adapter.maxRunCny ?? null }
+  const speechState = adapter.models.speech?.length ? 'unverified' : 'unconfigured'
+  let slots = limits.concurrency
+  const submitQueue = []
+  async function withSubmitSlot(work) {
+    if (slots) slots -= 1
+    else await new Promise(resolve => submitQueue.push(resolve))
+    try {
+      return await work()
+    } finally {
+      const next = submitQueue.shift()
+      if (next) next()
+      else slots += 1
+    }
+  }
+  function serialize(runId, work) {
+    const operation = (actions.get(runId) ?? Promise.resolve()).catch(() => {}).then(work).finally(() => {
       if (actions.get(runId) === operation) actions.delete(runId)
     })
     actions.set(runId, operation)
@@ -55,23 +78,41 @@ export function createGeneration(store, adapter) {
   }
 
   function view(document) {
+    const revisions = new Map(document.revisions.map(revision => [revision.id, revision]))
+    const edgesByRevision = new Map()
+    const runs = new Map(document.runs.map(run => [run.id, run]))
+    const indexes = new Map()
+    for (const step of document.nodeRuns) {
+      if (!indexes.has(step.runId)) indexes.set(step.runId, new Map())
+      indexes.get(step.runId).set(step.nodeId, step)
+    }
     return {
       ...document,
       generation: { state: adapter.state(), available: adapter.available(), models: adapter.models,
-        imageReferences: adapter.imageReferences, configurationId: adapter.configurationId() },
+        imageReferences: adapter.imageReferences, configurationId: adapter.configurationId(), speechState, ...limits },
       runs: document.runs.map(({ channelId, configurationId, ...run }) => {
         if (run.mode === 'live') {
           run.canResume = !!channelId && channelId === adapter.channelId
-          run.canContinue = run.canResume && configurationId === adapter.configurationId() && adapter.available()
+          run.canContinue = Boolean(run.budget && run.canResume && configurationId === adapter.configurationId() && adapter.available())
         }
         return run.status === 'preflight' && !preflights.has(run.id)
           ? { ...run, status: 'blocked', issue: '确认过程已中断；未启动的新节点不会自动提交' } : run
       }),
       nodeRuns: document.nodeRuns.map(step => {
-        if (!step.execution) return step
-        const { remoteId, indexes, ...execution } = step.execution
+        const { remoteId, indexes: remoteIndexes, ...execution } = step.execution ?? {}
         if (!submissions.has(step.id) && execution.phase === 'submitting') execution.phase = 'submission_unknown'
-        return { ...step, execution: { ...execution, hasRemote: Boolean(remoteId) } }
+        let displayPhase = execution.phase ?? step.status
+        if (step.status === 'waiting') {
+          const run = runs.get(step.runId)
+          const revision = revisions.get(run?.revisionId)
+          if (revision && !edgesByRevision.has(revision.id)) edgesByRevision.set(revision.id, incomingEdges(revision.graph))
+          const edges = edgesByRevision.get(revision?.id)?.get(step.nodeId) ?? []
+          const steps = indexes.get(step.runId)
+          const ready = edges.every(edge => steps.get(edge.source.nodeId)?.status === 'completed')
+          displayPhase = ready ? 'queued' : 'waiting'
+        }
+        if (step.issue === 'upstream_failed') displayPhase = step.issue
+        return { ...step, displayPhase, ...(step.execution ? { execution: { ...execution, hasRemote: Boolean(remoteId) } } : {}) }
       }),
     }
   }
@@ -83,9 +124,9 @@ export function createGeneration(store, adapter) {
       const run = requireRun(document, runId)
       const step = stepsFor(document, runId).find(item => item.id === stepId)
       if (!step) throw failure(404, '找不到节点运行记录')
-      change(step)
+      const changed = change(step)
       updateRun(document, run)
-      return step
+      return changed === undefined ? step : changed
     })
   }
   async function take(runId, step) {
@@ -140,6 +181,7 @@ export function createGeneration(store, adapter) {
         const version = addAsset(document, { name: '语音（模拟）', kind: 'audio', mediaType: null, bytes: 0,
           digest: null, source: { kind: 'mock', nodeRunId: step.id } })
         step.outputs.audio = { kind: 'audio', assetVersionId: version.id }
+        step.simulated = true
       }
       step.status = 'completed'
       updateRun(document, run)
@@ -165,12 +207,15 @@ export function createGeneration(store, adapter) {
     }
     submissions.add(step.id)
     try {
-      await patchStep(runId, step.id, next => {
+      const claimed = await patchStep(runId, step.id, next => {
+        if (next.status !== 'waiting') return false
         next.inputs = inputs
         next.status = 'active'
         next.execution.phase = 'submitting'
         next.execution.submittedAt = clock()
+        return true
       })
+      if (!claimed) return
       let receipt
       try {
         receipt = node.kind === 'image'
@@ -201,26 +246,51 @@ export function createGeneration(store, adapter) {
     const run = requireRun(initial, runId)
     const graph = requireGraph(initial, run.revisionId, run.targetNodeId)
     const byId = new Map(graph.nodes.map(node => [node.id, node]))
-    const incoming = new Map()
-    for (const edge of graph.edges) incoming.set(edge.target.nodeId, [...(incoming.get(edge.target.nodeId) ?? []), edge])
-    for (const nodeId of orderGraph(graph)) {
-      const document = await store.read()
-      const steps = new Map(stepsFor(document, runId).map(step => [step.nodeId, step]))
-      const node = byId.get(nodeId)
-      const step = steps.get(nodeId)
-      if (!step || step.status !== 'waiting' || (paid(node) && !allowPaid)) continue
-      const dependencies = incoming.get(nodeId) ?? []
-      if (dependencies.some(edge => steps.get(edge.source.nodeId)?.status !== 'completed')) continue
-      const inputs = { ...Object.fromEntries(dependencies.map(edge =>
-        [edge.target.portId, steps.get(edge.source.nodeId).outputs[edge.source.portId]])), ...creationInputs(node) }
-      if (paid(node)) await submit(runId, node, step, inputs)
-      else await local(runId, node, step.id, inputs)
+    const incoming = incomingEdges(graph)
+    const ordered = orderGraph(graph)
+    const inFlight = new Map()
+    try {
+      while (true) {
+        const steps = new Map(stepsFor(await store.read(), runId).map(step => [step.nodeId, step]))
+        const nodeId = ordered.find(id => {
+          if (steps.get(id)?.status !== 'waiting' || inFlight.has(id)) return false
+          const dependencies = incoming.get(id)
+          if (dependencies.some(edge => steps.get(edge.source.nodeId)?.status === 'failed')) return true
+          return (!isCreative(byId.get(id)) || (allowPaid && inFlight.size < limits.concurrency)) &&
+            dependencies.every(edge => steps.get(edge.source.nodeId)?.status === 'completed')
+        })
+        if (!nodeId) {
+          if (!inFlight.size) return
+          const settled = await Promise.race(inFlight.values())
+          inFlight.delete(settled.nodeId)
+          if (settled.error) throw settled.error
+          continue
+        }
+        const step = steps.get(nodeId)
+        const dependencies = incoming.get(nodeId)
+        if (dependencies.some(edge => steps.get(edge.source.nodeId)?.status === 'failed')) {
+          await patchStep(runId, step.id, next => {
+            next.status = 'failed'
+            next.issue = 'upstream_failed'
+          })
+          continue
+        }
+        const node = byId.get(nodeId)
+        const inputs = { ...Object.fromEntries(dependencies.map(edge =>
+          [edge.target.portId, steps.get(edge.source.nodeId).outputs[edge.source.portId]])), ...creationInputs(node) }
+        if (isCreative(node)) {
+          inFlight.set(nodeId, withSubmitSlot(() => submit(runId, node, step, inputs))
+            .then(() => ({ nodeId }), error => ({ nodeId, error })))
+        } else await local(runId, node, step.id, inputs)
+      }
+    } finally {
+      await Promise.all(inFlight.values())
     }
   }
 
   async function confirm(revisionId, operationId, targetNodeId = null) {
     if (!uuid(operationId) || (targetNodeId !== null && !uuid(targetNodeId))) throw failure(400, '确认标识无效')
-    return once(operationId, async () => {
+    return serialize(operationId, async () => {
       const reserved = await store.transact(document => {
         const existing = document.runs.find(item => item.id === operationId)
         if (existing) {
@@ -236,11 +306,10 @@ export function createGeneration(store, adapter) {
           return { runId: active.id, start: false }
         }
         const graph = requireGraph(document, revisionId, targetNodeId)
-        const paidNodes = graph.nodes.filter(paid)
-        const missingKind = paidNodes.some(node => !adapter.models[node.kind].length)
-        const wantLive = adapter.available() && paidNodes.length > 0 && !missingKind
-        if (wantLive && paidNodes.some(node => !modelFor(adapter.models, node.kind, node.params)))
-          throw failure(400, '所选模型已不在渠道配置里，请重新选择')
+        const { paidNodes, eligible: wantLive, budget, issue } = funding(graph, {
+          available: adapter.available(), models: adapter.models, ...limits,
+        })
+        if (issue) throw failure(400, issue)
         if (wantLive && graph.edges.some(edge => edge.target.portId === 'reference' &&
             graph.nodes.some(node => node.id === edge.target.nodeId && node.kind === 'video')))
           throw failure(400, '真实视频仅支持文生视频，请先移除视频参考图连线')
@@ -251,11 +320,12 @@ export function createGeneration(store, adapter) {
           id: operationId, projectId: document.project.id, graphId: document.graph.id,
           revisionId, mode: 'live', status: 'preflight', createdAt: clock(), finishedAt: null,
           channelId: adapter.channelId, configurationId: adapter.configurationId(),
+          ...(budget ? { budget } : {}),
           ...(targetNodeId ? { targetNodeId } : {}),
         }
         document.runs.push(run)
         const fallback = !paidNodes.length ? 'no_paid_nodes'
-          : !adapter.available() ? adapter.state() : missingKind ? 'models_missing' : 'offline_before_submit'
+          : !adapter.available() ? adapter.state() : !wantLive ? 'models_missing' : 'offline_before_submit'
         return { runId: run.id, start: true, wantLive, fallback }
       })
       if (!reserved.start) return result(reserved.runId)
@@ -271,7 +341,7 @@ export function createGeneration(store, adapter) {
           for (const node of graph.nodes.filter(item => item.kind !== 'group')) {
             document.nodeRuns.push({ id: randomUUID(), projectId: run.projectId, runId: run.id, nodeId: node.id,
               status: 'waiting', inputs: {}, outputs: {},
-              ...(paid(node) ? { execution: { phase: 'waiting', kind: node.kind,
+              ...(isCreative(node) ? { execution: { phase: 'waiting', kind: node.kind,
                 model: modelFor(adapter.models, node.kind, node.params).id } } : {}) })
           }
           run.status = 'running'
@@ -286,12 +356,13 @@ export function createGeneration(store, adapter) {
 
   async function act(runId, stepId, action) {
     if (!uuid(runId) || !['query', 'collect', 'continue'].includes(action)) throw failure(400, '操作无效')
-    return once(runId, async () => {
+    return serialize(runId, async () => {
       const document = await store.read()
       const run = requireRun(document, runId)
       if (!run.channelId || run.channelId !== adapter.channelId)
         throw failure(409, '请恢复原渠道配置后再处理该运行')
       if (action === 'continue') {
+        if (!run.budget) throw failure(409, '旧运行没有预估预算，只支持查询和取件')
         if (run.configurationId !== adapter.configurationId())
           throw failure(409, '渠道配置和确认时不同，请恢复原配置后再继续')
         if (run.status !== 'running' || !adapter.available() || !await adapter.reachable()) throw failure(409, '后续节点暂不能提交')
@@ -309,6 +380,7 @@ export function createGeneration(store, adapter) {
           next.execution.phase = observed === 'pending' ? 'remote_pending' : observed
           if (observed === 'failed') next.status = 'failed'
         })
+        if (observed === 'failed') await advance(runId, false)
       } else {
         await take(runId, step)
         await advance(runId, false)

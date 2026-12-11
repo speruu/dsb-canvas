@@ -7,6 +7,7 @@ import {
   modelFor, nodeIssues, ports, redoHistory, referenceIssue, removeSelection, undoHistory, withEdge, writeCreation,
 } from './model.mjs'
 import { Creator, imageVersionOf, ParameterControls, quote } from './creator.jsx'
+import { funding, yuan } from './budget.mjs'
 
 const apiRoot = '/api/design-studio'
 const editKinds = Object.keys(contracts)
@@ -24,11 +25,12 @@ const channelMessages = {
   no_paid_nodes: '没有付费节点',
 }
 const phases = {
-  waiting: '等待上游', submitting: '正在提交', submission_unknown: '提交结果不明，不会重提',
-  remote_pending: '等待远端成片', progress_unavailable: '进度不可查', ready: '可取件',
-  download_error: '取件未成功，可再取原任务', invalid_reference: '参考图无法读取，未提交',
-  failed: '上游报告失败', completed: '已校验并保存',
+  queued: '排队', waiting: '等待上游', submitting: '提交中', submission_unknown: '提交结果不明，不会重提',
+  remote_pending: '等取件 · 等待远端成片', progress_unavailable: '等取件 · 进度不可查', ready: '可取件',
+  download_error: '取件未成功，可再取原任务', invalid_reference: '失败 · 参考图无法读取，未提交',
+  failed: '失败 · 渠道报告失败', upstream_failed: '失败 · 上游节点失败，未执行', completed: '成功',
 }
+const speechStatus = { unconfigured: '语音未配置 · 模拟', unverified: '语音渠道未验证 · 模拟' }
 const manualPhases = ['remote_pending', 'progress_unavailable', 'ready', 'download_error']
 const endpoint = connection => [
   { nodeId: connection.source, portId: connection.sourceHandle },
@@ -72,7 +74,7 @@ function CanvasNode({ data, selected }) {
         ? <small key={version.id}>模拟结果 · v{data.results.seq}</small>
         : <div key={version.id} className="nodrag nowheel">
         <button type="button" onClick={() => open(opened === version.id ? null : version.id)}>
-          {version.kind === 'video' ? '预览视频' : `预览图片 ${index + 1}`} · v{data.results.seq}
+          {version.kind === 'video' ? '预览视频' : version.kind === 'audio' ? '预览语音' : `预览图片 ${index + 1}`} · v{data.results.seq}
         </button>
         {opened === version.id && <Media version={version} />}
       </div>)}
@@ -80,7 +82,7 @@ function CanvasNode({ data, selected }) {
 }
 const nodeTypes = { media: CanvasNode }
 
-function NodeSettings({ node, issue, versions, assetNames, edit, upload, liveAvailable, models }) {
+function NodeSettings({ node, issue, versions, assetNames, edit, upload, liveAvailable, models, speechState }) {
   if (!node) return <p>点击一个节点编辑参数。按住 Shift 拖框可多选。</p>
   if (node.kind === 'group') return <p>编组里只能放未分组的节点。解组会保留节点位置和连线。</p>
   return <div className="settings">
@@ -92,6 +94,15 @@ function NodeSettings({ node, issue, versions, assetNames, edit, upload, liveAva
       <ParameterControls kind={node.kind} params={node.params} models={models[node.kind]}
         onParam={(key, value) => edit(node.id, key, value)} area="属性" />
     </details>}
+    {node.kind === 'speech' && <>
+      <small>{speechStatus[speechState]}</small>
+      <label>语音模型<select value={node.params.modelId ?? ''} onChange={event => edit(node.id, 'modelId', event.target.value)}>
+        <option value="">{models.speech.length ? `默认 · ${models.speech[0].id}` : '未配置模型'}</option>
+        {models.speech.map(model => <option key={model.id} value={model.id}>{model.id}</option>)}
+        {node.params.modelId && !modelFor(models, 'speech', node.params) &&
+          <option value={node.params.modelId}>{node.params.modelId} · 已移出配置</option>}
+      </select></label>
+    </>}
     {contracts[node.kind].fields.filter(field => !isCreative(node) || field.id === 'count').map(field => {
       const value = node.params[field.id] ?? contracts[node.kind].defaults[field.id]
       const apply = next => edit(node.id, field.id, next)
@@ -119,30 +130,35 @@ function RunHistory({ document, busy, act }) {
   return <section><strong>运行记录 · {document.runs.length}</strong>
     <ul className="asset-list">{document.runs.slice(-12).reverse().map(item => {
       const revision = document.revisions.find(entry => entry.id === item.revisionId)
+      const nodes = new Map(revision?.graph.nodes.map(node => [node.id, node]))
       const steps = document.nodeRuns.filter(step => step.runId === item.id)
       const outputs = steps.filter(step => step.inputs.media && !Object.keys(step.outputs).length && step.status === 'completed')
         .map(step => {
           const version = document.assetVersions.find(asset => asset.id === step.inputs.media.assetVersionId)
           return <small key={step.id}>输出锁定素材版本：{version?.id.slice(0, 8)}</small>
         })
-      if (item.mode === 'mock') return <li key={item.id}>模拟完成 · v{revision?.seq} · {steps.length} 个节点
-        {item.fallback && <small>{channelMessages[item.fallback]}</small>}
-        {outputs}
-      </li>
       const completed = item.status === 'completed'
-      const canContinue = item.canContinue && item.status === 'running' && steps.some(step => step.execution?.phase === 'waiting' &&
-        (revision?.graph.edges.filter(edge => edge.target.nodeId === step.nodeId) ?? []).every(edge =>
-          steps.find(candidate => candidate.nodeId === edge.source.nodeId)?.status === 'completed'))
+      const live = item.mode === 'live'
+      const queuedPaid = steps.some(step => step.execution && step.displayPhase === 'queued')
+      const canContinue = item.canContinue && item.status === 'running' && queuedPaid
+      const title = !live ? '模拟完成' : completed ? '真实运行完成'
+        : item.outcome === 'partial' ? '部分分支成功' : item.status === 'blocked' ? '真实运行未完成' : '真实运行'
       return <li key={item.id}>
-        {completed ? '真实运行完成' : item.status === 'blocked' ? '真实运行停在待处理状态' : '真实运行'} · v{revision?.seq}
+        {title} · v{revision?.seq} · {steps.length} 个节点
         {item.issue && <small>{item.issue}</small>}
-        {!completed && !item.canResume && <small>恢复原渠道配置后可查询或取件</small>}
-        {steps.filter(step => step.execution).map(step => {
-          const { execution } = step
-          return <div key={step.id} className="step" data-step-phase={execution.phase}>
-            <small>{execution.kind === 'video' ? '视频' : '图片'} · {execution.model} ·
-              {execution.phase === 'download_error' && !execution.hasRemote ? '产物未保存，远端没有可续取任务' : phases[execution.phase]}</small>
-            {item.canResume && execution.hasRemote && manualPhases.includes(execution.phase) && <>
+        {item.fallback && <small>{channelMessages[item.fallback]}</small>}
+        {live && !completed && !item.canResume && <small>恢复原渠道配置后可查询或取件</small>}
+        {item.budget && <small>确认时整次估算上界 {yuan(item.budget.totalCents)}</small>}
+        {live && !item.budget && queuedPaid && <small>旧运行仅支持续取。需提交剩余节点时，请保存新图版本后单独确认这些节点。</small>}
+        {steps.map(step => {
+          const { execution, displayPhase } = step
+          const node = nodes.get(step.nodeId)
+          return <div key={step.id} className="step" data-step-phase={displayPhase}>
+            <small>{liveTitle(node?.title ?? '节点', node?.kind, Boolean(execution))} ·
+              {execution && ` ${execution.model} ·`}{' '}
+              {displayPhase === 'download_error' && !execution.hasRemote ? '产物未保存，远端没有可续取任务' : phases[displayPhase]}
+              {step.simulated && ' · 语音模拟'}</small>
+            {item.canResume && execution?.hasRemote && manualPhases.includes(displayPhase) && <>
               {execution.kind === 'video' && <button disabled={busy} onClick={() => act(item.id, step.id, 'query')}>查询进度</button>}
               <button disabled={busy} onClick={() => act(item.id, step.id, 'collect')}>手动取件</button>
             </>}
@@ -198,6 +214,8 @@ function Studio() {
   const [inspectorOpen, setInspectorOpen] = useState(false)
   const [inspectorView, setInspectorView] = useState('project')
   const [approval, setApproval] = useState(null)
+  const [watchingRun, setWatchingRun] = useState(null)
+  const activeConfirmation = useRef(null)
   const [collapsed, setCollapsed] = useState(readCollapsed)
   const [draftKind, setDraftKind] = useState('image')
   const [draftCreation, setDraftCreation] = useState(emptyCreation)
@@ -211,6 +229,27 @@ function Studio() {
     docRef.current = next
     setDocument(next)
   }, [])
+  useEffect(() => {
+    if (!watchingRun || !inspectorOpen || inspectorView !== 'runs') return
+    const controller = new AbortController()
+    let reading = false
+    const timer = setInterval(async () => {
+      if (reading) return
+      reading = true
+      try {
+        const result = await request('', undefined, { signal: controller.signal })
+        if (!controller.signal.aborted && activeConfirmation.current === watchingRun) updateDocument(result)
+      } catch {
+        // The confirmation response remains the source of the final result.
+      } finally {
+        reading = false
+      }
+    }, 600)
+    return () => {
+      clearInterval(timer)
+      controller.abort()
+    }
+  }, [watchingRun, inspectorOpen, inspectorView, updateDocument])
   const load = useCallback(async () => {
     const result = await request()
     updateDocument(result)
@@ -378,15 +417,23 @@ function Studio() {
     void task(async () => {
       if (approval.graph !== historyRef.current.present) throw new Error('图已经改变，请取消后重新确认')
       const result = await save()
-      const receipt = await request('/confirm', {
-        revisionId: result.graph.headRevisionId, operationId: approval.id, targetNodeId: approval.targetId,
-        configurationId: approval.configurationId,
-      })
+      activeConfirmation.current = approval.id
+      setWatchingRun(approval.id)
+      let receipt
+      try {
+        receipt = await request('/confirm', {
+          revisionId: result.graph.headRevisionId, operationId: approval.id, targetNodeId: approval.targetId,
+          configurationId: approval.configurationId,
+        })
+      } finally {
+        activeConfirmation.current = null
+        setWatchingRun(null)
+      }
       updateDocument(receipt.document)
       setApproval(null)
       const run = receipt.document.runs.find(item => item.id === receipt.runId)
       setMessage({ text: run.mode === 'mock' ? `${channelMessages[run.fallback]}，只生成模拟结果`
-        : '本次运行已记录；视频请用右侧的查询或手动取件，不会自动轮询。' })
+        : '本次运行已记录。在运行记录中查看各分支、查询进度或手动取件。' })
     })
   }
   function act(runId, stepId, action) {
@@ -424,8 +471,8 @@ function Studio() {
     const byVersion = new Map(document.assetVersions.map(version => [version.id, version]))
     for (const step of document.nodeRuns) {
       const run = byRun.get(step.runId)
-      if (step.execution?.phase !== 'completed' && !(step.status === 'completed' && run?.mode === 'mock')) continue
-      const values = step.outputs.images ?? [step.outputs.video ?? step.outputs.image]
+      if (step.status !== 'completed') continue
+      const values = step.outputs.images ?? [step.outputs.video ?? step.outputs.image ?? step.outputs.audio]
       const versions = values.map(value => byVersion.get(value?.assetVersionId)).filter(Boolean)
       if (versions.length) results.set(step.nodeId, { versions, seq: byRevision.get(run?.revisionId) })
     }
@@ -527,9 +574,10 @@ function Studio() {
     const label = assetNames.get(version.assetId)
     return { id: version.id, label: `${label} · v${version.seq}`, reference: { nodeId: null, assetVersionId: version.id, label } }
   })
-  const paidNodes = approval ? graphForRun(approval.graph, approval.targetId)?.nodes.filter(isCreative) ?? [] : []
-  const canSubmit = liveAvailable && paidNodes.length > 0 && paidNodes.every(node => models[node.kind].length > 0)
-  const staleModel = canSubmit && paidNodes.some(node => !modelFor(models, node.kind, node.params))
+  const approvalGraph = approval && graphForRun(approval.graph, approval.targetId)
+  const { paidNodes, eligible: canSubmit, budget, issue: budgetIssue } = approvalGraph
+    ? funding(approvalGraph, document.generation) : { paidNodes: [] }
+  const hasSpeech = approvalGraph?.nodes.some(node => node.kind === 'speech')
   const dirty = JSON.stringify(graph) !== JSON.stringify(document.graph.draft)
   return <div className="studio" onKeyDown={keys}>
     <header className="toolbar">
@@ -585,12 +633,14 @@ function Studio() {
                 <strong>生成渠道</strong>
                 <p className="channel-state"><span data-ready={liveAvailable} aria-hidden="true" />
                   {channelMessages[document.generation.state]}</p>
+                <small>{speechStatus[document.generation.speechState]} · 并发上限 {document.generation.concurrency}</small>
               </section>
               <section>
                 <strong>节点参数</strong>
                 <fieldset disabled={busy} key={active?.id ?? 'no-node'}>
                   <NodeSettings node={active} issue={issues[active?.id]} versions={versions} assetNames={assetNames}
-                    edit={edit} upload={upload} liveAvailable={active?.kind === 'image' ? imageLive : videoLive} models={models} />
+                    edit={edit} upload={upload} liveAvailable={active?.kind === 'image' ? imageLive : videoLive}
+                    models={models} speechState={document.generation.speechState} />
                   {(legacyPrompt || legacyReference) && <small>用创作条编辑后，该节点改用内置提示词和参考图，原输入线可通过撤销恢复。</small>}
                 </fieldset>
               </section>
@@ -620,22 +670,25 @@ function Studio() {
     </div>
     {approval && <div className="approval-backdrop"><section className="approval" role="dialog" aria-label="确认渠道生成">
       <strong>确认本次运行</strong>
-      <p>最多提交 {canSubmit && !staleModel ? paidNodes.length : 0} 个付费节点，每节点仅提交一次。
+      <p>最多提交 {canSubmit && !budgetIssue ? paidNodes.length : 0} 个付费节点，每节点仅提交一次。
         {!canSubmit && ' 本次只生成模拟结果。'}</p>
-      {staleModel && <p className="warn">所选模型已不在渠道配置里，请重新选择。</p>}
+      {budgetIssue && <p className="warn">{budgetIssue}</p>}
+      {hasSpeech && <p>{speechStatus[document.generation.speechState]}，本次语音只生成占位素材。</p>}
       <ul>{paidNodes.map(node => {
         const model = modelFor(models, node.kind, node.params)
         return <li key={node.id}>{liveTitle(node.title, node.kind, canSubmit)} · {model?.id ?? node.params.modelId ?? '未配置模型'} ·
           {node.kind === 'video' ? ` ${node.params.duration} 秒 / ${node.params.resolution}` : ` 不适用秒数 / ${node.params.size}`} ·
           {canSubmit ? ` ${quote(node.kind, node.params, model)}` : ' 模拟'}</li>
       })}</ul>
+      {budget && <p>并发上限 {budget.concurrency} · 同时提交估算上界 {yuan(budget.waveCents)} · 整次点击估算上界 {yuan(budget.totalCents)}
+        {budget.maxRunCny !== null && ` · 配置的整次预算上限 ¥${budget.maxRunCny.toFixed(2)}`}</p>}
       {canSubmit && <small>预估按本地配置的人民币单价计算，实扣以渠道账单为准。</small>}
       {canSubmit && (paidNodes.some(node => node.creation?.reference) ||
         approval.graph.edges.some(edge => edge.target.portId === 'reference' && paidNodes.some(node => node.id === edge.target.nodeId))) &&
         <p>确认后，受支持的参考图会从本机发送到已配置的渠道。</p>}
       {message.error && <p className="warn" role="alert">{message.text}</p>}
       <button type="button" disabled={busy} onClick={() => setApproval(null)}>取消</button>
-      <button className="primary" type="button" disabled={busy || staleModel} onClick={generate}>确认提交</button>
+      <button className="primary" type="button" disabled={busy || Boolean(budgetIssue)} onClick={generate}>确认提交</button>
     </section></div>}
   </div>
 }

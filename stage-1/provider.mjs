@@ -139,6 +139,7 @@ export function createProvider({
   }
   return {
     state, models: channel.models, channelId: channel.channelId,
+    concurrency: channel.concurrency, maxRunCny: channel.maxRunCny,
     configurationId: () => fingerprint(JSON.stringify({ channel, state: state() })),
     available: () => state() === 'ready',
     imageReferences: channel.imageFormat === 'task-content' || channel.state !== 'configured',

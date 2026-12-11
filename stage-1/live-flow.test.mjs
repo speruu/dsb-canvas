@@ -3,11 +3,22 @@ import { mkdir } from 'node:fs/promises'
 import { join } from 'node:path'
 import { chromium } from 'playwright-core'
 import { startDevServer } from './dev.mjs'
-import { dataRoot, fakeGateway, sampleGraph } from './fixtures.mjs'
+import { newNode } from './model.mjs'
+import { connect, dataRoot, fakeGateway, fixtureChannel, sampleGraph } from './fixtures.mjs'
 
 const root = await dataRoot()
-const { adapter, observations } = fakeGateway()
-const { graph, generation, output } = sampleGraph('video')
+const release = Promise.withResolvers()
+const { adapter, observations } = fakeGateway({
+  config: { ...fixtureChannel, models: { ...fixtureChannel.models, speech: [{ id: 'fixture-speech' }] } },
+  beforeSubmit: () => release.promise,
+})
+const { graph: initial, generation, output } = sampleGraph('video')
+let graph = initial
+for (const [index, kind] of ['image', 'image', 'speech'].entries()) {
+  const branch = newNode(kind, { x: 285, y: 250 + index * 130 })
+  graph.nodes.push(branch)
+  graph = connect(graph, graph.nodes[0], 'text', branch, kind === 'speech' ? 'text' : 'prompt')
+}
 const api = '/api/design-studio'
 let server = await startDevServer({ port: 0, dataRoot: root, adapter })
 let browser
@@ -24,15 +35,28 @@ try {
   page.on('pageerror', error => errors.push(error.message))
   const button = name => page.getByRole('button', { name, exact: true })
   await page.goto(server.url)
-  await button('确认生成').click()
-  assert.equal(observations.video, 0)
-  await button('确认提交').click()
   await button('项目详情').click()
   await button('运行记录').click()
+  await button('确认生成').click()
+  const dialog = page.getByRole('dialog', { name: '确认渠道生成' })
+  await dialog.getByText(/语音渠道未验证/).waitFor()
+  await dialog.getByText(/并发上限 2.*整次点击估算上界/).waitFor()
+  assert.equal(observations.video, 0)
+  await button('确认提交').click()
+  try {
+    await page.locator('[data-step-phase="submitting"]').nth(1).waitFor()
+    await page.locator('[data-step-phase="queued"]').waitFor()
+    await page.locator('[data-step-phase="waiting"]').waitFor()
+    assert.equal(observations.video + observations.image, 2)
+  } finally {
+    release.resolve()
+  }
   await page.getByText(/等待远端成片/).waitFor()
+  await page.getByText('本次运行已记录。在运行记录中查看各分支、查询进度或手动取件。').waitFor()
+  assert.equal(observations.image, 2)
   assert.equal(observations.video, 1)
   assert.equal(observations.query, 0)
-  assert.equal(observations.download, 0)
+  assert.equal(observations.download, 2)
 
   await server.close()
   server = await startDevServer({ port: 0, dataRoot: root, adapter })
@@ -64,14 +88,15 @@ try {
   assert.equal((await ranged.arrayBuffer()).byteLength, 16)
   assert.equal(observations.video, 1)
   assert.equal(observations.query, 1)
-  assert.equal(observations.download, 1)
+  assert.equal(observations.download, 3)
   assert.deepEqual(errors, [])
   if (process.env.DSB_TEST_EVIDENCE_DIR) {
     await mkdir(process.env.DSB_TEST_EVIDENCE_DIR, { recursive: true })
     await page.screenshot({ path: join(process.env.DSB_TEST_EVIDENCE_DIR, 'stage-2-offline-playback.png') })
   }
-  console.log('PASS injected gateway: user confirmation → one submit → host restart → query 401 → manual collection → saved asset → video decoded and played on canvas; zero upstream calls')
+  console.log('PASS Chromium with injected gateway: live branch rows (queued, submitting, waiting), two image results, simulated speech, restart → video query 401 → manual collection → canvas playback; zero real upstream calls')
 } finally {
+  release.resolve()
   await browser?.close()
   await server.close()
 }
