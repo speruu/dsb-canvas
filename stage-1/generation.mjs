@@ -50,15 +50,10 @@ function incomingEdges(graph) {
   return incoming
 }
 
-export function createGeneration(store, adapter) {
-  const actions = new Map()
-  const submissions = new Set()
-  const preflights = new Set()
-  const limits = { concurrency: adapter.concurrency ?? defaultConcurrency, maxRunCny: adapter.maxRunCny ?? null }
-  const speechState = adapter.models.speech?.length ? 'unverified' : 'unconfigured'
-  let slots = limits.concurrency
+export function createSubmissionQueue(concurrency = defaultConcurrency) {
+  let slots = concurrency ?? defaultConcurrency
   const submitQueue = []
-  async function withSubmitSlot(work) {
+  return async work => {
     if (slots) slots -= 1
     else await new Promise(resolve => submitQueue.push(resolve))
     try {
@@ -69,6 +64,14 @@ export function createGeneration(store, adapter) {
       else slots += 1
     }
   }
+}
+
+export function createGeneration(store, adapter, withSubmitSlot = createSubmissionQueue(adapter.concurrency)) {
+  const actions = new Map()
+  const submissions = new Set()
+  const preflights = new Set()
+  const limits = { concurrency: adapter.concurrency ?? defaultConcurrency, maxRunCny: adapter.maxRunCny ?? null }
+  const speechState = adapter.models.speech?.length ? 'unverified' : 'unconfigured'
   function serialize(runId, work) {
     const operation = (actions.get(runId) ?? Promise.resolve()).catch(() => {}).then(work).finally(() => {
       if (actions.get(runId) === operation) actions.delete(runId)

@@ -44,6 +44,7 @@ export function Creator({
   const [picker, setPicker] = useState(null)
   const input = useRef(null)
   const fileInput = useRef(null)
+  const createButton = useRef(null)
   const blockedBySelection = Boolean(selectionError || selectionNotice)
   useEffect(() => { setPicker(null) }, [targetKey, kind, collapsed, blockedBySelection])
   const disabled = busy || blockedBySelection
@@ -84,11 +85,14 @@ export function Creator({
     if (picker?.type === 'nodes') {
       const first = choices.find(item => item.reference)
       if (first) choose(first)
-    } else if (!disabled && !referenceError) onCreate()
+    } else if (!disabled && !referenceError) onCreate(createButton.current)
   }
 
   if (collapsed) return <section className="creator creator-collapsed" aria-label="创作输入条">
-    <span>创作输入条 · 已折叠</span>
+    <button type="button" className="creator-collapsed-trigger" aria-expanded={false} onClick={() => {
+      onCollapse(false)
+      requestAnimationFrame(() => input.current?.focus())
+    }}>创作输入条 · 已折叠</button>
   </section>
   return <section className={`creator ${referenceError ? 'creator-error' : ''}`} aria-label="创作输入条">
     <header><span>{lockedKind ? '编辑选中节点' : '新建节点'}</span></header>
@@ -146,8 +150,9 @@ export function Creator({
       }} />
     <footer>
       <ParameterControls kind={kind} params={params} models={models[kind]} onParam={changeParam} area="创作条" disabled={disabled} />
-      <div className="creator-action">
-        <button type="button" className="primary" disabled={disabled || !!referenceError || !creation.prompt.trim()} onClick={onCreate}>
+      <div className="creator-action" title={!blockedBySelection && !creation.prompt.trim() ? '先写明画面描述' : undefined}>
+        <button ref={createButton} type="button" className="primary" disabled={disabled || !!referenceError || !creation.prompt.trim()}
+          onClick={event => onCreate(event.currentTarget)}>
           创作 · {priceText}
         </button>
       </div>

@@ -1,10 +1,10 @@
 import { createReadStream } from 'node:fs'
 import { Readable } from 'node:stream'
 import { loadChannel } from './channel.mjs'
-import { createGeneration } from './generation.mjs'
+import { createGeneration, createSubmissionQueue } from './generation.mjs'
 import { createProvider } from './provider.mjs'
 import { archiveType, exportProject, importProject } from './project-archive.mjs'
-import { createStore, failure, uploadLimit } from './store.mjs'
+import { createProjectCatalog, failure, uploadLimit } from './store.mjs'
 
 const routeRoot = '/api/design-studio'
 const bodyLimit = 2 * 1024 * 1024
@@ -54,8 +54,17 @@ async function mediaResponse(store, request) {
 }
 
 export async function createStudioRoutes({ dataRoot, configFile, adapter }) {
-  const store = createStore(dataRoot)
-  const generation = createGeneration(store, adapter ?? createProvider({ channel: await loadChannel(configFile) }))
+  const catalog = createProjectCatalog(dataRoot)
+  const provider = adapter ?? createProvider({ channel: await loadChannel(configFile) })
+  const submissions = createSubmissionQueue(provider.concurrency)
+  const generations = new Map()
+  function attach(project) {
+    const { key, projects, store } = project
+    if (!generations.has(key)) generations.set(key, createGeneration(store, provider, submissions))
+    const generation = generations.get(key)
+    const decorate = document => ({ ...document, projectKey: key, projects })
+    return { ...project, generation, decorate, view: document => decorate(generation.view(document)) }
+  }
   const route = (method, suffix, handle) => ({
     path: routeRoot + suffix,
     methods: [method],
@@ -69,38 +78,48 @@ export async function createStudioRoutes({ dataRoot, configFile, adapter }) {
       }
     },
   })
+  const projectRoute = (method, suffix, handle) => route(method, suffix, async request => {
+    const key = new URL(request.url).searchParams.get('project')
+    return handle(request, attach(await catalog.open(key)))
+  })
   return [
-    route('GET', '', async () => json(generation.view(await store.read()))),
-    route('GET', '/media', request => mediaResponse(store, request)),
-    route('POST', '/save', async request => json(generation.view(await store.save(await readJson(request))))),
-    route('POST', '/run', async request => {
+    projectRoute('GET', '', async (_request, { store, view }) => json(view(await store.read()))),
+    projectRoute('GET', '/media', (request, { store }) => mediaResponse(store, request)),
+    projectRoute('POST', '/save', async (request, { store, view }) => json(view(await store.save(await readJson(request))))),
+    projectRoute('POST', '/run', async (request, { store, view }) => {
       const { revisionId } = await readJson(request)
       const payload = await store.run(revisionId)
-      return json({ ...payload, document: generation.view(payload.document) })
+      return json({ ...payload, document: view(payload.document) })
     }),
-    route('POST', '/confirm', async request => {
+    projectRoute('POST', '/confirm', async (request, { generation, decorate }) => {
       const { revisionId, operationId, targetNodeId, configurationId } = await readJson(request)
       generation.checkConfiguration(configurationId)
-      return json(await generation.confirm(revisionId, operationId, targetNodeId))
+      const payload = await generation.confirm(revisionId, operationId, targetNodeId)
+      return json({ ...payload, document: decorate(payload.document) })
     }),
-    route('POST', '/action', async request => {
+    projectRoute('POST', '/action', async (request, { generation, decorate }) => {
       const { runId, stepId, action } = await readJson(request)
-      return json(await generation.act(runId, stepId, action))
+      const payload = await generation.act(runId, stepId, action)
+      return json({ ...payload, document: decorate(payload.document) })
     }),
-    route('POST', '/upload', async request => {
+    projectRoute('POST', '/upload', async (request, { store, view }) => {
       if (request.headers.get('content-type') !== 'application/octet-stream') throw failure(415, '需要二进制文件')
       const bytes = await boundedRead(request, uploadLimit)
       const payload = await store.importFile(new URL(request.url).searchParams.get('name') ?? '', bytes)
-      return json({ ...payload, document: generation.view(payload.document) }, 201)
+      return json({ ...payload, document: view(payload.document) }, 201)
     }),
-    route('GET', '/export-project', async request => {
+    projectRoute('GET', '/export-project', async (request, { store }) => {
       const { size, body } = await exportProject(store, request.signal)
       return new Response(body, { headers: { ...responseHeaders, 'content-type': archiveType, 'content-length': size,
         'content-disposition': 'attachment; filename="dsb-canvas-project.tar"' } })
     }),
-    route('POST', '/import-project', async request => {
+    projectRoute('POST', '/import-project', async (request, { store, folder, view }) => {
       if (request.headers.get('content-type') !== archiveType) throw failure(415, '请选择设计模式导出的 TAR 项目包')
-      return json(generation.view(await importProject(store, dataRoot, request)), 201)
+      return json(view(await importProject(store, folder, request)), 201)
+    }),
+    route('POST', '/project', async request => {
+      const { project, document } = await catalog.change(await readJson(request))
+      return json(attach(project).view(document))
     }),
   ]
 }

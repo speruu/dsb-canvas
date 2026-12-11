@@ -5,6 +5,7 @@ import { readFile, writeFile } from 'node:fs/promises'
 import test from 'node:test'
 import { createStore } from './store.mjs'
 import { createGeneration } from './generation.mjs'
+import { createStudioRoutes } from './http.mjs'
 import { loadChannel, parseChannel } from './channel.mjs'
 import { newNode } from './model.mjs'
 import { connect, dataRoot, fakeGateway, fixtureChannel, sampleGraph, sampleImage } from './fixtures.mjs'
@@ -367,6 +368,52 @@ test('concurrency is shared across runs; queued work shows its state without res
   for (const result of results) {
     assert.equal(result.document.runs.find(run => run.id === result.runId).status, 'completed')
   }
+})
+
+test('two open projects share the host submission limit and keep their runs isolated', { timeout: 5000 }, async () => {
+  const held = Promise.withResolvers()
+  const started = Promise.withResolvers()
+  const { adapter, observations } = fakeGateway({
+    config: { ...fixtureChannel, concurrency: 1 },
+    beforeSubmit: async () => { started.resolve(); await held.promise },
+  })
+  const routes = await createStudioRoutes({ dataRoot: await dataRoot(), adapter })
+  const call = async (path, key, data) => {
+    const url = new URL('http://localhost/api/design-studio' + path)
+    if (key) url.searchParams.set('project', key)
+    const init = data && { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(data) }
+    const response = await routes.find(route => route.path === url.pathname).fetch(new Request(url, init))
+    assert.equal(response.status, 200)
+    return response.json()
+  }
+  const original = await call('')
+  const created = await call('/project', null, { action: 'new' })
+  const save = key => call('/save', key, { draftSeq: 0, graph: sampleGraph('image').graph })
+  const [first, second] = await Promise.all([save(original.projectKey), save(created.projectKey)])
+  const submit = project => call('/confirm', project.projectKey, {
+    revisionId: project.graph.headRevisionId, configurationId: project.generation.configurationId, operationId: randomUUID(),
+  })
+  const one = submit(first)
+  await Promise.race([started.promise, one])
+  const two = submit(second)
+  try {
+    let snapshot
+    for (let attempts = 0; attempts < 40; attempts += 1) {
+      snapshot = await call('', second.projectKey)
+      if (snapshot.nodeRuns.some(step => step.execution && step.displayPhase === 'queued')) break
+      await new Promise(resolve => setTimeout(resolve, 10))
+    }
+    assert.equal(snapshot.runs.length, 1)
+    assert.ok(snapshot.nodeRuns.some(step => step.displayPhase === 'queued'))
+    assert.equal(observations.image, 1)
+    assert.equal(snapshot.project.id, second.project.id)
+  } finally {
+    held.resolve()
+    await Promise.all([one, two])
+  }
+  assert.equal(observations.image, 2)
+  assert.equal((await call('', first.projectKey)).runs.length, 1)
+  assert.equal((await call('', second.projectKey)).runs.length, 1)
 })
 
 test('paid downstream waits for media then needs explicit continuation; old records can still collect', async () => {

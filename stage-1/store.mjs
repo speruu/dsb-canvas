@@ -16,11 +16,11 @@ export function failure(status, message) {
   return Object.assign(new Error(message), { status })
 }
 
-function initialDocument() {
+function initialDocument(name) {
   const projectId = randomUUID()
   return {
     schemaVersion: 1,
-    project: { id: projectId, name: '本地设计项目', createdAt: timestamp() },
+    project: { id: projectId, name, createdAt: timestamp() },
     graph: { id: randomUUID(), projectId, name: '主画布', headRevisionId: null, draftSeq: 0, draft: emptyGraph() },
     revisions: [], assets: [], assetVersions: [], runs: [], nodeRuns: [],
   }
@@ -83,7 +83,63 @@ function checkedDocument(document) {
   return document
 }
 
-export function createStore(dataRoot) {
+export function createProjectCatalog(dataRoot) {
+  const root = resolve(dataRoot)
+  const indexPath = join(root, 'projects.json')
+  const defaultKey = 'default'
+  const stores = new Map()
+  let index
+  let tail = Promise.resolve()
+  const schedule = work => {
+    const next = tail.then(work)
+    tail = next.catch(() => {})
+    return next
+  }
+  async function loadIndex() {
+    if (index) return index
+    try {
+      const saved = JSON.parse(await readFile(indexPath, 'utf8'))
+      const { keys, active } = saved
+      if (!Array.isArray(keys) || keys[0] !== defaultKey || keys.slice(1).some(key => !uuid(key)) ||
+          new Set(keys).size !== keys.length || !keys.includes(active)) throw new Error('项目索引损坏')
+      index = saved
+    } catch (error) {
+      if (error.code !== 'ENOENT') throw error
+      index = { keys: [defaultKey], active: defaultKey }
+    }
+    return index
+  }
+  function projectAt(keys, key) {
+    if (!keys.includes(key)) throw failure(404, '找不到该项目')
+    const projects = keys.map((id, i) => ({ key: id, name: i === 0 ? '本地设计项目' : `项目 ${i + 1}` }))
+    const folder = key === defaultKey ? root : join(root, 'projects', key)
+    if (!stores.has(key)) stores.set(key, createStore(folder, projects.find(project => project.key === key).name))
+    return { key, projects, folder, store: stores.get(key) }
+  }
+  return {
+    open: key => schedule(async () => {
+      const current = await loadIndex()
+      return projectAt(current.keys, key ?? current.active)
+    }),
+    change: ({ action, projectKey }) => schedule(async () => {
+      const current = await loadIndex()
+      if (action !== 'new' && action !== 'select') throw failure(400, '未知的项目操作')
+      const key = action === 'new' ? randomUUID() : projectKey
+      const keys = action === 'new' ? [...current.keys, key] : current.keys
+      const project = projectAt(keys, key)
+      // Materialize the target before making it active. The old project stays in place.
+      const document = await project.store.read()
+      if (key !== current.active) {
+        const next = { keys, active: key }
+        await replaceFile(indexPath, Buffer.from(JSON.stringify(next) + '\n'))
+        index = next
+      }
+      return { project, document }
+    }),
+  }
+}
+
+export function createStore(dataRoot, projectName = '本地设计项目') {
   const folder = resolve(dataRoot)
   const documentPath = join(folder, 'document.json')
   const blobs = join(folder, 'blobs')
@@ -101,7 +157,7 @@ export function createStore(dataRoot) {
       document = checkedDocument(JSON.parse(await readFile(documentPath, 'utf8')))
     } catch (error) {
       if (error.code !== 'ENOENT') throw error
-      await commit(initialDocument())
+      await commit(initialDocument(projectName))
     }
     return document
   }

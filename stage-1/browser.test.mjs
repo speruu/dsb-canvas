@@ -1,15 +1,17 @@
 import assert from 'node:assert/strict'
-import { mkdir, mkdtemp } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { chromium } from 'playwright-core'
 import { startDevServer } from './dev.mjs'
+import { newNode } from './model.mjs'
 
 const scratch = fileURLToPath(new URL('.test-data/', import.meta.url))
 await mkdir(scratch, { recursive: true })
 const root = await mkdtemp(join(scratch, 'browser-'))
 const server = await startDevServer({ port: 0, dataRoot: root, configFile: join(root, 'config.local.json') })
-const getDocument = async () => (await fetch(server.url + '/api/design-studio')).json()
+const getDocument = async (key = '') =>
+  (await fetch(server.url + '/api/design-studio' + (key ? `?project=${encodeURIComponent(key)}` : ''))).json()
 let browser
 let page
 try {
@@ -18,6 +20,10 @@ try {
   page.setDefaultTimeout(6000)
   const errors = []
   page.on('pageerror', error => errors.push(error.message))
+  let projectImports = 0
+  page.on('request', request => {
+    if (new URL(request.url()).pathname.endsWith('/import-project')) projectImports += 1
+  })
   const button = name => page.getByRole('button', { name, exact: true })
   const state = await fetch(server.url + '/api/design-studio')
   assert.equal(state.status, 200)
@@ -27,6 +33,7 @@ try {
   await page.getByText('还没配置渠道 · 仅模拟', { exact: true }).waitFor()
   const creator = page.getByRole('region', { name: '创作输入条', exact: true })
   const create = creator.getByRole('button', { name: /创作 ·/ })
+  assert.equal(await creator.locator('.creator-action').getAttribute('title'), '先写明画面描述')
   const selectionWarning = '请只选中一个图片或视频节点；清除选区后可新建。'
   await creator.getByLabel('创作提示词').fill('保留的创作草稿')
   assert.equal(await create.isEnabled(), true)
@@ -44,6 +51,14 @@ try {
   const cards = page.locator('.react-flow__node-media')
   assert.equal(await cards.count(), 2)
   assert.equal(await page.locator('.port-missing').count(), 1)
+  for (const handle of await page.locator('.react-flow__node-media .react-flow__handle').all()) {
+    const box = await handle.boundingBox()
+    assert.ok(box && box.width >= 16 && box.height >= 16)
+  }
+  await button('项目详情').click()
+  await page.getByText('高级属性 · 参数镜像', { exact: true }).waitFor()
+  assert.equal(await page.getByLabel('属性分辨率').isVisible(), false)
+  await button('项目详情').click()
 
   const move = async (node, dx, dy) => {
     const box = await node.locator('header').boundingBox()
@@ -55,17 +70,18 @@ try {
     await page.mouse.up()
   }
   await move(cards.nth(1), 280, 60)
-  const dragEdge = async (from, to) => {
+  const dragEdge = async (from, to, useOuterHitArea = false) => {
     const begin = await from.boundingBox()
     const end = await to.boundingBox()
-    await page.mouse.move(begin.x + begin.width / 2, begin.y + begin.height / 2)
+    const x = box => box.x + (useOuterHitArea ? 2 : box.width / 2)
+    await page.mouse.move(x(begin), begin.y + begin.height / 2)
     await page.mouse.down()
-    await page.mouse.move(end.x + end.width / 2, end.y + end.height / 2, { steps: 12 })
+    await page.mouse.move(x(end), end.y + end.height / 2, { steps: 12 })
     await page.mouse.up()
   }
   await dragEdge(cards.nth(0).locator('[data-handleid="text"]'), cards.nth(1).locator('[data-handleid="reference"]'))
   assert.equal(await page.locator('.react-flow__edge').count(), 0)
-  await dragEdge(cards.nth(0).locator('[data-handleid="text"]'), cards.nth(1).locator('[data-handleid="prompt"]'))
+  await dragEdge(cards.nth(0).locator('[data-handleid="text"]'), cards.nth(1).locator('[data-handleid="prompt"]'), true)
   await page.locator('.react-flow__edge').waitFor()
   assert.equal(await page.locator('.port-missing').count(), 0)
   await page.locator('.react-flow__edge-interaction').dispatchEvent('click')
@@ -118,14 +134,48 @@ try {
   await page.mouse.move(pane.x + 76, pane.y + pane.height * 0.57 - 15, { steps: 6 })
   await page.mouse.up()
   assert.notEqual(await viewport.evaluate(element => getComputedStyle(element).transform), zoomed)
-  await button('＋ 导入素材').click()
-  await button('项目详情').click()
-  await button('项目').click()
-  await page.getByLabel('从文件导入').setInputFiles({
+  const importButton = button('＋ 导入素材')
+  const chooserFor = async trigger => {
+    const opening = page.waitForEvent('filechooser')
+    await trigger.click()
+    return opening
+  }
+  const cancelled = await chooserFor(importButton)
+  await cancelled.setFiles([])
+  assert.equal(await cards.count(), 2)
+  assert.equal((await getDocument()).assetVersions.filter(version => version.source.kind === 'import').length, 0)
+  const photo = {
     name: 'fixture.png', mimeType: 'image/png',
     buffer: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+j2ZkAAAAASUVORK5CYII=', 'base64'),
-  })
+  }
+  const chosen = await chooserFor(importButton)
+  await chosen.setFiles(photo)
   await page.getByRole('status').filter({ hasText: '素材已写入本地' }).waitFor()
+  assert.equal(await cards.count(), 3)
+  const newImport = cards.filter({ hasText: 'fixture.png' })
+  await newImport.getByText('fixture.png', { exact: true }).waitFor()
+  await newImport.getByRole('img', { name: '素材缩略图' }).waitFor()
+  await page.waitForFunction(() => {
+    const shadow = document.querySelector('#design-studio-app').shadowRoot
+    const thumbnail = shadow.querySelector('img[alt="素材缩略图"]')
+    if (!thumbnail?.naturalWidth) return false
+    const preview = thumbnail.getBoundingClientRect()
+    const canvas = shadow.querySelector('.canvas').getBoundingClientRect()
+    return preview.top >= canvas.top && preview.bottom <= canvas.bottom
+  })
+  await button('项目详情').click()
+  await button('项目').click()
+  const projectFile = page.getByLabel('导入项目', { exact: true })
+  await projectFile.setInputFiles(photo)
+  await page.getByRole('status').filter({ hasText: '这不是项目包（需要 .tar）' }).waitFor()
+  const exported = await fetch(server.url + '/api/design-studio/export-project')
+  assert.equal(exported.status, 200)
+  await projectFile.setInputFiles({ name: 'project.TAR', mimeType: 'application/octet-stream',
+    buffer: Buffer.from(await exported.arrayBuffer()) })
+  await page.getByRole('status').filter({ hasText: '画布有未保存的修改，请在空白工作台导入' }).waitFor()
+  await projectFile.setInputFiles({ ...photo, name: 'renamed.tar', mimeType: 'application/x-tar' })
+  await page.getByRole('status').filter({ hasText: '这不是项目包（需要 .tar）' }).waitFor()
+  assert.equal(projectImports, 0)
   await button('素材库').click()
   await button('fixture.png · v1 · 图片').click()
   await page.waitForFunction(() => document.querySelector('#design-studio-app').shadowRoot
@@ -155,12 +205,106 @@ try {
   await speechNotice.waitFor()
   assert.equal(await speechNotice.evaluate(node => node.matches('small:not(.warn)')), true)
   assert.equal(await create.isDisabled(), true)
+
+  const current = await getDocument()
+  const legacyNode = newNode('import', { x: 32, y: 44 })
+  const legacyDraft = { ...current.graph.draft, nodes: [...current.graph.draft.nodes, legacyNode] }
+  const legacySaved = await fetch(server.url + '/api/design-studio/save', {
+    method: 'POST', headers: { origin: server.url, 'content-type': 'application/json' },
+    body: JSON.stringify({ draftSeq: current.graph.draftSeq, graph: legacyDraft }),
+  })
+  assert.equal(legacySaved.status, 200)
+  await page.reload()
+  const emptyNode = page.locator(`.react-flow__node[data-id="${legacyNode.id}"]`)
+  const disabledOutput = emptyNode.locator('[data-handleid="media"]')
+  assert.equal(await disabledOutput.getAttribute('title'), '先选择文件')
+  assert.equal(await disabledOutput.getAttribute('aria-disabled'), 'true')
+  assert.equal(await disabledOutput.evaluate(handle => handle.classList.contains('connectable')), false)
+  const placeholderPicker = await chooserFor(emptyNode.getByRole('button', { name: '未选择文件 · 点击选择' }))
+  await placeholderPicker.setFiles({ name: 'fixture.mp4', mimeType: 'video/mp4',
+    buffer: await readFile(new URL('./fixtures/synthetic-clip.mp4', import.meta.url)) })
+  await page.getByRole('status').filter({ hasText: '素材已写入本地' }).waitFor()
+  const preview = emptyNode.locator('video')
+  await emptyNode.getByText('fixture.mp4', { exact: true }).waitFor()
+  await page.waitForFunction(id => {
+    const video = document.querySelector('#design-studio-app').shadowRoot.querySelector(`[data-id="${id}"] video`)
+    return video?.videoWidth === 160 && video.readyState >= 2 && video.paused
+  }, legacyNode.id)
+  assert.equal(await preview.count(), 1)
+  assert.equal(await disabledOutput.evaluate(handle => handle.classList.contains('connectable')), true)
+  const wav = Buffer.alloc(48)
+  wav.write('RIFF', 0)
+  wav.writeUInt32LE(40, 4)
+  wav.write('WAVEfmt ', 8)
+  wav.writeUInt32LE(16, 16)
+  wav.writeUInt16LE(1, 20)
+  wav.writeUInt16LE(1, 22)
+  wav.writeUInt32LE(8000, 24)
+  wav.writeUInt32LE(16000, 28)
+  wav.writeUInt16LE(2, 32)
+  wav.writeUInt16LE(16, 34)
+  wav.write('data', 36)
+  wav.writeUInt32LE(4, 40)
+  await emptyNode.locator('header').click()
+  await button('项目详情').click()
+  const firstSettings = page.locator('.inspector-body > div').first().locator('section').first()
+  await firstSettings.getByText('节点参数', { exact: true }).waitFor()
+  await firstSettings.getByLabel('素材版本').waitFor()
+  await firstSettings.getByLabel('从文件导入').setInputFiles({ name: 'fixture.wav', mimeType: 'audio/wav', buffer: wav })
+  await emptyNode.getByRole('img', { name: '音频素材' }).waitFor()
+  await emptyNode.getByText('fixture.wav', { exact: true }).waitFor()
+  await button('保存').click()
+  await page.getByRole('status').filter({ hasText: '已保存 · 版本 5' }).waitFor()
+  const final = await getDocument()
+  const assigned = final.graph.draft.nodes.find(node => node.id === legacyNode.id).params.assetVersionId
+  assert.equal(final.assetVersions.find(version => version.id === assigned).mediaType, 'audio/wav')
+
+  await button('＋ 文本').click()
+  await button('新建项目').click()
+  await page.getByRole('status').filter({ hasText: '已新建空白项目' }).waitFor()
+  const created = await getDocument()
+  assert.notEqual(created.project.id, final.project.id)
+  assert.equal(created.schemaVersion, 1)
+  assert.deepEqual(created.graph.draft, { nodes: [], edges: [] })
+  assert.deepEqual(created.assetVersions, [])
+  assert.equal(await cards.count(), 0)
+  const previousProject = await getDocument(final.projectKey)
+  assert.equal(previousProject.graph.draft.nodes.length, final.graph.draft.nodes.length + 1)
+  assert.deepEqual(previousProject.assetVersions, final.assetVersions)
+  assert.deepEqual(previousProject.runs, final.runs)
+  const previousMedia = '/api/design-studio/media?id=' + assigned
+  assert.equal((await fetch(server.url + previousMedia)).status, 404)
+  assert.equal((await fetch(server.url + previousMedia + '&project=' + final.projectKey)).status, 200)
+  await page.reload()
+  await button('项目详情').click()
+  const currentProject = page.getByLabel('当前项目', { exact: true })
+  assert.equal(await currentProject.inputValue(), created.projectKey)
+  await currentProject.selectOption(final.projectKey)
+  await page.getByRole('status').filter({ hasText: '已打开：本地设计项目' }).waitFor()
+  assert.equal((await getDocument()).project.id, final.project.id)
+  const clearDialog = page.getByRole('dialog', { name: '确认清空画布', exact: true })
+  await button('清空画布').click()
+  await clearDialog.waitFor()
+  assert.deepEqual((await getDocument()).graph.draft, previousProject.graph.draft)
+  await clearDialog.getByRole('button', { name: '取消', exact: true }).click()
+  await clearDialog.waitFor({ state: 'hidden' })
+  assert.deepEqual((await getDocument()).graph.draft, previousProject.graph.draft)
+  await button('清空画布').click()
+  await clearDialog.getByRole('button', { name: '确认清空', exact: true }).click()
+  await page.getByRole('status').filter({ hasText: '画布已清空' }).waitFor()
+  const cleared = await getDocument()
+  assert.deepEqual(cleared.graph.draft, { nodes: [], edges: [] })
+  assert.equal(cleared.graph.id, previousProject.graph.id)
+  assert.deepEqual(cleared.assetVersions, previousProject.assetVersions)
+  assert.deepEqual(cleared.runs, previousProject.runs)
+  assert.deepEqual(cleared.revisions.slice(0, -1), previousProject.revisions)
+  assert.deepEqual((await getDocument(created.projectKey)).graph, created.graph)
   assert.deepEqual(errors, [])
   if (process.env.DSB_TEST_EVIDENCE_DIR) {
     await mkdir(process.env.DSB_TEST_EVIDENCE_DIR, { recursive: true })
     await page.screenshot({ path: join(process.env.DSB_TEST_EVIDENCE_DIR, 'stage-1-browser.png') })
   }
-  console.log('PASS Chromium: edit, drag, connect, undo/redo, group/ungroup, media preview, mock run, save/reload; five staggered nodes, neutral text/speech selection, warned edge and multi-selection')
+  console.log('PASS Chromium: existing media workflow; 16px port with edge hit; create and reopen separate projects; clear needs confirmation and preserves assets, runs and old revisions')
 } catch (error) {
   await page?.screenshot({ path: join(root, 'failure.png') }).catch(() => {})
   console.error(`Browser fixture evidence: ${root}`)

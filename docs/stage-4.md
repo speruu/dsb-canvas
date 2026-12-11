@@ -3,9 +3,9 @@
 如果「◇ 设计模式」探针仍启用，先停用或移除 `dsb-design-studio-probe`，避免两个同名入口。装过旧版的用户升级同名的 `dsb-canvas` 即可。若界面提示已安装，移除旧插件项后再添加最新版，保留插件数据目录。
 
 1. 在 DS Bot 0.4.9 打开 **设置 → 插件 → 已安装插件 → 添加插件**。
-2. 输入 `file:<dsb-canvas-0.4.1.tgz 的绝对路径>`，点 **安装**，启用 `dsb-canvas`。如果提示需重启，完全退出再打开。侧栏入口出现后可开画布。
+2. 输入 `file:<dsb-canvas-0.4.3.tgz 的绝对路径>`，点 **安装**，启用 `dsb-canvas`。如果提示需重启，完全退出再打开。侧栏入口出现后可开画布。
 3. 左栏点 **◇ 设计模式**。画布和创作输入条贴到主区底边。点面板顶部的 **设计模式 ⌄** 展开右栏，再点收起。**项目** 显示项目名、渠道状态与选中节点的参数，**素材库** 和 **运行记录** 各有一页。右上的 **关闭** 返回原会话。
-4. 可以用创作条写提示词、模拟生成，或在画布上添加六种节点并连线。第一次打开会显示「还没配置渠道 · 仅模拟」。语音仍为模拟；没有配置渠道时生图、生视频也只生成模拟结果。
+4. 点 **＋ 导入素材** 选择文件，导入成功后画布会出现绑定好的素材节点。也可以用创作条写提示词、模拟生成，或在画布上添加节点并连线。第一次打开会显示「还没配置渠道 · 仅模拟」。语音仍为模拟；没有配置渠道时生图、生视频也只生成模拟结果。
 5. 手动验收时，先在测试会话向上滚动并写一行草稿，打开设计模式，创作一次并保存。关掉面板核对草稿和滚动位置，再打开核对项目与运行记录。要卸载时关闭面板，在已安装插件中针对 `dsb-canvas` 选择 **移除**。数据单独保存在下述目录。
 
 ## 0.2.0 布局
@@ -16,7 +16,7 @@
 
 ## 数据与渠道
 
-安装后，工作台在 DS Bot 数据目录下使用 `plugin-data/dsb-canvas/`。同目录的 `document.json` 保存项目、图版本和运行记录，`blobs/` 保存素材文件。浏览器开发版旧数据不会导入。
+安装后，工作台在 DS Bot 数据目录下使用 `plugin-data/dsb-canvas/`。原项目继续使用根目录的 `document.json` 与 `blobs/`。新项目独立存放在 `projects/`，通过右栏「项目 → 项目管理」新建和切换。新建或切换前会保存当前画布。点「清空画布」后再点「确认清空」，会保存一份空图版本，素材、旧图版本和运行记录保留。浏览器开发版旧数据不会自动导入。
 
 可以把包内的 [config.example.json](../config.example.json) 复制到上述目录，重命名为 `config.local.json`，按[渠道配置说明](stage-2.md)填写。凭据值由启动 DS Bot 的环境提供。重启宿主后读取最新配置。空配置可完成模拟流程。
 
@@ -24,7 +24,7 @@
 
 ## 构建与复测
 
-在仓库根目录运行 `npm ci`（首次）、`npm run build` 和 `npm pack --ignore-scripts --offline --cache dist/.npm-cache --pack-destination dist`。Windows PowerShell 拦截 npm 脚本时使用 `npm.cmd`。0.4.1 产物是 `dist/dsb-canvas-0.4.1.tgz`。运行与计费见[阶段 5](stage-5.md)，项目迁移见[阶段 6](stage-6.md)。
+在仓库根目录运行 `npm ci`（首次）、`npm run build` 和 `npm pack --ignore-scripts --offline --cache dist/.npm-cache --pack-destination dist`。Windows PowerShell 拦截 npm 脚本时使用 `npm.cmd`。0.4.3 产物是 `dist/dsb-canvas-0.4.3.tgz`。运行与计费见[阶段 5](stage-5.md)，项目迁移见[阶段 6](stage-6.md)。
 
 在 Node.js 24 环境运行 `node scripts/test-stage4.mjs "<DS Bot 0.4.9 的 app.asar 路径>"`。隔离测试从安装包归档只读加载原 UI loader、侧栏和 Connection 相关模块，使用临时数据和隔离浏览器凭据。接口见 [0.4.9 API 对照](stage-4-host-contract.md)。
 

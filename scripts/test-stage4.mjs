@@ -145,7 +145,7 @@ try {
   }
   const { routes, unload } = await mountHost(fakeHome)
   const root = '/api/design-studio'
-  assert.deepEqual(routes, ['', '/media', '/save', '/run', '/confirm', '/action', '/upload', '/export-project', '/import-project']
+  assert.deepEqual(routes, ['', '/media', '/save', '/run', '/confirm', '/action', '/upload', '/export-project', '/import-project', '/project']
     .map(tail => root + tail))
   const uiResource = createUiPluginsResource({ getSnapshot: () => snapshot })
   const carrier = {
@@ -190,6 +190,7 @@ try {
   assert.equal((await fetch(origin + root + '/unknown')).status, 401)
   assert.equal((await fetch(origin + root + '/export-project')).status, 401)
   assert.equal((await fetch(origin + root + '/import-project', { method: 'POST' })).status, 401)
+  assert.equal((await fetch(origin + root + '/project', { method: 'POST' })).status, 401)
   assert.equal((await fetch(origin + root, { headers: { origin: 'https://foreign.example.test' } })).status, 403)
   assert.equal((await dispatcher.fetch(new Request(origin + root), { principal: { kind: 'fixture-guest' } })).status, 403)
   const dataDir = join(fakeHome, 'plugin-data', pkg.name)
@@ -258,7 +259,7 @@ try {
   assert.equal(await details.getAttribute('aria-expanded'), 'false')
   await drawer.waitFor({ state: 'hidden' })
   await details.click()
-  await drawer.getByText('本地设计项目').waitFor()
+  await drawer.locator('.inspector-identity').getByText('本地设计项目', { exact: true }).waitFor()
   await drawer.getByText('节点参数', { exact: true }).waitFor()
   await drawer.getByText('还没配置渠道', { exact: true }).waitFor()
   if (process.env.DSB_TEST_EVIDENCE_DIR) {
@@ -373,10 +374,24 @@ try {
     const video = document.querySelector('[data-dsb-canvas]').shadowRoot.querySelector('video')
     return video?.currentTime > 0.2 && video?.videoWidth === 160
   })
+  log('PASS packaged migration with stock transport and UI: browser download, old path absent, clean destination upload, same graph and runs, image decoded and video played')
+  await button('项目').click()
+  await button('新建项目').click()
+  await page.getByRole('status').filter({ hasText: '已新建空白项目' }).waitFor()
+  const empty = await (await authenticated(root)).json()
+  assert.notEqual(empty.project.id, migrated.project.id)
+  assert.deepEqual(empty.graph.draft, { nodes: [], edges: [] })
+  assert.deepEqual(empty.assetVersions, [])
+  await page.getByLabel('当前项目', { exact: true }).selectOption(migrated.projectKey)
+  await page.getByRole('status').filter({ hasText: '已打开：' }).waitFor()
+  const restored = await (await authenticated(root)).json()
+  assert.equal(restored.project.id, migrated.project.id)
+  assert.deepEqual(restored.graph.draft, migrated.graph.draft)
+  assert.deepEqual(restored.assetVersions, migrated.assetVersions)
+  log('PASS packaged projects with stock transport: new empty project and switch back to the migrated project')
   await button('Close').click()
   for (const dispose of transferred.unload) await dispose()
   assert.deepEqual(failures, [])
-  log('PASS packaged migration with stock transport and UI: browser download, old path absent, clean destination upload, same graph and runs, image decoded and video played')
 
   if (options.includes('--benchmark')) {
     const benchmarkHome = join(temp, 'benchmark')

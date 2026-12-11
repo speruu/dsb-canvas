@@ -3,13 +3,15 @@ import {
   Background, Controls, Handle, Position, ReactFlow, ReactFlowProvider, SelectionMode, useReactFlow,
 } from '@xyflow/react'
 import {
-  canUseReference, checkStructure, contracts, editHistory, graphForRun, groupSelection, isCreative, makeHistory, newNode,
+  canUseReference, checkStructure, contracts, editHistory, emptyGraph, graphForRun, groupSelection, isCreative, makeHistory, newNode,
   modelFor, nodeIssues, ports, redoHistory, referenceIssue, removeSelection, undoHistory, withEdge, writeCreation,
 } from './model.mjs'
 import { Creator, imageVersionOf, ParameterControls, quote } from './creator.jsx'
 import { funding, yuan } from './budget.mjs'
 
 const apiRoot = '/api/design-studio'
+const mediaAccept = 'image/png,image/jpeg,image/webp,audio/mpeg,audio/wav,video/mp4'
+const tarTypes = new Set(['', 'application/x-tar', 'application/tar', 'application/x-gtar', 'application/octet-stream'])
 const editKinds = Object.keys(contracts)
 const names = { text: '文本', prompt: '提示词', image: '图片', video: '视频', audio: '音频', reference: '参考图', media: '素材' }
 const emptySelection = () => ({ nodes: new Set(), edges: new Set() })
@@ -43,8 +45,15 @@ const readCollapsed = () => {
   try { return localStorage.getItem(collapseKey) === '1' } catch { return false }
 }
 
-async function request(route = '', data, extras = {}) {
-  const response = await fetch(apiRoot + route, {
+function projectUrl(route, projectKey) {
+  if (!projectKey) return apiRoot + route
+  return `${apiRoot}${route}${route.includes('?') ? '&' : '?'}project=${encodeURIComponent(projectKey)}`
+}
+
+const mediaUrl = (version, key) => projectUrl(`/media?id=${encodeURIComponent(version.id)}`, key)
+
+async function studioRequest(route = '', data, extras = {}, projectKey) {
+  const response = await fetch(projectUrl(route, projectKey), {
     ...(data === undefined ? {} : { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(data) }),
     ...extras,
   })
@@ -54,11 +63,39 @@ async function request(route = '', data, extras = {}) {
   return payload
 }
 
+function ConfirmDialog({ label, onCancel, children }) {
+  const ref = useRef(null)
+  useEffect(() => {
+    const dialog = ref.current
+    dialog.showModal()
+    dialog.querySelector('[data-dialog-cancel]')?.focus()
+    return () => { if (dialog.open) dialog.close() }
+  }, [])
+  return <dialog ref={ref} className="approval" aria-label={label} onCancel={event => {
+    event.preventDefault()
+    onCancel()
+  }}>{children}</dialog>
+}
+
+function ImportPreview({ file, choose, disabled, projectKey }) {
+  if (!file) return <button type="button" className="import-empty nodrag" disabled={disabled} onClick={choose}>
+    <span className="import-icon" aria-hidden="true">▧</span>
+    <span>未选择文件 · 点击选择</span>
+  </button>
+  if (file.kind === 'image') return <img className="import-preview" src={mediaUrl(file, projectKey)} alt="素材缩略图"
+    loading="lazy" decoding="async" draggable={false} />
+  if (file.kind === 'video') return <video className="import-preview" src={mediaUrl(file, projectKey)}
+    preload="auto" muted playsInline aria-label="视频素材首帧" />
+  return <div className="import-preview import-icon" role="img" aria-label="音频素材">♫</div>
+}
+
 function CanvasNode({ data, selected }) {
   const [opened, open] = useState(null)
   return <article className={`media-node ${selected ? 'is-selected' : ''} ${data.invalid ? 'is-invalid' : ''}`} aria-label={data.title}>
     <header>{data.title}</header>
-    {data.summary && <small>{data.summary}</small>}
+    {data.summary && <small title={data.summary}>{data.summary}</small>}
+    {data.kind === 'import' && <ImportPreview file={data.file} choose={() => data.chooseFile(data.id)} disabled={data.busy}
+      projectKey={data.projectKey} />}
     {data.inputs.map(port =>
       <div className={`port port-in ${data.missing.includes(port.id) ? 'port-missing' : ''}`} key={port.id}>
         <Handle type="target" position={Position.Left} id={port.id} style={{ top: 10 }} />
@@ -69,6 +106,11 @@ function CanvasNode({ data, selected }) {
         <Handle type="source" position={Position.Right} id={port.id} style={{ top: 10 }} />
         {names[port.id]} · {names[port.type]}
       </div>)}
+    {data.kind === 'import' && !data.file && <div className="port port-out port-unavailable" title="先选择文件">
+      <Handle type="source" position={Position.Right} id="media" isConnectable={false}
+        aria-disabled="true" title="先选择文件" style={{ top: 10 }} />
+      {names.media}
+    </div>}
     {data.results?.versions.map((version, index) =>
       version.source.kind === 'mock'
         ? <small key={version.id}>模拟结果 · v{data.results.seq}</small>
@@ -76,7 +118,7 @@ function CanvasNode({ data, selected }) {
         <button type="button" onClick={() => open(opened === version.id ? null : version.id)}>
           {version.kind === 'video' ? '预览视频' : version.kind === 'audio' ? '预览语音' : `预览图片 ${index + 1}`} · v{data.results.seq}
         </button>
-        {opened === version.id && <Media version={version} />}
+        {opened === version.id && <Media version={version} projectKey={data.projectKey} />}
       </div>)}
   </article>
 }
@@ -85,44 +127,47 @@ const nodeTypes = { media: CanvasNode }
 function NodeSettings({ node, issue, versions, assetNames, edit, upload, liveAvailable, models, speechState }) {
   if (!node) return <p>点击一个节点编辑参数。按住 Shift 拖框可多选。</p>
   if (node.kind === 'group') return <p>编组里只能放未分组的节点。解组会保留节点位置和连线。</p>
+  if (node.kind === 'import') return <div className="settings">
+    <label>素材版本<select value={node.params.assetVersionId} onChange={event => edit(node.id, 'assetVersionId', event.target.value)}>
+      <option value="">请选择素材</option>
+      {versions.filter(version => version.source.kind === 'import').map(version =>
+        <option key={version.id} value={version.id}>{assetNames.get(version.assetId)} · v{version.seq}</option>)}
+    </select></label>
+    <label>从文件导入<input type="file" accept={mediaAccept}
+      onChange={event => { const file = event.target.files[0]; event.target.value = ''; if (file) void upload(file, node.id) }} /></label>
+  </div>
+  const creative = isCreative(node)
+  const speech = node.kind === 'speech'
+  const fields = contracts[node.kind].fields.filter(field => !creative || field.id === 'count').map(field => {
+    const value = node.params[field.id] ?? contracts[node.kind].defaults[field.id]
+    const apply = next => edit(node.id, field.id, next)
+    return <label key={field.id}>{field.label}
+      {field.options ?
+        <select value={value} onChange={event => apply(event.target.value)}>{field.options.map(item =>
+          <option key={item} value={item}>{item}</option>)}</select> : field.multiline ?
+        <textarea defaultValue={value} key={value} maxLength={field.maxLength} rows={5} onBlur={event => apply(event.target.value)} /> :
+        <input defaultValue={value} key={value} type={field.min === undefined ? 'text' : 'number'}
+          min={field.min} max={field.max} maxLength={field.maxLength}
+          onBlur={event => apply(field.min === undefined || event.target.value === '' ? event.target.value : Number(event.target.value))} />}
+    </label>
+  })
   return <div className="settings">
     <div className="inspector-title">{liveTitle(node.title, node.kind, liveAvailable)}</div>
     {issue?.invalid && <p className="warn">{issue.invalid}</p>}
     {issue?.missing.length > 0 && <p className="warn">未接：{issue.missing.map(port => names[port]).join('、')}</p>}
-    {isCreative(node) && <details className="advanced">
-      <summary>高级属性 · 参数镜像</summary>
-      <ParameterControls kind={node.kind} params={node.params} models={models[node.kind]}
-        onParam={(key, value) => edit(node.id, key, value)} area="属性" />
-    </details>}
-    {node.kind === 'speech' && <>
-      <small>{speechStatus[speechState]}</small>
-      <label>语音模型<select value={node.params.modelId ?? ''} onChange={event => edit(node.id, 'modelId', event.target.value)}>
+    {speech && <small>{speechStatus[speechState]}</small>}
+    {creative || speech ? <details className="advanced">
+      <summary>{creative ? '高级属性 · 参数镜像' : '高级属性'}</summary>
+      {creative && <ParameterControls kind={node.kind} params={node.params} models={models[node.kind]}
+        onParam={(key, value) => edit(node.id, key, value)} area="属性" />}
+      {speech && <label>语音模型<select value={node.params.modelId ?? ''} onChange={event => edit(node.id, 'modelId', event.target.value)}>
         <option value="">{models.speech.length ? `默认 · ${models.speech[0].id}` : '未配置模型'}</option>
         {models.speech.map(model => <option key={model.id} value={model.id}>{model.id}</option>)}
         {node.params.modelId && !modelFor(models, 'speech', node.params) &&
           <option value={node.params.modelId}>{node.params.modelId} · 已移出配置</option>}
-      </select></label>
-    </>}
-    {contracts[node.kind].fields.filter(field => !isCreative(node) || field.id === 'count').map(field => {
-      const value = node.params[field.id] ?? contracts[node.kind].defaults[field.id]
-      const apply = next => edit(node.id, field.id, next)
-      return <label key={field.id}>{field.label}
-        {field.asset ?
-          <select value={value} onChange={event => apply(event.target.value)}>
-            <option value="">请选择素材</option>
-            {versions.filter(version => version.source.kind === 'import').map(version =>
-              <option key={version.id} value={version.id}>{assetNames.get(version.assetId)} · v{version.seq}</option>)}
-          </select> : field.options ?
-          <select value={value} onChange={event => apply(event.target.value)}>{field.options.map(item =>
-            <option key={item} value={item}>{item}</option>)}</select> : field.multiline ?
-          <textarea defaultValue={value} key={value} maxLength={field.maxLength} rows={5} onBlur={event => apply(event.target.value)} /> :
-          <input defaultValue={value} key={value} type={field.min === undefined ? 'text' : 'number'}
-            min={field.min} max={field.max} maxLength={field.maxLength}
-            onBlur={event => apply(field.min === undefined || event.target.value === '' ? event.target.value : Number(event.target.value))} />}
-      </label>
-    })}
-    {node.kind === 'import' && <label>从文件导入<input type="file" accept="image/png,image/jpeg,image/webp,audio/mpeg,audio/wav,video/mp4"
-      onChange={event => { const file = event.target.files[0]; event.target.value = ''; if (file) void upload(file, node.id) }} /></label>}
+      </select></label>}
+      {fields}
+    </details> : fields}
   </div>
 }
 
@@ -172,7 +217,7 @@ function RunHistory({ document, busy, act }) {
   </section>
 }
 
-function Assets({ versions, assetNames, selected, select }) {
+function Assets({ versions, assetNames, selected, select, projectKey }) {
   return <section>
     <strong>素材库 · {versions.length}</strong>
     {!versions.length && <p>用「导入素材」节点添加本地文件。模拟运行的媒体占位也会列在这里。</p>}
@@ -181,13 +226,13 @@ function Assets({ versions, assetNames, selected, select }) {
         <button onClick={() => select(version.id === selected ? null : version.id)} aria-pressed={version.id === selected}>
           {assetNames.get(version.assetId)} · v{version.seq} · {names[version.kind]}{version.source.kind === 'mock' ? ' · 模拟' : ''}
         </button>
-        {selected === version.id && version.sha256 && <Media version={version} />}
+        {selected === version.id && version.sha256 && <Media version={version} projectKey={projectKey} />}
       </li>)}</ul>
   </section>
 }
 
-function Media({ version }) {
-  const url = `${apiRoot}/media?id=${encodeURIComponent(version.id)}`
+function Media({ version, projectKey }) {
+  const url = mediaUrl(version, projectKey)
   if (version.kind === 'image') return <img src={url} alt="本地素材预览" />
   if (version.kind === 'video') return <video src={url} controls preload="metadata" />
   return <audio src={url} controls preload="metadata" />
@@ -208,6 +253,8 @@ function Studio() {
   const [drag, setDrag] = useState(new Map())
   const dragRef = useRef(new Map())
   const boundsRef = useRef(null)
+  const assetPicker = useRef(null)
+  const importTarget = useRef(null)
   const busyRef = useRef(false)
   const [busy, setBusy] = useState(false)
   const [message, setMessage] = useState({ text: '正在加载本地项目…' })
@@ -215,6 +262,8 @@ function Studio() {
   const [inspectorOpen, setInspectorOpen] = useState(false)
   const [inspectorView, setInspectorView] = useState('project')
   const [approval, setApproval] = useState(null)
+  const [clearPending, setClearPending] = useState(false)
+  const dialogTrigger = useRef(null)
   const [watchingRun, setWatchingRun] = useState(null)
   const activeConfirmation = useRef(null)
   const [collapsed, setCollapsed] = useState(readCollapsed)
@@ -230,6 +279,7 @@ function Studio() {
     docRef.current = next
     setDocument(next)
   }, [])
+  const request = useCallback((route, data, extras) => studioRequest(route, data, extras, docRef.current?.projectKey), [])
   useEffect(() => {
     if (!watchingRun || !inspectorOpen || inspectorView !== 'runs') return
     const controller = new AbortController()
@@ -250,16 +300,16 @@ function Studio() {
       clearInterval(timer)
       controller.abort()
     }
-  }, [watchingRun, inspectorOpen, inspectorView, updateDocument])
+  }, [watchingRun, inspectorOpen, inspectorView, updateDocument, request])
   const load = useCallback(async () => {
     const result = await request()
     updateDocument(result)
     remember(makeHistory(result.graph.draft))
     setMessage({ text: '本地项目已打开' })
-  }, [remember, updateDocument])
+  }, [remember, updateDocument, request])
   useEffect(() => {
     let active = true
-    void request().then(result => {
+    void studioRequest().then(result => {
       if (!active) return
       updateDocument(result)
       remember(makeHistory(result.graph.draft))
@@ -279,20 +329,32 @@ function Studio() {
     const graph = historyRef.current.present
     commit({ ...graph, nodes: graph.nodes.map(node => node.id === nodeId ? { ...node, params: { ...node.params, [key]: value } } : node) })
   }
-  function add(kind) {
+  function add(kind, assetVersionId) {
     const graph = historyRef.current.present
     const rect = boundsRef.current.getBoundingClientRect()
     const step = graph.nodes.length % 8
-    const position = flow.screenToFlowPosition({
+    const point = {
       x: rect.left + rect.width * 0.36 + step * 46,
       y: rect.top + rect.height * 0.24 + step * 150,
-    })
-    const node = newNode(kind, position)
-    if (commit({ ...graph, nodes: [...graph.nodes, node] })) {
-      choose({ nodes: new Set([node.id]), edges: new Set() })
-      setMessage({ text: `已添加：${node.title}` })
     }
+    const position = flow.screenToFlowPosition(point)
+    const node = newNode(kind, position)
+    if (assetVersionId) node.params.assetVersionId = assetVersionId
+    if (!commit({ ...graph, nodes: [...graph.nodes, node] })) return false
+    choose({ nodes: new Set([node.id]), edges: new Set() })
+    setMessage({ text: `已添加：${node.title}` })
+    if (assetVersionId) {
+      const zoom = flow.getZoom()
+      if (point.x + 185 * zoom > rect.right || point.y + 150 * zoom > rect.bottom)
+        void flow.setCenter(position.x + 92, position.y + 75, { zoom })
+    }
+    return true
   }
+  const chooseImportFile = useCallback((nodeId = null) => {
+    if (busyRef.current) return
+    importTarget.current = nodeId
+    assetPicker.current?.click()
+  }, [])
   function choose(next) {
     const previous = selectedRef.current
     if (['nodes', 'edges'].every(key => next[key].size === previous[key].size && [...next[key]].every(item => previous[key].has(item)))) return
@@ -368,7 +430,7 @@ function Studio() {
   function back() { remember(undoHistory(historyRef.current)); choose(emptySelection()) }
   function forward() { remember(redoHistory(historyRef.current)); choose(emptySelection()) }
   function keys(event) {
-    if (busyRef.current || event.target.closest('input, textarea, select, [contenteditable=true]')) return
+    if (approval || clearPending || busyRef.current || event.target.closest('input, textarea, select, [contenteditable=true]')) return
     const key = event.key.toLowerCase()
     if ((event.ctrlKey || event.metaKey) && (key === 'z' || key === 'y')) {
       event.preventDefault()
@@ -384,8 +446,7 @@ function Studio() {
       setMessage({ text: error.message, error: true })
     } finally { busyRef.current = false; setBusy(false) }
   }
-  async function save() {
-    const draft = historyRef.current.present
+  async function save(draft = historyRef.current.present) {
     const result = await request('/save', { draftSeq: docRef.current.graph.draftSeq, graph: draft })
     updateDocument(result)
     return result
@@ -396,11 +457,47 @@ function Studio() {
       setMessage({ text: `已保存 · 版本 ${result.graph.draftSeq}` })
     })
   }
+  function changeProject(action, projectKey) {
+    void task(async () => {
+      if (JSON.stringify(historyRef.current.present) !== JSON.stringify(docRef.current.graph.draft)) await save()
+      const result = await request('/project', { action, projectKey })
+      updateDocument(result)
+      remember(makeHistory(result.graph.draft))
+      choose(emptySelection())
+      dragRef.current = new Map()
+      setDrag(dragRef.current)
+      setAssetPreview(null)
+      setDraftCreation(emptyCreation())
+      void flow.setViewport({ x: 0, y: 0, zoom: 1 })
+      setMessage({ text: action === 'new' ? '已新建空白项目' : `已打开：${result.project.name}` })
+    })
+  }
+  function closeDialog() {
+    const trigger = dialogTrigger.current
+    dialogTrigger.current = null
+    setClearPending(false)
+    setApproval(null)
+    requestAnimationFrame(() => trigger?.focus())
+  }
+  function cancelDialog() {
+    if (busyRef.current) return
+    closeDialog()
+    setMessage({ text: clearPending ? '已取消清空画布' : '已取消提交' })
+  }
+  function clearCanvas() {
+    void task(async () => {
+      const result = await save(emptyGraph())
+      remember(editHistory(historyRef.current, result.graph.draft))
+      choose(emptySelection())
+      closeDialog()
+      setMessage({ text: '画布已清空，素材和运行记录已保留' })
+    })
+  }
   function exportLocalProject() {
     void task(async () => {
       setMessage({ text: '正在保存项目并校验素材…' })
       await save()
-      const response = await fetch(apiRoot + '/export-project')
+      const response = await fetch(projectUrl('/export-project', docRef.current.projectKey))
       if (!response.ok) {
         const payload = await response.json().catch(() => ({}))
         throw new Error(payload.error || '项目导出失败')
@@ -416,6 +513,9 @@ function Studio() {
   }
   function importLocalProject(file) {
     void task(async () => {
+      if (!/\.tar$/i.test(file.name) || !tarTypes.has(file.type.toLowerCase()) ||
+          await file.slice(257, 262).text() !== 'ustar')
+        throw new Error('这不是项目包（需要 .tar）')
       if (JSON.stringify(historyRef.current.present) !== JSON.stringify(docRef.current.graph.draft))
         throw new Error('画布有未保存的修改，请在空白工作台导入')
       setMessage({ text: '正在校验项目包…' })
@@ -441,7 +541,7 @@ function Studio() {
       setMessage({ text: '模拟运行完成，未请求任何模型。' })
     })
   }
-  function prepareGeneration() {
+  function prepareGeneration(event) {
     const graph = historyRef.current.present
     const issues = Object.values(nodeIssues(graph, docRef.current.assetVersions))
     if (!issues.length || issues.some(issue => issue.invalid || issue.missing.length)) {
@@ -449,6 +549,7 @@ function Studio() {
       return
     }
     setMessage({ text: '等待用户确认' })
+    dialogTrigger.current = event.currentTarget
     setApproval({ id: globalThis.crypto.randomUUID(), graph, targetId: null,
       configurationId: docRef.current.generation.configurationId })
   }
@@ -469,7 +570,7 @@ function Studio() {
         setWatchingRun(null)
       }
       updateDocument(receipt.document)
-      setApproval(null)
+      closeDialog()
       const run = receipt.document.runs.find(item => item.id === receipt.runId)
       setMessage({ text: run.mode === 'mock' ? `${channelMessages[run.fallback]}，只生成模拟结果`
         : '本次运行已记录。在运行记录中查看各分支、查询进度或手动取件。' })
@@ -487,10 +588,12 @@ function Studio() {
     await task(async () => {
       const result = await request(`/upload?name=${encodeURIComponent(file.name)}`, undefined,
         { method: 'POST', headers: { 'content-type': 'application/octet-stream' }, body: file })
+      if (!boundsRef.current) return
       updateDocument(result.document)
       const graph = historyRef.current.present
-      const assigned = commit({ ...graph, nodes: graph.nodes.map(node => node.id === nodeId
-        ? { ...node, params: { assetVersionId: result.versionId } } : node) })
+      const assigned = nodeId === null ? add('import', result.versionId)
+        : commit({ ...graph, nodes: graph.nodes.map(node => node.id === nodeId
+          ? { ...node, params: { assetVersionId: result.versionId } } : node) })
       if (assigned) setMessage({ text: '素材已写入本地，保存画布以固定节点引用' })
     })
   }
@@ -523,14 +626,16 @@ function Studio() {
       measured: flow.getInternalNode(node.id)?.measured, deletable: false }
     if (node.kind === 'group') return { ...base, type: 'group', style: node.params, className: 'group-box', ariaLabel: '编组' }
     const issue = issues[node.id]
+    const file = node.kind === 'import'
+      ? versions.find(item => item.id === node.params.assetVersionId && item.source.kind === 'import') : null
     const summary = node.creation ? node.creation.prompt.slice(0, 62)
       : node.kind === 'text' ? node.params.text.slice(0, 44)
-      : node.kind === 'import' ? assetNames.get(versions.find(item => item.id === node.params.assetVersionId)?.assetId)
-        : null
+      : file ? assetNames.get(file.assetId) : null
     return { ...base, type: 'media', parentId: node.parentId ?? undefined,
-      data: { title: liveTitle(node.title, node.kind, node.kind === 'image' ? imageLive : videoLive), summary, ...ports(node, versions),
+      data: { title: liveTitle(node.title, node.kind, node.kind === 'image' ? imageLive : videoLive), summary,
+        id: node.id, kind: node.kind, file, chooseFile: chooseImportFile, busy, projectKey: document?.projectKey, ...ports(node, versions),
         results: cardResults.get(node.id), missing: issue.missing, invalid: Boolean(issue.invalid || issue.missing.length) } }
-  }), [graph, drag, selection, issues, versions, assetNames, imageLive, videoLive, cardResults, flow])
+  }), [graph, drag, selection, issues, versions, assetNames, imageLive, videoLive, cardResults, flow, chooseImportFile, busy, document?.projectKey])
   const edges = useMemo(() => (graph?.edges ?? []).map(edge => ({
     id: edge.id, source: edge.source.nodeId, sourceHandle: edge.source.portId, target: edge.target.nodeId,
     targetHandle: edge.target.portId, selected: selection.edges.has(edge.id), deletable: false,
@@ -578,7 +683,7 @@ function Studio() {
       updateCreation({ ...creation, reference: { nodeId: null, assetVersionId: version.id, label: file.name.slice(0, 180) } })
     })
   }
-  function createFromBar() {
+  function createFromBar(trigger) {
     if (busyRef.current || selectionBlocked || approval) return
     const issue = refError || (!creation.prompt.trim() && '请填写提示词') || contracts[kind].validate(params, versions)
     if (issue) { setMessage({ text: issue, error: true }); return }
@@ -598,6 +703,7 @@ function Studio() {
     choose({ nodes: new Set([node.id]), edges: new Set() })
     if (!target) setDraftCreation(emptyCreation())
     setMessage({ text: '等待用户确认' })
+    dialogTrigger.current = trigger
     setApproval({ id: globalThis.crypto.randomUUID(), graph: historyRef.current.present, targetId: node.id,
       configurationId: docRef.current.generation.configurationId })
   }
@@ -630,7 +736,14 @@ function Studio() {
         </button>
         <small>{channelMessages[document.generation.state]}{!liveAvailable && ' · 仅模拟'}</small>
       </div>
-      <div className="action-row">{editKinds.map(kind => <button key={kind} disabled={busy} onClick={() => add(kind)}>＋ {liveTitle(contracts[kind].title, kind, kind === 'image' ? imageLive : videoLive)}</button>)}</div>
+      <div className="action-row">{editKinds.map(kind => <button key={kind} disabled={busy}
+        onClick={kind === 'import' ? () => chooseImportFile() : () => add(kind)}>＋ {liveTitle(contracts[kind].title, kind, kind === 'image' ? imageLive : videoLive)}</button>)}</div>
+      <input ref={assetPicker} type="file" hidden aria-label="选择素材文件" accept={mediaAccept}
+        onChange={event => {
+          const file = event.target.files[0]
+          event.target.value = ''
+          if (file) void upload(file, importTarget.current)
+        }} />
       <div className="action-row">
         <button onClick={back} disabled={busy || !history.past.length}>撤销</button><button onClick={forward} disabled={busy || !history.future.length}>重做</button>
         <button onClick={group} disabled={busy || selection.nodes.size < 2}>编组</button>
@@ -672,6 +785,32 @@ function Studio() {
           <div className="inspector-body">
             <div hidden={inspectorView !== 'project'}>
               <section>
+                <strong>节点参数</strong>
+                <fieldset disabled={busy} key={active?.id ?? 'no-node'}>
+                  <NodeSettings node={active} issue={issues[active?.id]} versions={versions} assetNames={assetNames}
+                    edit={edit} upload={upload} liveAvailable={active?.kind === 'image' ? imageLive : videoLive}
+                    models={models} speechState={document.generation.speechState} />
+                  {(legacyPrompt || legacyReference) && <small>用创作条编辑后，该节点改用内置提示词和参考图，原输入线可通过撤销恢复。</small>}
+                </fieldset>
+              </section>
+              <section>
+                <strong>项目管理</strong>
+                <div className="settings">
+                  <label>当前项目<select aria-label="当前项目" disabled={busy} value={document.projectKey}
+                    onChange={event => changeProject('select', event.target.value)}>
+                    {document.projects.map(project => <option key={project.key} value={project.key}>{project.name}</option>)}
+                  </select></label>
+                  <div className="action-row">
+                    <button type="button" disabled={busy} onClick={() => changeProject('new')}>新建项目</button>
+                    <button type="button" disabled={busy || !graph.nodes.length} onClick={event => {
+                      dialogTrigger.current = event.currentTarget
+                      setMessage({ text: '等待确认清空画布' })
+                      setClearPending(true)
+                    }}>清空画布</button>
+                  </div>
+                </div>
+              </section>
+              <section>
                 <strong>项目迁移</strong>
                 <div className="settings">
                   <button disabled={busy} onClick={exportLocalProject}>导出项目</button>
@@ -687,18 +826,10 @@ function Studio() {
                   {channelMessages[document.generation.state]}</p>
                 <small>{speechStatus[document.generation.speechState]} · 并发上限 {document.generation.concurrency}</small>
               </section>
-              <section>
-                <strong>节点参数</strong>
-                <fieldset disabled={busy} key={active?.id ?? 'no-node'}>
-                  <NodeSettings node={active} issue={issues[active?.id]} versions={versions} assetNames={assetNames}
-                    edit={edit} upload={upload} liveAvailable={active?.kind === 'image' ? imageLive : videoLive}
-                    models={models} speechState={document.generation.speechState} />
-                  {(legacyPrompt || legacyReference) && <small>用创作条编辑后，该节点改用内置提示词和参考图，原输入线可通过撤销恢复。</small>}
-                </fieldset>
-              </section>
             </div>
             <div hidden={inspectorView !== 'assets'}>
-              <Assets versions={versions} assetNames={assetNames} selected={assetPreview} select={setAssetPreview} />
+              <Assets versions={versions} assetNames={assetNames} selected={assetPreview} select={setAssetPreview}
+                projectKey={document.projectKey} />
             </div>
             <div hidden={inspectorView !== 'runs'}>
               <RunHistory document={document} busy={busy} act={act} />
@@ -709,7 +840,7 @@ function Studio() {
     </div>
     <div className="creator-dock">
       <button type="button" className="creator-handle" aria-label={collapsed ? '展开创作输入条' : '折叠创作输入条'}
-        aria-expanded={!collapsed} onClick={() => rememberCollapse(!collapsed)}>
+        tabIndex={collapsed ? -1 : 0} aria-expanded={!collapsed} onClick={() => rememberCollapse(!collapsed)}>
         <span aria-hidden="true">{collapsed ? '▴' : '▾'}</span>
       </button>
       <Creator collapsed={collapsed} onCollapse={rememberCollapse} targetKey={target?.id ?? 'draft'}
@@ -720,7 +851,14 @@ function Studio() {
         setDraftParams(current => ({ ...current, [kind]: { ...current[kind], [key]: value } }))}
       nodes={nodeChoices} assets={assetChoices} uploadReference={uploadReference} onCreate={createFromBar} busy={busy} />
     </div>
-    {approval && <div className="approval-backdrop"><section className="approval" role="dialog" aria-label="确认渠道生成">
+    {clearPending && <ConfirmDialog label="确认清空画布" onCancel={cancelDialog}>
+      <strong>确认清空画布</strong>
+      <p>清除当前项目的所有节点和连线，保留素材库及运行记录。</p>
+      {message.error && <p className="warn" role="alert">{message.text}</p>}
+      <button type="button" data-dialog-cancel disabled={busy} onClick={cancelDialog}>取消</button>
+      <button type="button" className="primary" disabled={busy} onClick={clearCanvas}>确认清空</button>
+    </ConfirmDialog>}
+    {approval && <ConfirmDialog label="确认渠道生成" onCancel={cancelDialog}>
       <strong>确认本次运行</strong>
       <p>最多提交 {canSubmit && !budgetIssue ? paidNodes.length : 0} 个付费节点，每节点仅提交一次。
         {!canSubmit && ' 本次只生成模拟结果。'}</p>
@@ -739,8 +877,8 @@ function Studio() {
         approval.graph.edges.some(edge => edge.target.portId === 'reference' && paidNodes.some(node => node.id === edge.target.nodeId))) &&
         <p>确认后，受支持的参考图会从本机发送到已配置的渠道。</p>}
       {message.error && <p className="warn" role="alert">{message.text}</p>}
-      <button type="button" disabled={busy} onClick={() => setApproval(null)}>取消</button>
+      <button type="button" data-dialog-cancel disabled={busy} onClick={cancelDialog}>取消</button>
       <button className="primary" type="button" disabled={busy || Boolean(budgetIssue)} onClick={generate}>确认提交</button>
-    </section></div>}
+    </ConfirmDialog>}
   </div>
 }
