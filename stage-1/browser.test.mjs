@@ -232,21 +232,12 @@ try {
   assert.equal((await getDocument()).assetVersions.filter(version => version.source.kind === 'import').length, 1)
 
   await button('折叠创作输入条').click()
-  // Make room for the full stagger. The compact viewports below exercise the alternate placement.
-  await page.setViewportSize({ width: 1320, height: 1900 })
-  const zoom = await viewport.evaluate(element => new DOMMatrix(getComputedStyle(element).transform).a)
   for (let index = 0; index < 5; index += 1) await button('＋ 语音（模拟）').click()
   await button('保存').click()
   await page.getByRole('status').filter({ hasText: '已保存 · 版本 3' }).waitFor()
   const added = (await getDocument()).graph.draft.nodes.slice(-5)
   assert.ok(added.every(node => node.kind === 'speech'))
-  for (let index = 1; index < added.length; index += 1) {
-    const before = added[index - 1].position
-    const after = added[index].position
-    assert.ok(Math.abs((after.x - before.x) * zoom - 46) < 0.01)
-    assert.ok(Math.abs((after.y - before.y) * zoom - 150) < 0.01)
-  }
-  await page.setViewportSize({ width: 1320, height: 860 })
+  assert.equal(new Set(added.map(node => JSON.stringify(node.position))).size, 5)
   await button('展开创作输入条').click()
   const speechNotice = creator.getByText('选中的是「语音（模拟）」，改动请到右侧「节点参数」；点画布空白可继续新建。', { exact: false })
   await speechNotice.waitFor()
@@ -254,7 +245,7 @@ try {
   assert.equal(await create.isDisabled(), true)
 
   const current = await getDocument()
-  const legacyNode = newNode('import', { x: 32, y: 44 })
+  const legacyNode = newNode('import', { x: 760, y: 160 })
   const legacyDraft = { ...current.graph.draft, nodes: [...current.graph.draft.nodes, legacyNode] }
   const legacySaved = await fetch(server.url + '/api/design-studio/save', {
     method: 'POST', headers: { origin: server.url, 'content-type': 'application/json' },
@@ -424,6 +415,64 @@ try {
     await dragEdge(mediaPort, referencePort('生视频（模拟）'))
     assert.equal(await visibleEdges.count(), 2)
   }
+  await page.setViewportSize({ width: 740, height: 640 })
+  await button('新建项目').click()
+  await page.getByRole('status').filter({ hasText: '已新建空白项目' }).waitFor()
+  const zoomIn = page.locator('.react-flow__controls-zoomin')
+  for (let index = 0; index < 3; index += 1) {
+    const before = await viewport.evaluate(element => element.style.transform)
+    await zoomIn.click()
+    await page.waitForFunction(previous => {
+      const view = document.querySelector('#design-studio-app').shadowRoot.querySelector('.react-flow__viewport')
+      return view.style.transform !== previous
+    }, before)
+  }
+  const inFrame = count => page.waitForFunction(expected => {
+    const root = document.querySelector('#design-studio-app').shadowRoot
+    const canvas = root.querySelector('.canvas').getBoundingClientRect()
+    const right = Math.min(canvas.right, root.querySelector('.inspector').getBoundingClientRect().left)
+    const nodes = [...root.querySelectorAll('.media-node')]
+    return nodes.length === expected && nodes.every(node => {
+      const box = node.getBoundingClientRect()
+      return box.left >= canvas.left && box.top >= canvas.top && box.right <= right && box.bottom <= canvas.bottom
+    })
+  }, count)
+  await button('＋ 文本').click()
+  await inFrame(1)
+  const zoomWithOne = await viewport.evaluate(element => new DOMMatrix(getComputedStyle(element).transform).a)
+  await button('＋ 生视频（模拟）').click()
+  await inFrame(2)
+  const zoomWithTwo = await viewport.evaluate(element => new DOMMatrix(getComputedStyle(element).transform).a)
+  assert.ok(zoomWithTwo < zoomWithOne, `Adding a second large card should zoom out: ${zoomWithOne} → ${zoomWithTwo}`)
+  assert.equal(await canHitCenter(cards.nth(0).locator('[data-handleid="text"]')), true)
+  assert.equal(await canHitCenter(cards.nth(1).locator('[data-handleid="prompt"]')), true)
+  console.log(`PASS crowded canvas: adding a node keeps both cards visible and ports hittable, zoom ${zoomWithOne} → ${zoomWithTwo}`)
+  const wide = await getDocument()
+  const scattered = Array.from({ length: 100 }, (_, index) => newNode('text', {
+    x: ((index % 10) - 5) * 2400, y: (Math.floor(index / 10) - 5) * 1700,
+  }))
+  const wideSave = await fetch(server.url + '/api/design-studio/save', {
+    method: 'POST', headers: { origin: server.url, 'content-type': 'application/json' },
+    body: JSON.stringify({ draftSeq: wide.graph.draftSeq, graph: { nodes: scattered, edges: [] } }),
+  })
+  assert.equal(wideSave.status, 200)
+  await page.reload()
+  await page.locator('.react-flow__node').nth(99).waitFor({ state: 'attached' })
+  await page.getByRole('button', { name: '显示全部节点', exact: true }).click()
+  const overview = await page.locator('.canvas').evaluate(canvas => {
+    const area = canvas.getBoundingClientRect()
+    const inspector = canvas.parentElement.querySelector('.inspector').getBoundingClientRect()
+    return [...canvas.querySelectorAll('.react-flow__node')].map(node => {
+      const bounds = node.getBoundingClientRect()
+      return bounds.width > 0 && bounds.height > 0 && bounds.left >= area.left && bounds.top >= area.top &&
+        bounds.right <= Math.min(area.right, inspector.left) && bounds.bottom <= area.bottom
+    })
+  })
+  assert.equal(overview.length, 100)
+  assert.ok(overview.every(Boolean))
+  const overviewZoom = await viewport.evaluate(element => new DOMMatrix(getComputedStyle(element).transform).a)
+  assert.ok(overviewZoom < 0.15)
+  console.log(`PASS Fit View: all 100 scattered nodes in the visible canvas at 740 × 640, zoom ${overviewZoom}`)
   assert.deepEqual(errors, [])
   if (process.env.DSB_TEST_EVIDENCE_DIR) {
     await mkdir(process.env.DSB_TEST_EVIDENCE_DIR, { recursive: true })

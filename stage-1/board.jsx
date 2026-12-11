@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import {
-  Background, Controls, Handle, Position, ReactFlow, ReactFlowProvider, SelectionMode, useReactFlow,
+  Background, ControlButton, Controls, getViewportForBounds, Handle, Position, ReactFlow, ReactFlowProvider, SelectionMode,
+  useReactFlow, useStore,
 } from '@xyflow/react'
 import {
   canUseReference, checkStructure, contracts, editHistory, emptyGraph, graphForRun, groupSelection, isCreative, makeHistory, newNode,
@@ -8,6 +9,7 @@ import {
 } from './model.mjs'
 import { Creator, imageVersionOf, ParameterControls, quote } from './creator.jsx'
 import { funding, yuan } from './budget.mjs'
+import { containsRect, enclosingRect, maxCanvasZoom, minCanvasZoom, overlapsRect, placeNode, worldRect } from './layout.mjs'
 
 const apiRoot = '/api/design-studio'
 const mediaAccept = 'image/png,image/jpeg,image/webp,audio/mpeg,audio/wav,video/mp4'
@@ -41,6 +43,8 @@ const endpoint = connection => [
 const candidateId = '00000000-0000-4000-8000-000000000000'
 const collapseKey = 'dsb-canvas.creator-collapsed.v1'
 const inspectorKey = 'dsb-canvas.inspector-open.v1'
+const nodeHeights = { text: 76, import: 166, image: 110, video: 110, speech: 86, output: 76 }
+const nodeSize = kind => ({ width: 215, height: nodeHeights[kind] })
 const emptyCreation = () => ({ prompt: '', reference: null })
 const readCollapsed = () => {
   try { return localStorage.getItem(collapseKey) === '1' } catch { return false }
@@ -246,6 +250,45 @@ export function Board() {
   return <ReactFlowProvider><Studio /></ReactFlowProvider>
 }
 
+function canvasArea(canvas, inspector) {
+  const rect = canvas.getBoundingClientRect()
+  const width = inspector.inert ? rect.width : Math.min(rect.width, inspector.getBoundingClientRect().left - rect.left)
+  const visible = { x: 0, y: 0, width: Math.max(width, 1), height: Math.max(rect.height, 1) }
+  const left = Math.min(58, visible.width / 4)
+  const right = Math.min(26, visible.width / 4)
+  const top = Math.min(46, visible.height / 4)
+  const bottom = Math.min(26, visible.height / 4)
+  const frame = { x: left, y: top, width: visible.width - left - right, height: visible.height - top - bottom }
+  return { visible, frame }
+}
+
+function canvasNodes(canvas, graph, viewport) {
+  // Off-screen nodes have layout boxes even before React Flow initializes their handles.
+  const origin = canvas.getBoundingClientRect()
+  const rendered = new Map([...canvas.querySelectorAll('.react-flow__node')].map(element => [element.dataset.id, element]))
+  const byId = new Map(graph.nodes.map(node => [node.id, node]))
+  return graph.nodes.map(node => {
+    const rect = rendered.get(node.id)?.getBoundingClientRect()
+    if (rect?.width && rect.height) {
+      return { id: node.id, ...worldRect({ x: rect.x - origin.x, y: rect.y - origin.y, width: rect.width, height: rect.height }, viewport) }
+    }
+    const parent = byId.get(node.parentId)
+    const { x = 0, y = 0 } = parent?.position ?? {}
+    return { id: node.id, x: x + node.position.x, y: y + node.position.y, ...(node.kind === 'group' ? node.params : nodeSize(node.kind)) }
+  })
+}
+
+function showBounds(flow, frame, bounds, maxZoom) {
+  if (!bounds.width || !bounds.height) return
+  const view = getViewportForBounds(bounds, frame.width, frame.height, minCanvasZoom, maxZoom, 0)
+  void flow.setViewport({ x: view.x + frame.x, y: view.y + frame.y, zoom: view.zoom })
+}
+
+function CanvasGrid() {
+  const visible = useStore(state => state.transform[2] >= 0.1)
+  return visible && <Background gap={20} />
+}
+
 function Studio() {
   const flow = useReactFlow()
   const [document, setDocument] = useState(null)
@@ -257,6 +300,8 @@ function Studio() {
   const [drag, setDrag] = useState(new Map())
   const dragRef = useRef(new Map())
   const boundsRef = useRef(null)
+  const inspectorRef = useRef(null)
+  const revealNodes = useRef(null)
   const assetPicker = useRef(null)
   const importTarget = useRef(null)
   const busyRef = useRef(false)
@@ -333,44 +378,27 @@ function Studio() {
     const graph = historyRef.current.present
     commit({ ...graph, nodes: graph.nodes.map(node => node.id === nodeId ? { ...node, params: { ...node.params, [key]: value } } : node) })
   }
+  function planNode(kind) {
+    const canvas = boundsRef.current
+    const area = canvasArea(canvas, inspectorRef.current)
+    const viewport = flow.getViewport()
+    const visible = worldRect(area.visible, viewport)
+    const nodes = canvasNodes(canvas, historyRef.current.present, viewport)
+    const ids = new Set(revealNodes.current ?? [])
+    for (const node of nodes) if (overlapsRect(visible, node)) ids.add(node.id)
+    const kept = nodes.filter(node => ids.has(node.id))
+    const position = placeNode(worldRect(area.frame, viewport), nodes, nodeSize(kind), kept.length ? enclosingRect(kept) : null)
+    return { position, ids }
+  }
   function add(kind, assetVersionId) {
     const graph = historyRef.current.present
-    const rect = boundsRef.current.getBoundingClientRect()
-    const step = graph.nodes.length % 8
-    const point = {
-      x: rect.left + rect.width * 0.36 + step * 46,
-      y: rect.top + rect.height * 0.24 + step * 150,
-    }
-    const viewport = flow.getViewport()
-    const size = { width: 215, height: assetVersionId ? 160 : 105 }
-    const width = size.width * viewport.zoom
-    const height = size.height * viewport.zoom
-    const overflowX = Math.max(0, point.x + width - rect.right)
-    const overflowY = Math.max(0, point.y + height - rect.bottom)
-    let visiblePosition
-    if (overflowX || overflowY) {
-      // Keep earlier nodes in reach by trying open space in the current viewport before panning.
-      const margin = 40
-      const left = rect.left + 54 // Leave space for the zoom controls beside the input handles.
-      const top = rect.top + margin
-      const right = rect.right - width - margin
-      const bottom = rect.bottom - height - margin
-      if (right >= left && bottom >= top) {
-        const columns = [Math.max(left, Math.min(point.x, right)), right, left]
-        const rows = [Math.max(top, Math.min(point.y, bottom)), top]
-        visiblePosition = rows.flatMap(y => columns.map(x => flow.screenToFlowPosition({ x, y })))
-          .find(candidate => !flow.getIntersectingNodes({ ...candidate, ...size }).length)
-      }
-    }
-    const position = visiblePosition ?? flow.screenToFlowPosition(point)
+    const { position, ids } = planNode(kind)
     const node = newNode(kind, position)
     if (assetVersionId) node.params.assetVersionId = assetVersionId
     if (!commit({ ...graph, nodes: [...graph.nodes, node] })) return false
+    revealNodes.current = ids.add(node.id)
     choose(assetVersionId ? emptySelection() : { nodes: new Set([node.id]), edges: new Set() })
     setMessage({ text: `已添加：${node.title}` })
-    if (!visiblePosition && (overflowX || overflowY)) {
-      void flow.setViewport({ x: viewport.x - overflowX, y: viewport.y - overflowY, zoom: viewport.zoom })
-    }
     return true
   }
   const chooseImportFile = useCallback((nodeId = null) => {
@@ -663,6 +691,22 @@ function Studio() {
     id: edge.id, source: edge.source.nodeId, sourceHandle: edge.source.portId, target: edge.target.nodeId,
     targetHandle: edge.target.portId, selected: selection.edges.has(edge.id), deletable: false,
   })), [graph, selection])
+  useLayoutEffect(() => {
+    if (!revealNodes.current || !graph) return
+    const nextFrame = requestAnimationFrame(() => {
+      const canvas = boundsRef.current
+      const ids = revealNodes.current
+      revealNodes.current = null
+      if (!ids) return
+      const { frame } = canvasArea(canvas, inspectorRef.current)
+      const viewport = flow.getViewport()
+      const kept = canvasNodes(canvas, graph, viewport).filter(node => ids.has(node.id))
+      if (!kept.length) return
+      const bounds = enclosingRect(kept)
+      if (!containsRect(worldRect(frame, viewport), bounds)) showBounds(flow, frame, bounds, viewport.zoom)
+    })
+    return () => cancelAnimationFrame(nextFrame)
+  }, [flow, graph])
 
   if (!graph) return <div className="loading" role="status">{message.text}</div>
   const active = graph.nodes.find(node => selection.nodes.size === 1 && selection.nodes.has(node.id))
@@ -718,17 +762,15 @@ function Studio() {
     if (issue) { setMessage({ text: issue, error: true }); return }
     let node = target
     let next = historyRef.current.present
+    let ids
     if (!node) {
-      const rect = boundsRef.current.getBoundingClientRect()
-      const center = flow.screenToFlowPosition({ x: rect.left + rect.width / 2 - 92, y: rect.top + rect.height / 2 - 55 })
-      const slots = [[0, 0], [225, 0], [-225, 0], [0, -155], [0, 155], [225, -155], [-225, -155]]
-      const position = slots.map(([dx, dy]) => ({ x: center.x + dx, y: center.y + dy })).find(point =>
-        !next.nodes.some(item => !item.parentId && item.kind !== 'group' &&
-          Math.abs(item.position.x - point.x) < 200 && Math.abs(item.position.y - point.y) < 110)) ?? center
-      node = { ...newNode(kind, position), params: { ...params } }
+      const placement = planNode(kind)
+      ids = placement.ids
+      node = { ...newNode(kind, placement.position), params: { ...params } }
       next = { ...next, nodes: [...next.nodes, node] }
     }
     if (!commit(writeCreation(next, node.id, creation))) return
+    if (ids) revealNodes.current = ids.add(node.id)
     choose({ nodes: new Set([node.id]), edges: new Set() })
     if (!target) setDraftCreation(emptyCreation())
     setMessage({ text: '等待用户确认' })
@@ -801,11 +843,19 @@ function Studio() {
           onEdgesChange={changes => applySelection(changes, 'edges')}
           onConnect={connect} onConnectEnd={finishConnect} isValidConnection={connection => !classifyConnection(connection)}
           selectionMode={SelectionMode.Partial} selectionKeyCode="Shift" multiSelectionKeyCode="Shift" deleteKeyCode={null}
-          minZoom={0.15} maxZoom={3}>
-          <Background gap={20} /><Controls showInteractive={false} />
+          minZoom={minCanvasZoom} maxZoom={maxCanvasZoom}>
+          <CanvasGrid />
+          <Controls showInteractive={false} showFitView={false}>
+            <ControlButton className="react-flow__controls-fitview" title="显示全部节点" aria-label="显示全部节点" disabled={!graph.nodes.length} onClick={() => {
+              const canvas = boundsRef.current
+              revealNodes.current = null
+              const { frame } = canvasArea(canvas, inspectorRef.current)
+              showBounds(flow, frame, enclosingRect(canvasNodes(canvas, graph, flow.getViewport())), maxCanvasZoom)
+            }}>⛶</ControlButton>
+          </Controls>
         </ReactFlow>
       </div>
-      <aside id="studio-inspector" className="inspector" aria-label="项目详情" inert={!inspectorOpen}>
+      <aside ref={inspectorRef} id="studio-inspector" className="inspector" aria-label="项目详情" inert={!inspectorOpen}>
         <div className="inspector-inner">
           <header className="inspector-identity">
             <span className="project-mark" aria-hidden="true">◇</span>

@@ -450,6 +450,68 @@ try {
   assert.deepEqual(restored.graph.draft, migrated.graph.draft)
   assert.deepEqual(restored.assetVersions, migrated.assetVersions)
   log('PASS packaged projects with stock transport: new empty project and switch back to the migrated project')
+
+  await page.setViewportSize({ width: 1340, height: 880 })
+  await page.getByLabel('当前项目', { exact: true }).selectOption(empty.projectKey)
+  await page.getByRole('status').filter({ hasText: '已打开：' }).waitFor()
+  const fitAll = page.getByRole('button', { name: '显示全部节点', exact: true })
+  const canvasStats = () => page.locator('.canvas').evaluate(canvas => {
+    const frame = canvas.getBoundingClientRect()
+    const inspector = canvas.parentElement.querySelector('.inspector:not([inert])')
+    const right = Math.min(frame.right, inspector?.getBoundingClientRect().left ?? frame.right)
+    const contains = box => box.left >= frame.left - 0.5 && box.top >= frame.top - 0.5 && box.right <= right + 0.5 && box.bottom <= frame.bottom + 0.5
+    const hits = element => {
+      const box = element.getBoundingClientRect()
+      const hit = canvas.getRootNode().elementFromPoint(box.left + box.width / 2, box.top + box.height / 2)
+      return element.contains(hit)
+    }
+    const nodes = [...canvas.querySelectorAll('.media-node')].map(card => {
+      const box = card.getBoundingClientRect()
+      return { x: Math.round(box.x - frame.x), y: Math.round(box.y - frame.y), w: Math.round(box.width), h: Math.round(box.height),
+        visible: contains(box), hittable: [card.querySelector('header'), ...card.querySelectorAll('.react-flow__handle')].every(hits) }
+    })
+    return { width: Math.round(right - frame.left), height: Math.round(frame.height), nodes }
+  })
+  const placements = []
+  for (const label of ['导入素材', '生图（模拟）', '生视频（模拟）', '语音（模拟）', '文本', '输出']) {
+    if (label === '导入素材') {
+      const chooser = page.waitForEvent('filechooser')
+      await button('＋ 导入素材').click()
+      await (await chooser).setFiles({ name: 'fixture.png', mimeType: 'image/png', buffer: sample })
+      await page.getByRole('status').filter({ hasText: '素材已写入本地' }).waitFor()
+    } else await button(`＋ ${label}`).click()
+    await page.locator('.media-node').nth(placements.length).waitFor()
+    const { width, height, nodes } = await canvasStats()
+    placements.push({ label, width, height, ...nodes.at(-1) })
+    assert.equal(nodes.length, placements.length)
+    assert.ok(nodes.every(node => node.visible && node.hittable), JSON.stringify({ width, height, nodes }))
+  }
+  log('PASS stock six-node placement at 1340 × 880: ' + JSON.stringify(placements))
+  if (process.env.DSB_TEST_EVIDENCE_DIR) {
+    await page.screenshot({ path: join(process.env.DSB_TEST_EVIDENCE_DIR, 'stage-4-six-node-placement.png'), animations: 'disabled' })
+  }
+
+  const pane = await page.locator('.canvas .react-flow__pane').boundingBox()
+  await page.mouse.move(pane.x + 12, pane.y + 35)
+  await page.mouse.down()
+  await page.mouse.move(pane.x + 520, pane.y + 223, { steps: 12 })
+  await page.mouse.up()
+  assert.ok((await canvasStats()).nodes.some(node => !node.visible))
+  await fitAll.click()
+  assert.ok((await canvasStats()).nodes.every(node => node.visible && node.hittable))
+
+  const nodePort = (title, id) => page.locator('.media-node').filter({ has: page.getByText(title, { exact: true }) }).locator(`[data-handleid="${id}"]`)
+  const originPort = nodePort('文本', 'text')
+  for (const [title, port] of [['生图（模拟）', 'prompt'], ['生视频（模拟）', 'prompt'], ['语音（模拟）', 'text']]) {
+    const from = await originPort.boundingBox()
+    const to = await nodePort(title, port).boundingBox()
+    await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2)
+    await page.mouse.down()
+    await page.mouse.move(to.x + to.width / 2, to.y + to.height / 2, { steps: 12 })
+    await page.mouse.up()
+  }
+  assert.equal(await page.locator('.react-flow__edge').count(), 3)
+  log('PASS stock Fit View after panning off-screen and drag one text output to 3 branches')
   await button('Close').click()
   for (const dispose of transferred.unload) await dispose()
   assert.deepEqual(failures, [])
