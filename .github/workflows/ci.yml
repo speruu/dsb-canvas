@@ -1,0 +1,47 @@
+name: verify
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  node:
+    name: node tests / privacy / build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+      - name: Install
+        run: npm ci
+      - name: Privacy scan
+        run: node scripts/check-privacy.mjs
+      - name: Node tests
+        run: |
+          node stage-1/model.test.mjs
+          node stage-1/generation.test.mjs
+          node stage-1/project-archive.test.mjs
+      - name: Build
+        run: npm run build
+      - name: Pack check
+        run: npm pack --ignore-scripts --pack-destination dist
+
+  browser:
+    name: chromium flows
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+      - name: Install
+        run: npm ci
+      - name: Chromium flows
+        run: |
+          node stage-1/browser.test.mjs
+          node stage-1/creator.test.mjs
+          node stage-1/live-flow.test.mjs
