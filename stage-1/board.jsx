@@ -605,13 +605,19 @@ function Studio() {
         </div>
       </aside>
     </div>
-    <Creator collapsed={collapsed} onCollapse={rememberCollapse} targetKey={target?.id ?? 'draft'}
+    <div className="creator-dock">
+      <button type="button" className="creator-handle" aria-label={collapsed ? '展开创作输入条' : '折叠创作输入条'}
+        aria-expanded={!collapsed} onClick={() => rememberCollapse(!collapsed)}>
+        <span aria-hidden="true">{collapsed ? '▴' : '▾'}</span>
+      </button>
+      <Creator collapsed={collapsed} onCollapse={rememberCollapse} targetKey={target?.id ?? 'draft'}
       lockedKind={target?.kind} selectionError={selectionError} kind={kind} params={params} models={models}
       imageReferences={imageReferences} liveAvailable={liveAvailable}
       creation={creation} changeCreation={updateCreation} changeKind={setDraftKind} referenceError={refError}
       changeParam={(key, value) => target ? edit(target.id, key, value) :
         setDraftParams(current => ({ ...current, [kind]: { ...current[kind], [key]: value } }))}
       nodes={nodeChoices} assets={assetChoices} uploadReference={uploadReference} onCreate={createFromBar} busy={busy} />
+    </div>
     {approval && <div className="approval-backdrop"><section className="approval" role="dialog" aria-label="确认渠道生成">
       <strong>确认本次运行</strong>
       <p>最多提交 {canSubmit && !staleModel ? paidNodes.length : 0} 个付费节点，每节点仅提交一次。

@@ -87,12 +87,11 @@ export function Creator({
     } else if (!disabled && !referenceError) onCreate()
   }
 
-  if (collapsed) return <button className="creator creator-collapsed" aria-label="展开创作输入条" onClick={() => onCollapse(false)}>
-    <span>创作输入条 · 展开</span>
-  </button>
+  if (collapsed) return <section className="creator creator-collapsed" aria-label="创作输入条">
+    <span>创作输入条 · 已折叠</span>
+  </section>
   return <section className={`creator ${referenceError ? 'creator-error' : ''}`} aria-label="创作输入条">
-    <header><span>{targetKey === 'draft' ? '新建节点' : '编辑选中节点'}</span>
-      <button type="button" aria-label="折叠创作输入条" onClick={() => onCollapse(true)}>折叠 ▾</button></header>
+    <header><span>{targetKey === 'draft' ? '新建节点' : '编辑选中节点'}</span></header>
     {selectionError && <small className="warn">{selectionError}</small>}
     {lockedKind && <small>选中的是{photo ? '图片' : '视频'}节点，类型跟随节点，不能切换。</small>}
     <div className="creator-line">
