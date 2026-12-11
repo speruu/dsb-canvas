@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
+import { EventEmitter } from 'node:events'
 import { createServer } from 'node:http'
-import { open, readFile, mkdir, mkdtemp, rename, stat } from 'node:fs/promises'
+import { open, readFile, mkdir, mkdtemp, rename, stat, writeFile } from 'node:fs/promises'
 import { availableParallelism, cpus } from 'node:os'
 import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -23,6 +24,40 @@ const loopback = [127, 0, 0, 1].join('.')
 let server
 let browser
 const log = text => console.log(text)
+
+async function checkDownloadDestinations(downloadSaver, archivePath, temp) {
+  const fileName = 'dsb-canvas-project.tar'
+  const defaultFolder = join(temp, 'system-downloads')
+  const saved = join(temp, 'chosen-project.tar')
+  const fallback = join(defaultFolder, 'dsb-canvas-project (2).tar')
+  await mkdir(defaultFolder)
+  await writeFile(join(defaultFolder, fileName), 'existing')
+  const bytes = await readFile(archivePath)
+  const source = {}
+  for (const [answer, destination] of [[saved, saved], [undefined, fallback]]) {
+    let staged
+    let asked
+    const item = new EventEmitter()
+    item.getFilename = () => fileName
+    item.setSavePath = path => { staged = path }
+    const transfer = downloadSaver({
+      window: { webContents: source },
+      staging: () => join(temp, 'host-download-staging'),
+      getPath: key => { assert.equal(key, 'downloads'); return defaultFolder },
+      ask: async (name, start) => { asked = { name, start }; return answer },
+    })
+    transfer({ preventDefault: () => assert.fail('host rejected the download') }, item, source)
+    assert.deepEqual(asked, { name: fileName, start: defaultFolder })
+    await writeFile(staged, bytes)
+    item.emit('done', null, 'completed')
+    for (let attempts = 0; attempts < 40; attempts += 1) {
+      try { await stat(destination); break } catch (error) { if (error.code !== 'ENOENT') throw error }
+      await new Promise(resolve => setTimeout(resolve, 10))
+    }
+    assert.deepEqual(await readFile(destination), bytes)
+  }
+  assert.equal(await readFile(join(defaultFolder, fileName), 'utf8'), 'existing')
+}
 
 try {
   const preamble = Buffer.alloc(16)
@@ -222,7 +257,7 @@ try {
     return { scrollTop: history.scrollTop, ...window.conversationLife }
   })
   assert.equal(before.scrollTop, 352)
-  await button('设计模式').click()
+  await button('设计模式').press('Enter')
   await page.getByText('还没配置渠道 · 仅模拟', { exact: true }).waitFor()
   await page.getByRole('region', { name: '创作输入条' }).waitFor()
   const mounted = await page.evaluate(() => {
@@ -256,9 +291,24 @@ try {
   assert.deepEqual(await layout(), expectedLayout)
   const details = button('项目详情')
   const drawer = page.getByRole('complementary', { name: '项目详情' })
-  assert.equal(await details.getAttribute('aria-expanded'), 'false')
-  await drawer.waitFor({ state: 'hidden' })
-  await details.click()
+  const workbenchFocused = () => page.evaluate(() =>
+    Boolean(document.querySelector('[data-dsb-canvas]')?.shadowRoot?.activeElement))
+  const closeFocused = () => button('Close').evaluate(element => element.ownerDocument.activeElement === element)
+  await page.waitForFunction(() =>
+    document.querySelector('[data-dsb-canvas]')?.shadowRoot?.activeElement?.classList.contains('project-trigger'))
+  await page.keyboard.press('Shift+Tab')
+  assert.equal(await closeFocused(), true)
+  await page.keyboard.press('Shift+Tab')
+  assert.equal(await workbenchFocused(), true)
+  await page.keyboard.press('Tab')
+  assert.equal(await closeFocused(), true)
+  await page.keyboard.press('Tab')
+  assert.equal(await workbenchFocused(), true)
+  for (let i = 0; i < 8; i += 1) {
+    await page.keyboard.press('Tab')
+    assert.ok(await workbenchFocused() || await closeFocused())
+  }
+  assert.equal(await details.getAttribute('aria-expanded'), 'true')
   await drawer.locator('.inspector-identity').getByText('本地设计项目', { exact: true }).waitFor()
   await drawer.getByText('节点参数', { exact: true }).waitFor()
   await drawer.getByText('还没配置渠道', { exact: true }).waitFor()
@@ -272,15 +322,25 @@ try {
   await drawer.getByText('运行记录 · 0', { exact: true }).waitFor()
   await details.click()
   await drawer.waitFor({ state: 'hidden' })
+  await details.getByText('项目 · 素材', { exact: true }).waitFor()
+  await button('Close').click()
+  await button('设计模式').press('Enter')
+  await details.getByText('项目 · 素材', { exact: true }).waitFor()
+  assert.equal(await details.getAttribute('aria-expanded'), 'false')
   assert.deepEqual(await layout(), expectedLayout)
   await page.setViewportSize({ width: 740, height: 640 })
   assert.deepEqual(await layout(), expectedLayout)
   await details.click()
-  await drawer.getByText('运行记录 · 0', { exact: true }).waitFor()
+  await drawer.getByText('节点参数', { exact: true }).waitFor()
+  await button('Close').click()
+  await button('设计模式').press('Enter')
+  await drawer.getByText('节点参数', { exact: true }).waitFor()
+  assert.equal(await details.getAttribute('aria-expanded'), 'true')
   await details.click()
   await drawer.waitFor({ state: 'hidden' })
   await page.setViewportSize({ width: 1320, height: 860 })
   log('PASS stock layout at 1320 × 860 and 740 × 640: ' + JSON.stringify(expectedLayout) + '; drawer opens, switches and closes')
+  log('PASS stock keyboard and drawer: keyboard entry, Tab loop with stock Close, visible collapsed cue, default open and both states persist on reopen')
 
   await button('+ 参考').click()
   const sample = await sampleImage()
@@ -329,7 +389,6 @@ try {
   }))
   assert.deepEqual(after, { ...before, sameHistory: true, sameDraft: true, draft: 'fixture draft', unmounted: true })
   await button('设计模式').click()
-  await details.click()
   await button('运行记录').click()
   await page.getByText('运行记录 · 2', { exact: true }).waitFor()
   await button('项目').click()
@@ -341,6 +400,9 @@ try {
   await download.saveAs(projectArchive)
   assert.deepEqual(execFileSync('tar', ['-tf', projectArchive], { encoding: 'utf8' }).trim().split(/\r?\n/),
     ['manifest.json', 'document.json', 'blobs/' + imported.sha256, 'blobs/' + clipVersion.sha256])
+  const { downloadSaver } = await import('data:text/javascript;base64,' + Buffer.from(await readStock('src/downloads.mjs')).toString('base64'))
+  await checkDownloadDestinations(downloadSaver, projectArchive, temp)
+  log('PASS stock download saver with injected picker: selected destination and conflict-free system Downloads fallback')
   await button('Close').click()
   await page.locator('#draft').waitFor({ state: 'visible' })
   for (const dispose of unload) await dispose()
@@ -353,7 +415,6 @@ try {
   const importedHome = join(temp, 'fresh-destination')
   const transferred = await mountHost(importedHome)
   await button('设计模式').click()
-  await details.click()
   await page.getByLabel('导入项目', { exact: true }).setInputFiles(projectArchive)
   await page.getByRole('status').filter({ hasText: '项目已导入' }).waitFor()
   const migrated = await (await authenticated(root)).json()

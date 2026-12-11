@@ -8,8 +8,8 @@ export function apply(ctx) {
 
   function Panel() {
     const container = hostReact.useRef(null)
-    hostReact.useEffect(() => mountStudio(container.current), [])
-    return hostReact.createElement('div', { ref: container, 'data-dsb-canvas': '' },
+    hostReact.useEffect(() => mountStudio(container.current, { desktop: true }), [])
+    return hostReact.createElement('div', { ref: container, tabIndex: 0, role: 'region', 'aria-label': '设计模式工作台', 'data-dsb-canvas': '' },
       hostReact.createElement('style', null, shellCss))
   }
 

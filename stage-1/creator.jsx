@@ -39,7 +39,7 @@ function queryAt(text, caret) {
 
 export function Creator({
   collapsed, onCollapse, targetKey, lockedKind, selectionError, selectionNotice, kind, params, models, creation, imageReferences, liveAvailable,
-  changeKind, changeParam, changeCreation, referenceError, nodes, assets, uploadReference, onCreate, busy,
+  changeKind, changeParam, changeCreation, referenceError, missingFields, locateMissing, nodes, assets, uploadReference, onCreate, busy,
 }) {
   const [picker, setPicker] = useState(null)
   const input = useRef(null)
@@ -56,6 +56,7 @@ export function Creator({
   const referenceLocked = !photo || !imageReferences || hasReference
   const canSubmit = liveAvailable && models[kind].length > 0
   const priceText = canSubmit ? quote(kind, params, modelFor(models, kind, params)) : '模拟'
+  const missingLabel = missingFields.length ? `缺：${missingFields.join('／')}` : null
   function choose(choice) {
     if (disabled || referenceLocked || !choice.reference) return
     const label = choice.reference.label
@@ -151,6 +152,9 @@ export function Creator({
     <footer>
       <ParameterControls kind={kind} params={params} models={models[kind]} onParam={changeParam} area="创作条" disabled={disabled} />
       <div className="creator-action" title={!blockedBySelection && !creation.prompt.trim() ? '先写明画面描述' : undefined}>
+        {missingLabel && (locateMissing
+          ? <button type="button" className="creator-missing" title="定位到缺项节点" disabled={busy} onClick={locateMissing}>{missingLabel}</button>
+          : <small className="warn">{missingLabel}</small>)}
         <button ref={createButton} type="button" className="primary" disabled={disabled || !!referenceError || !creation.prompt.trim()}
           onClick={event => onCreate(event.currentTarget)}>
           创作 · {priceText}

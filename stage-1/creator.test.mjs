@@ -64,7 +64,7 @@ try {
   assert.equal(observations.video, 0)
   await create.click()
   await approve()
-  await button('项目详情').click()
+  if (await button('项目详情').getAttribute('aria-expanded') === 'false') await button('项目详情').click()
   await button('运行记录').click()
   await button('手动取件').waitFor()
   await button('手动取件').click()

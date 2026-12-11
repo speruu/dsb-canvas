@@ -31,6 +31,12 @@ try {
     headers: { origin: 'https://untrusted.test', 'content-type': 'application/json' }, body: '{}' })).status, 403)
   await page.goto(server.url)
   await page.getByText('还没配置渠道 · 仅模拟', { exact: true }).waitFor()
+  const details = button('项目详情')
+  const drawer = page.getByRole('complementary', { name: '项目详情' })
+  const setInspector = async open => {
+    if ((await details.getAttribute('aria-expanded') === 'true') !== open) await details.click()
+    await drawer.waitFor({ state: open ? 'visible' : 'hidden' })
+  }
   const creator = page.getByRole('region', { name: '创作输入条', exact: true })
   const create = creator.getByRole('button', { name: /创作 ·/ })
   assert.equal(await creator.locator('.creator-action').getAttribute('title'), '先写明画面描述')
@@ -42,11 +48,11 @@ try {
   await textNotice.waitFor()
   assert.equal(await textNotice.evaluate(node => node.matches('small:not(.warn)')), true)
   assert.equal(await create.isDisabled(), true)
-  await button('项目详情').click()
+  await setInspector(true)
   const prompt = page.getByRole('textbox', { name: '文本' })
   await prompt.fill('产品侧面，柔光')
   await prompt.press('Tab')
-  await button('项目详情').click()
+  await setInspector(false)
   await button('＋ 生图（模拟）').click()
   const cards = page.locator('.react-flow__node-media')
   assert.equal(await cards.count(), 2)
@@ -55,10 +61,10 @@ try {
     const box = await handle.boundingBox()
     assert.ok(box && box.width >= 16 && box.height >= 16)
   }
-  await button('项目详情').click()
+  await setInspector(true)
   await page.getByText('高级属性 · 参数镜像', { exact: true }).waitFor()
   assert.equal(await page.getByLabel('属性分辨率').isVisible(), false)
-  await button('项目详情').click()
+  await setInspector(false)
 
   const move = async (node, dx, dy) => {
     const box = await node.locator('header').boundingBox()
@@ -113,14 +119,14 @@ try {
   await button('保存').click()
   await page.getByRole('status').filter({ hasText: '已保存 · 版本 2' }).waitFor()
   await page.reload()
-  await button('项目详情').click()
+  await setInspector(true)
   await button('运行记录').click()
   await page.getByText('运行记录 · 1', { exact: true }).waitFor()
   assert.equal(await cards.count(), 2)
   saved = await getDocument()
   assert.equal(saved.runs.length, 1)
   assert.equal(saved.graph.draftSeq, 2)
-  await button('项目详情').click()
+  await setInspector(false)
 
   const viewport = page.locator('.react-flow__viewport')
   const originalTransform = await viewport.evaluate(element => getComputedStyle(element).transform)
@@ -163,7 +169,7 @@ try {
     const canvas = shadow.querySelector('.canvas').getBoundingClientRect()
     return preview.top >= canvas.top && preview.bottom <= canvas.bottom
   })
-  await button('项目详情').click()
+  await setInspector(true)
   await button('项目').click()
   const projectFile = page.getByLabel('导入项目', { exact: true })
   await projectFile.setInputFiles(photo)
@@ -246,7 +252,7 @@ try {
   wav.write('data', 36)
   wav.writeUInt32LE(4, 40)
   await emptyNode.locator('header').click()
-  await button('项目详情').click()
+  await setInspector(true)
   const firstSettings = page.locator('.inspector-body > div').first().locator('section').first()
   await firstSettings.getByText('节点参数', { exact: true }).waitFor()
   await firstSettings.getByLabel('素材版本').waitFor()
@@ -276,7 +282,7 @@ try {
   assert.equal((await fetch(server.url + previousMedia)).status, 404)
   assert.equal((await fetch(server.url + previousMedia + '&project=' + final.projectKey)).status, 200)
   await page.reload()
-  await button('项目详情').click()
+  await setInspector(true)
   const currentProject = page.getByLabel('当前项目', { exact: true })
   assert.equal(await currentProject.inputValue(), created.projectKey)
   await currentProject.selectOption(final.projectKey)
@@ -299,12 +305,28 @@ try {
   assert.deepEqual(cleared.runs, previousProject.runs)
   assert.deepEqual(cleared.revisions.slice(0, -1), previousProject.revisions)
   assert.deepEqual((await getDocument(created.projectKey)).graph, created.graph)
+  await button('＋ 生图（模拟）').click()
+  const missingPrompt = creator.getByRole('button', { name: '缺：提示词', exact: true })
+  assert.equal(await create.isDisabled(), true)
+  const beforeLocate = await viewport.evaluate(element => element.style.transform)
+  await missingPrompt.click()
+  await page.waitForFunction(before => {
+    const shadow = document.querySelector('#design-studio-app').shadowRoot
+    const canvas = shadow.querySelector('.canvas').getBoundingClientRect()
+    const card = shadow.querySelector('.react-flow__node.selected')?.getBoundingClientRect()
+    return shadow.querySelector('.react-flow__viewport').style.transform !== before && card &&
+      Math.abs(card.left + card.width / 2 - (canvas.left + canvas.width / 2)) < 20 &&
+      Math.abs(card.top + card.height / 2 - (canvas.top + canvas.height / 2)) < 20
+  }, beforeLocate)
+  await creator.getByLabel('创作提示词').fill('修复缺失提示词')
+  await missingPrompt.waitFor({ state: 'hidden' })
+  assert.equal(await create.isEnabled(), true)
   assert.deepEqual(errors, [])
   if (process.env.DSB_TEST_EVIDENCE_DIR) {
     await mkdir(process.env.DSB_TEST_EVIDENCE_DIR, { recursive: true })
     await page.screenshot({ path: join(process.env.DSB_TEST_EVIDENCE_DIR, 'stage-1-browser.png') })
   }
-  console.log('PASS Chromium: existing media workflow; 16px port with edge hit; create and reopen separate projects; clear needs confirmation and preserves assets, runs and old revisions')
+  console.log('PASS Chromium: media workflow, 16px ports, projects and clear confirmation; disabled creator lists missing prompt, locates node, and enables after input')
 } catch (error) {
   await page?.screenshot({ path: join(root, 'failure.png') }).catch(() => {})
   console.error(`Browser fixture evidence: ${root}`)

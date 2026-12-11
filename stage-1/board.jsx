@@ -40,9 +40,13 @@ const endpoint = connection => [
 ]
 const candidateId = '00000000-0000-4000-8000-000000000000'
 const collapseKey = 'dsb-canvas.creator-collapsed.v1'
+const inspectorKey = 'dsb-canvas.inspector-open.v1'
 const emptyCreation = () => ({ prompt: '', reference: null })
 const readCollapsed = () => {
   try { return localStorage.getItem(collapseKey) === '1' } catch { return false }
+}
+const readInspectorOpen = () => {
+  try { return localStorage.getItem(inspectorKey) !== '0' } catch { return true }
 }
 
 function projectUrl(route, projectKey) {
@@ -259,7 +263,7 @@ function Studio() {
   const [busy, setBusy] = useState(false)
   const [message, setMessage] = useState({ text: '正在加载本地项目…' })
   const [assetPreview, setAssetPreview] = useState(null)
-  const [inspectorOpen, setInspectorOpen] = useState(false)
+  const [inspectorOpen, setInspectorOpen] = useState(readInspectorOpen)
   const [inspectorView, setInspectorView] = useState('project')
   const [approval, setApproval] = useState(null)
   const [clearPending, setClearPending] = useState(false)
@@ -508,7 +512,7 @@ function Studio() {
       link.download = 'dsb-canvas-project.tar'
       link.click()
       setTimeout(() => URL.revokeObjectURL(url), 30_000)
-      setMessage({ text: '项目包已生成，下载已开始' })
+      setMessage({ text: '已发起下载：dsb-canvas-project.tar。请选择另存为位置，或查看系统下载文件夹。' })
     })
   }
   function importLocalProject(file) {
@@ -667,6 +671,12 @@ function Studio() {
   const imageReferences = !imageLive || document.generation.imageReferences
   const refError = referenceIssue(creation.reference, kind, graph, versions, target?.id) ||
     (kind === 'image' && creation.reference && !imageReferences ? '当前图片协议未开放参考图，请移除参考' : null)
+  const missingFields = selectionBlocked
+    ? (selectionError ? [] : issues[active?.id]?.missing ?? []).map(port => names[port])
+    : [...(!creation.prompt.trim() ? ['提示词'] : []),
+      ...(creation.reference && !creation.reference.assetVersionId ? ['参考图'] : [])]
+  const locateMissing = active && missingFields.length
+    ? () => { void flow.fitView({ nodes: [{ id: active.id }], padding: 0.3, maxZoom: 1, duration: 180 }) } : null
   const updateCreation = value => {
     if (target) commit(writeCreation(historyRef.current.present, target.id, value))
     else setDraftCreation(value)
@@ -711,6 +721,11 @@ function Studio() {
     setCollapsed(value)
     try { localStorage.setItem(collapseKey, value ? '1' : '0') } catch {}
   }
+  function toggleInspector() {
+    const next = !inspectorOpen
+    setInspectorOpen(next)
+    try { localStorage.setItem(inspectorKey, next ? '1' : '0') } catch {}
+  }
   const nodeChoices = graph.nodes.filter(node => node.id !== target?.id).map(node => {
     const label = liveTitle(node.title, node.kind, node.kind === 'image' ? imageLive : videoLive)
     const version = imageVersionOf(node, cardResults, versions)
@@ -731,8 +746,9 @@ function Studio() {
     <header className="toolbar">
       <div className="brand">
         <button type="button" className="project-trigger" aria-label="项目详情" aria-expanded={inspectorOpen}
-          aria-controls="studio-inspector" onClick={() => setInspectorOpen(!inspectorOpen)}>
-          <span>设计模式</span><span className="project-chevron" aria-hidden="true">⌄</span>
+          aria-controls="studio-inspector" onClick={toggleInspector}>
+          <span>设计模式</span>{!inspectorOpen && <span className="project-hint">项目 · 素材</span>}
+          <span className="project-chevron" aria-hidden="true">⌄</span>
         </button>
         <small>{channelMessages[document.generation.state]}{!liveAvailable && ' · 仅模拟'}</small>
       </div>
@@ -846,6 +862,7 @@ function Studio() {
       <Creator collapsed={collapsed} onCollapse={rememberCollapse} targetKey={target?.id ?? 'draft'}
       lockedKind={target?.kind} selectionError={selectionError} selectionNotice={selectionNotice} kind={kind} params={params} models={models}
       imageReferences={imageReferences} liveAvailable={liveAvailable}
+      missingFields={missingFields} locateMissing={locateMissing}
       creation={creation} changeCreation={updateCreation} changeKind={setDraftKind} referenceError={selectionBlocked ? null : refError}
       changeParam={(key, value) => target ? edit(target.id, key, value) :
         setDraftParams(current => ({ ...current, [kind]: { ...current[kind], [key]: value } }))}

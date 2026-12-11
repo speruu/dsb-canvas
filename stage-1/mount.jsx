@@ -3,7 +3,48 @@ import flowCss from '@xyflow/react/dist/style.css'
 import studioCss from './board.css'
 import { Board } from './board.jsx'
 
-export function mountStudio(host) {
+const tabSelector = 'button, input, select, textarea, a[href], summary, audio[controls], video[controls], [tabindex], [contenteditable="true"]'
+
+function connectDesktopFocus(host, shadow) {
+  const close = host.parentElement?.querySelector(':scope > .dsb-sidebar-plugin-panel-head button')
+  const stops = () => [...shadow.querySelectorAll(tabSelector)].filter(element =>
+    element.tabIndex >= 0 && !element.matches(':disabled') && !element.closest('[hidden], [inert]') &&
+    element.getClientRects().length && getComputedStyle(element).visibility === 'visible')
+  const focus = element => element?.focus({ preventScroll: true })
+  const enter = () => { if (!shadow.activeElement) focus(stops()[0]) }
+  const onTab = event => {
+    if (event.key !== 'Tab' || event.defaultPrevented || event.ctrlKey || event.altKey || event.metaKey ||
+        event.target instanceof Element && event.target.closest('dialog[open]')) return
+    const choices = stops()
+    if (!choices.length) return
+    const first = choices[0]
+    const last = choices.at(-1)
+    const isClose = event.currentTarget === close
+    const atBoundary = shadow.activeElement === (event.shiftKey ? first : last)
+    if (!isClose && !atBoundary) return
+    event.preventDefault()
+    focus(!isClose && close ? close : event.shiftKey ? last : first)
+  }
+  const ready = new MutationObserver(() => {
+    if (document.activeElement !== host || shadow.activeElement || stops().length) {
+      if (document.activeElement === host) enter()
+      ready.disconnect()
+    }
+  })
+  host.addEventListener('focus', enter)
+  shadow.addEventListener('keydown', onTab)
+  close?.addEventListener('keydown', onTab)
+  ready.observe(shadow, { childList: true, subtree: true })
+  focus(host)
+  return () => {
+    ready.disconnect()
+    host.removeEventListener('focus', enter)
+    shadow.removeEventListener('keydown', onTab)
+    close?.removeEventListener('keydown', onTab)
+  }
+}
+
+export function mountStudio(host, { desktop = false } = {}) {
   const shadow = host.shadowRoot ?? host.attachShadow({ mode: 'open' })
   const sheet = new CSSStyleSheet()
   sheet.replaceSync(flowCss + '\n' + studioCss)
@@ -12,8 +53,10 @@ export function mountStudio(host) {
   container.style.height = '100%'
   shadow.append(container)
   const root = createRoot(container)
+  const releaseFocus = desktop ? connectDesktopFocus(host, shadow) : null
   root.render(<Board />)
   return () => {
+    releaseFocus?.()
     root.unmount()
     container.remove()
     shadow.adoptedStyleSheets = []

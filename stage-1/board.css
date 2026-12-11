@@ -16,6 +16,7 @@ button.primary { color:#fff; background:#315cce; border-color:#315cce }
 .brand button.project-trigger:hover, .brand button.project-trigger[aria-expanded=true] { background:#edf1f7 }
 .project-chevron { color:#51627a; transform:translateY(-2px) }
 .project-trigger[aria-expanded=true] .project-chevron { transform:rotate(180deg) translateY(-2px) }
+.project-hint { border-radius:4px; padding:1px 5px; background:#e8effb; color:#385371; font-size:11px; font-weight:500 }
 .action-row { display:flex; flex-wrap:wrap; gap:6px }
 .status { color:#425878 }
 .warn { color:#ac1a37 }
@@ -124,6 +125,7 @@ fieldset { padding:0; border:0; margin:0; min-width:0 }
 .creator footer { align-items:end; flex-wrap:wrap }
 .creator-action { justify-items:end; margin-left:auto }
 .creator-action button:disabled { pointer-events:none }
+.creator-action button.creator-missing { padding:0; border:0; background:transparent; color:#ac1a37; font-size:11px; text-decoration:underline }
 .creator-params { display:flex; flex-wrap:wrap; gap:5px; min-width:0 }
 .creator-params label { display:grid; gap:2px; color:#425878; font-size:11px }
 .creator-params :is(input,select) { max-width:114px; padding:4px; font-size:12px }
