@@ -566,13 +566,6 @@ function Studio() {
           minZoom={0.15} maxZoom={3}>
           <Background gap={20} /><Controls showInteractive={false} />
         </ReactFlow>
-        <Creator collapsed={collapsed} onCollapse={rememberCollapse} targetKey={target?.id ?? 'draft'}
-          lockedKind={target?.kind} selectionError={selectionError} kind={kind} params={params} models={models}
-          imageReferences={imageReferences} liveAvailable={liveAvailable}
-          creation={creation} changeCreation={updateCreation} changeKind={setDraftKind} referenceError={refError}
-          changeParam={(key, value) => target ? edit(target.id, key, value) :
-            setDraftParams(current => ({ ...current, [kind]: { ...current[kind], [key]: value } }))}
-          nodes={nodeChoices} assets={assetChoices} uploadReference={uploadReference} onCreate={createFromBar} busy={busy} />
       </div>
       <aside id="studio-inspector" className="inspector" aria-label="项目详情" inert={!inspectorOpen}>
         <div className="inspector-inner">
@@ -612,6 +605,13 @@ function Studio() {
         </div>
       </aside>
     </div>
+    <Creator collapsed={collapsed} onCollapse={rememberCollapse} targetKey={target?.id ?? 'draft'}
+      lockedKind={target?.kind} selectionError={selectionError} kind={kind} params={params} models={models}
+      imageReferences={imageReferences} liveAvailable={liveAvailable}
+      creation={creation} changeCreation={updateCreation} changeKind={setDraftKind} referenceError={refError}
+      changeParam={(key, value) => target ? edit(target.id, key, value) :
+        setDraftParams(current => ({ ...current, [kind]: { ...current[kind], [key]: value } }))}
+      nodes={nodeChoices} assets={assetChoices} uploadReference={uploadReference} onCreate={createFromBar} busy={busy} />
     {approval && <div className="approval-backdrop"><section className="approval" role="dialog" aria-label="确认渠道生成">
       <strong>确认本次运行</strong>
       <p>最多提交 {canSubmit && !staleModel ? paidNodes.length : 0} 个付费节点，每节点仅提交一次。

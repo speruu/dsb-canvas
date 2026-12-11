@@ -87,12 +87,11 @@ fieldset { padding:0; border:0; margin:0; min-width:0 }
 .approval { width:min(480px,100%); padding:18px; border-radius:10px; background:white }
 .approval button + button { margin-left:8px }
 .creator {
-  position:absolute; z-index:8; bottom:0; left:50%; transform:translateX(-50%);
-  width:min(760px,calc(100% - 104px)); max-height:calc(100% - 18px); overflow:auto;
-  border:1px solid #bac9e5; border-radius:13px; padding:8px 11px; background:#fff;
-  box-shadow:0 6px 22px #213b642b; display:grid; gap:6px;
+  flex:0 0 auto; position:relative; z-index:8; width:100%; max-height:44vh; overflow:auto;
+  border-top:1px solid #d5dfec; padding:9px 12px; background:#fff;
+  display:grid; gap:6px;
 }
-.creator.creator-error { border-color:#ac1a37 }
+.creator.creator-error { border-top-color:#ac1a37 }
 .creator header, .creator footer, .creator-picker-head { display:flex; justify-content:space-between; gap:8px; align-items:center }
 .creator header > span { color:#425878; font-size:12px; font-weight:650 }
 .creator header button { padding:2px 6px }
@@ -100,7 +99,7 @@ fieldset { padding:0; border:0; margin:0; min-width:0 }
 .creator-reference, .creator-action { display:grid; justify-items:start; gap:2px }
 .creator small { color:#425878; font-size:11px }
 .creator small.warn { color:#ac1a37 }
-.creator-editor textarea { width:100%; resize:vertical; min-height:42px; max-height:130px }
+.creator-editor textarea { width:100%; resize:vertical; min-height:104px; max-height:240px; line-height:1.5 }
 .creator-modes { display:flex; gap:3px }
 .creator-modes button[aria-pressed=true] { color:#25459b; border-color:#5373cb; background:#eef3ff }
 .creator footer { align-items:end; flex-wrap:wrap }
@@ -114,7 +113,7 @@ fieldset { padding:0; border:0; margin:0; min-width:0 }
 .creator-picker > button { text-align:left }
 .reference-chip { display:inline-flex; gap:4px; align-items:center; padding:1px 5px; border-radius:5px; background:#eef3ff; font-size:11px }
 .reference-chip button { padding:0 4px }
-.creator.creator-collapsed { width:min(265px,calc(100% - 104px)); bottom:0; min-height:21px; padding:1px 7px; display:block; font-size:11px }
+.creator.creator-collapsed { width:100%; min-height:21px; padding:1px 7px; display:block; font-size:11px }
 .advanced summary { cursor:pointer }
 .advanced .creator-params { margin-top:5px }
 @media (prefers-reduced-motion:reduce) {

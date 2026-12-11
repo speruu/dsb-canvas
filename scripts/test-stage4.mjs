@@ -49,7 +49,8 @@ try {
   execFileSync('tar', ['-xf', packPath, '-C', temp])
   const pkgRoot = join(temp, 'package')
   const pkg = JSON.parse(await readFile(join(pkgRoot, 'package.json'), 'utf8'))
-  assert.equal(pkg.version, '0.2.0')
+  const repoPkg = JSON.parse(await readFile(resolve('package.json'), 'utf8'))
+  assert.equal(pkg.version, repoPkg.version)
   assert.equal(pkg.main, './dist/host.mjs')
   assert.equal(pkg.dependencies, undefined)
   const snapshot = await discoverUiPlugins({
@@ -236,10 +237,10 @@ try {
     const close = host.previousElementSibling.getBoundingClientRect()
     return { band: bandRect.height, region: getComputedStyle(band).getPropertyValue('-webkit-app-region'),
       topGap: top - bandRect.bottom, closeOffset: close.top - top,
-      canvasBottomGap: bottom - shadow.querySelector('.canvas').getBoundingClientRect().bottom,
+      creatorTopGap: shadow.querySelector('.creator').getBoundingClientRect().top - shadow.querySelector('.canvas').getBoundingClientRect().bottom,
       creatorBottomGap: bottom - shadow.querySelector('.creator').getBoundingClientRect().bottom }
   })
-  const expectedLayout = { band: 52, region: 'drag', topGap: 0, closeOffset: 0, canvasBottomGap: 0, creatorBottomGap: 0 }
+  const expectedLayout = { band: 52, region: 'drag', topGap: 0, closeOffset: 0, creatorTopGap: 0, creatorBottomGap: 0 }
   assert.deepEqual(await layout(), expectedLayout)
   const details = button('项目详情')
   const drawer = page.getByRole('complementary', { name: '项目详情' })
