@@ -1,6 +1,6 @@
 {
   "name": "dsb-canvas",
-  "version": "0.3.0",
+  "version": "0.4.1",
   "private": true,
   "type": "module",
   "license": "MIT",
@@ -14,7 +14,8 @@
     "docs/stage-2.md",
     "docs/stage-4.md",
     "docs/stage-4-host-contract.md",
-    "docs/stage-5.md"
+    "docs/stage-5.md",
+    "docs/stage-6.md"
   ],
   "dsh": {
     "bundle": { "patch": "./cordis.patch.yml" }
@@ -25,7 +26,7 @@
   "scripts": {
     "build": "node scripts/build-plugin.mjs",
     "start": "node stage-1/dev.mjs",
-    "test": "node stage-1/model.test.mjs && node stage-1/browser.test.mjs && node stage-1/generation.test.mjs && node stage-1/live-flow.test.mjs && node stage-1/creator.test.mjs",
+    "test": "node stage-1/model.test.mjs && node stage-1/browser.test.mjs && node stage-1/generation.test.mjs && node stage-1/live-flow.test.mjs && node stage-1/creator.test.mjs && node stage-1/project-archive.test.mjs",
     "check:privacy": "node scripts/check-privacy.mjs"
   },
   "devDependencies": {

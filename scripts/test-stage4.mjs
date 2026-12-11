@@ -1,17 +1,20 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { createServer } from 'node:http'
-import { open, readFile, mkdir, mkdtemp, stat } from 'node:fs/promises'
+import { open, readFile, mkdir, mkdtemp, rename, stat } from 'node:fs/promises'
+import { availableParallelism, cpus } from 'node:os'
 import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { build } from 'esbuild'
 import { chromium } from 'playwright-core'
 import { sampleImage } from '../stage-1/fixtures.mjs'
+import { runBenchmark, seedBenchmark } from './benchmark-stage6.mjs'
 
 const asarPath = process.argv[2] ?? process.env.DSBOT_ASAR
 if (!asarPath) throw new Error('需要 DS Bot 0.4.9 的 app.asar 路径')
 const repoPkg = JSON.parse(await readFile(resolve('package.json'), 'utf8'))
-const packPath = resolve(process.argv[3] ?? `dist/${repoPkg.name}-${repoPkg.version}.tgz`)
+const options = process.argv.slice(3)
+const packPath = resolve(options.find(arg => arg !== '--benchmark') ?? `dist/${repoPkg.name}-${repoPkg.version}.tgz`)
 const tempParent = resolve('stage-1/.test-data')
 await mkdir(tempParent, { recursive: true })
 const temp = await mkdtemp(join(tempParent, 'dsb-host-'))
@@ -45,7 +48,7 @@ try {
     'data:text/javascript;base64,' + Buffer.from(await readStock('node_modules/dsbot-engine/ui-plugins.js')).toString('base64'))
   const expected = ['LICENSE', 'README.md', 'config.example.json', 'cordis.patch.yml', 'dist/THIRD-PARTY-LICENSES.txt',
     'dist/desktop.mjs', 'dist/host.mjs', 'docs/stage-2.md', 'docs/stage-4-host-contract.md', 'docs/stage-4.md',
-    'docs/stage-5.md', 'package.json']
+    'docs/stage-5.md', 'docs/stage-6.md', 'package.json']
   const entries = execFileSync('tar', ['-tf', packPath], { encoding: 'utf8' }).trim().split(/\r?\n/)
   assert.deepEqual(entries.sort(), expected.map(name => 'package/' + name).sort())
   execFileSync('tar', ['-xf', packPath, '-C', temp])
@@ -123,22 +126,27 @@ try {
   const dispatcher = connection.createSharedFetchHandler('/api')
   const { apply, inject } = await import(pathToFileURL(join(pkgRoot, pkg.main)).href)
   assert.deepEqual(inject, ['connection'])
-  const routes = []
-  const unload = []
   const fakeHome = join(temp, 'host-data')
-  const previousHome = process.env.DSH_HOME
-  try {
-    process.env.DSH_HOME = fakeHome
-    await apply({ connection: { fetch: { register(route) {
-      routes.push(route.path)
-      unload.push(connection.fetch.register(route))
-    } } } })
-  } finally {
-    if (previousHome === undefined) delete process.env.DSH_HOME
-    else process.env.DSH_HOME = previousHome
+  async function mountHost(home) {
+    const routes = []
+    const unload = []
+    const previousHome = process.env.DSH_HOME
+    try {
+      process.env.DSH_HOME = home
+      await apply({ connection: { fetch: { register(route) {
+        routes.push(route.path)
+        unload.push(connection.fetch.register(route))
+      } } } })
+    } finally {
+      if (previousHome === undefined) delete process.env.DSH_HOME
+      else process.env.DSH_HOME = previousHome
+    }
+    return { routes, unload }
   }
+  const { routes, unload } = await mountHost(fakeHome)
   const root = '/api/design-studio'
-  assert.deepEqual(routes, ['', '/media', '/save', '/run', '/confirm', '/action', '/upload'].map(tail => root + tail))
+  assert.deepEqual(routes, ['', '/media', '/save', '/run', '/confirm', '/action', '/upload', '/export-project', '/import-project']
+    .map(tail => root + tail))
   const uiResource = createUiPluginsResource({ getSnapshot: () => snapshot })
   const carrier = {
     requestBodyMode: facts => dispatcher.requestBodyMode(facts),
@@ -180,6 +188,8 @@ try {
   const origin = `http://localhost:${server.address().port}`
   assert.equal((await fetch(origin + root)).status, 401)
   assert.equal((await fetch(origin + root + '/unknown')).status, 401)
+  assert.equal((await fetch(origin + root + '/export-project')).status, 401)
+  assert.equal((await fetch(origin + root + '/import-project', { method: 'POST' })).status, 401)
   assert.equal((await fetch(origin + root, { headers: { origin: 'https://foreign.example.test' } })).status, 403)
   assert.equal((await dispatcher.fetch(new Request(origin + root), { principal: { kind: 'fixture-guest' } })).status, 403)
   const dataDir = join(fakeHome, 'plugin-data', pkg.name)
@@ -283,11 +293,19 @@ try {
   await page.getByText(/模拟完成 · v1/).waitFor()
   await button('模拟运行').click()
   await page.getByText('运行记录 · 2', { exact: true }).waitFor()
+  const clipBytes = await readFile(new URL('../stage-1/fixtures/synthetic-clip.mp4', import.meta.url))
+  const clipUpload = await authenticated(root + '/upload?name=fixture.mp4', {
+    method: 'POST', headers: { 'content-type': 'application/octet-stream' }, data: clipBytes,
+  })
+  assert.equal(clipUpload.status(), 201)
+  const { versionId: clipId } = await clipUpload.json()
   const state = await (await authenticated(root)).json()
   assert.equal(state.graph.draft.nodes.length, 1)
   assert.deepEqual(state.runs.map(run => run.mode), ['mock', 'mock'])
   const imported = state.assetVersions.find(version => version.source.kind === 'import')
+  const clipVersion = state.assetVersions.find(version => version.id === clipId)
   assert.ok(imported)
+  assert.ok(clipVersion)
   const media = await authenticated(`${root}/media?id=${imported.id}`, { headers: { range: 'bytes=0-15' } })
   assert.equal(media.status(), 206)
   assert.deepEqual(await media.body(), sample.subarray(0, 16))
@@ -313,12 +331,67 @@ try {
   await details.click()
   await button('运行记录').click()
   await page.getByText('运行记录 · 2', { exact: true }).waitFor()
+  await button('项目').click()
+  const downloading = page.waitForEvent('download')
+  await button('导出项目').click()
+  const download = await downloading
+  assert.equal(download.suggestedFilename(), 'dsb-canvas-project.tar')
+  const projectArchive = join(temp, 'transferred-project.tar')
+  await download.saveAs(projectArchive)
+  assert.deepEqual(execFileSync('tar', ['-tf', projectArchive], { encoding: 'utf8' }).trim().split(/\r?\n/),
+    ['manifest.json', 'document.json', 'blobs/' + imported.sha256, 'blobs/' + clipVersion.sha256])
   await button('Close').click()
   await page.locator('#draft').waitFor({ state: 'visible' })
   for (const dispose of unload) await dispose()
   assert.equal((await authenticated(root)).status(), 404)
   assert.deepEqual(failures, [])
   log('PASS synthetic chat: same DOM and mount count, draft preserved, scroll 352 → 352; reopen preserves graph; routes dispose')
+
+  await rename(fakeHome, join(temp, 'original-path-offline'))
+  await assert.rejects(stat(dataDir), { code: 'ENOENT' })
+  const importedHome = join(temp, 'fresh-destination')
+  const transferred = await mountHost(importedHome)
+  await button('设计模式').click()
+  await details.click()
+  await page.getByLabel('导入项目', { exact: true }).setInputFiles(projectArchive)
+  await page.getByRole('status').filter({ hasText: '项目已导入' }).waitFor()
+  const migrated = await (await authenticated(root)).json()
+  assert.equal(migrated.project.id, state.project.id)
+  assert.deepEqual(migrated.graph.draft, state.graph.draft)
+  assert.deepEqual(migrated.runs.map(run => run.id), state.runs.map(run => run.id))
+  await button('素材库').click()
+  await drawer.getByRole('button', { name: /fixture.png/ }).click()
+  await drawer.getByRole('img', { name: '本地素材预览' }).waitFor()
+  await page.waitForFunction(() => document.querySelector('[data-dsb-canvas]').shadowRoot
+    .querySelector('img[alt="本地素材预览"]')?.naturalWidth > 0)
+  await drawer.getByRole('button', { name: /fixture.mp4/ }).click()
+  await drawer.locator('video').evaluate(async video => {
+    video.muted = true
+    await video.play()
+  })
+  await page.waitForFunction(() => {
+    const video = document.querySelector('[data-dsb-canvas]').shadowRoot.querySelector('video')
+    return video?.currentTime > 0.2 && video?.videoWidth === 160
+  })
+  await button('Close').click()
+  for (const dispose of transferred.unload) await dispose()
+  assert.deepEqual(failures, [])
+  log('PASS packaged migration with stock transport and UI: browser download, old path absent, clean destination upload, same graph and runs, image decoded and video played')
+
+  if (options.includes('--benchmark')) {
+    const benchmarkHome = join(temp, 'benchmark')
+    const fixture = await seedBenchmark(join(benchmarkHome, 'plugin-data', pkg.name))
+    const benchmarkHost = await mountHost(benchmarkHome)
+    const benchmarkPage = await browser.newPage({ viewport: { width: 1320, height: 860 } })
+    benchmarkPage.setDefaultTimeout(10_000)
+    benchmarkPage.on('pageerror', error => failures.push(error.message))
+    log(`BENCH environment ${process.platform} ${process.arch}, ${cpus()[0].model.trim()}, ${availableParallelism()} logical CPUs available`)
+    await benchmarkPage.goto(auth.authenticatedUrl(origin))
+    await runBenchmark(browser, benchmarkPage, fixture)
+    await benchmarkPage.close()
+    for (const dispose of benchmarkHost.unload) await dispose()
+    assert.deepEqual(failures, [])
+  }
 } finally {
   await browser?.close()
   await archive.close()

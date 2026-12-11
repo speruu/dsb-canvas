@@ -6,7 +6,7 @@ import { checkStructure, contracts, creationInputs, emptyGraph, graphForRun, nod
 
 const timestamp = () => new Date().toISOString()
 export const uploadLimit = 20 * 1024 * 1024
-const documentLimit = 32 * 1024 * 1024
+export const documentLimit = 32 * 1024 * 1024
 // 旧标签和旧取件地址的摘要只用于识别迁移，不用于构造请求地址。
 const legacyKind = '0906d2f9ae88923306f24048bb0ee997'
 const legacyChannel = 'b8ca06fa9f29534e1fc97825657bba96'
@@ -42,7 +42,7 @@ async function replaceFile(filePath, bytes) {
   }
 }
 
-function sniff(bytes) {
+export function sniff(bytes) {
   const tag = (offset, text) => bytes.subarray(offset, offset + text.length).toString('ascii') === text
   const hex = (count, prefix) => bytes.subarray(0, count).toString('hex') === prefix
   if (bytes.length >= 24 && hex(8, '89504e470d0a1a0a') && tag(12, 'IHDR')) return ['image', 'image/png']
@@ -111,8 +111,21 @@ export function createStore(dataRoot) {
     await replaceFile(documentPath, bytes)
     document = next
   }
+  function requireEmpty(current) {
+    if (current.graph.draftSeq !== 0 || current.graph.draft.nodes.length || current.graph.draft.edges.length ||
+        ['revisions', 'assets', 'assetVersions', 'runs', 'nodeRuns'].some(key => current[key].length))
+      throw failure(409, '当前工作台已有项目。请在空白工作台导入，现有项目未被覆盖。')
+  }
   return {
     read: () => schedule(async () => structuredClone(await load())),
+    requireEmptyProject: () => schedule(async () => requireEmpty(await load())),
+    importProject: (snapshot, staged) => schedule(async () => {
+      requireEmpty(await load())
+      const next = checkedDocument(snapshot)
+      for (const { filePath, sha256 } of staged) await rename(filePath, join(blobs, sha256))
+      await commit(next)
+      return structuredClone(next)
+    }),
     transact: change => schedule(async () => {
       const next = structuredClone(await load())
       const writeOutput = async (kind, name, nodeRunId, { bytes, mediaType }) => {

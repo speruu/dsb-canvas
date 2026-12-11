@@ -25,7 +25,16 @@ try {
     headers: { origin: 'https://untrusted.test', 'content-type': 'application/json' }, body: '{}' })).status, 403)
   await page.goto(server.url)
   await page.getByText('还没配置渠道 · 仅模拟', { exact: true }).waitFor()
+  const creator = page.getByRole('region', { name: '创作输入条', exact: true })
+  const create = creator.getByRole('button', { name: /创作 ·/ })
+  const selectionWarning = '请只选中一个图片或视频节点；清除选区后可新建。'
+  await creator.getByLabel('创作提示词').fill('保留的创作草稿')
+  assert.equal(await create.isEnabled(), true)
   await button('＋ 文本').click()
+  const textNotice = creator.getByText('选中的是「文本」，请在右侧「节点参数」里编辑；清除选区后可新建。', { exact: true })
+  await textNotice.waitFor()
+  assert.equal(await textNotice.evaluate(node => node.matches('small:not(.warn)')), true)
+  assert.equal(await create.isDisabled(), true)
   await button('项目详情').click()
   const prompt = page.getByRole('textbox', { name: '文本' })
   await prompt.fill('产品侧面，柔光')
@@ -59,6 +68,9 @@ try {
   await dragEdge(cards.nth(0).locator('[data-handleid="text"]'), cards.nth(1).locator('[data-handleid="prompt"]'))
   await page.locator('.react-flow__edge').waitFor()
   assert.equal(await page.locator('.port-missing').count(), 0)
+  await page.locator('.react-flow__edge-interaction').dispatchEvent('click')
+  await creator.locator('small.warn').filter({ hasText: selectionWarning }).waitFor()
+  assert.equal(await create.isDisabled(), true)
   await button('撤销').click()
   await page.locator('.react-flow__edge').waitFor({ state: 'detached' })
   await button('重做').click()
@@ -66,6 +78,7 @@ try {
 
   await cards.nth(0).locator('header').click()
   await cards.nth(1).locator('header').click({ modifiers: ['Shift'] })
+  await creator.locator('small.warn').filter({ hasText: selectionWarning }).waitFor()
   await button('编组').click()
   await page.locator('.group-box').waitFor({ state: 'visible' })
   await button('解组').click()
@@ -123,12 +136,31 @@ try {
   await button('保存').click()
   await page.getByRole('status').filter({ hasText: '已保存 · 版本 2' }).waitFor()
   assert.equal((await getDocument()).assetVersions.filter(version => version.source.kind === 'import').length, 1)
+
+  await button('折叠创作输入条').click()
+  const zoom = await viewport.evaluate(element => new DOMMatrix(getComputedStyle(element).transform).a)
+  for (let index = 0; index < 5; index += 1) await button('＋ 语音（模拟）').click()
+  await button('保存').click()
+  await page.getByRole('status').filter({ hasText: '已保存 · 版本 3' }).waitFor()
+  const added = (await getDocument()).graph.draft.nodes.slice(-5)
+  assert.ok(added.every(node => node.kind === 'speech'))
+  for (let index = 1; index < added.length; index += 1) {
+    const before = added[index - 1].position
+    const after = added[index].position
+    assert.ok(Math.abs((after.x - before.x) * zoom - 46) < 0.01)
+    assert.ok(Math.abs((after.y - before.y) * zoom - 150) < 0.01)
+  }
+  await button('展开创作输入条').click()
+  const speechNotice = creator.getByText('选中的是「语音（模拟）」，请在右侧「节点参数」里编辑；清除选区后可新建。', { exact: true })
+  await speechNotice.waitFor()
+  assert.equal(await speechNotice.evaluate(node => node.matches('small:not(.warn)')), true)
+  assert.equal(await create.isDisabled(), true)
   assert.deepEqual(errors, [])
   if (process.env.DSB_TEST_EVIDENCE_DIR) {
     await mkdir(process.env.DSB_TEST_EVIDENCE_DIR, { recursive: true })
     await page.screenshot({ path: join(process.env.DSB_TEST_EVIDENCE_DIR, 'stage-1-browser.png') })
   }
-  console.log('PASS Chromium: create, edit, zoom/pan, drag, valid and invalid connections, undo/redo, group/ungroup, import/preview, delete, mock run, save/reload; run history retained')
+  console.log('PASS Chromium: edit, drag, connect, undo/redo, group/ungroup, media preview, mock run, save/reload; five staggered nodes, neutral text/speech selection, warned edge and multi-selection')
 } catch (error) {
   await page?.screenshot({ path: join(root, 'failure.png') }).catch(() => {})
   console.error(`Browser fixture evidence: ${root}`)

@@ -147,9 +147,10 @@ function RunHistory({ document, busy, act }) {
         {title} · v{revision?.seq} · {steps.length} 个节点
         {item.issue && <small>{item.issue}</small>}
         {item.fallback && <small>{channelMessages[item.fallback]}</small>}
-        {live && !completed && !item.canResume && <small>恢复原渠道配置后可查询或取件</small>}
+        {item.archived && <small>迁入的运行 · 历史记录</small>}
+        {live && !item.archived && !completed && !item.canResume && <small>恢复原渠道配置后可查询或取件</small>}
         {item.budget && <small>确认时整次估算上界 {yuan(item.budget.totalCents)}</small>}
-        {live && !item.budget && queuedPaid && <small>旧运行仅支持续取。需提交剩余节点时，请保存新图版本后单独确认这些节点。</small>}
+        {live && !item.archived && !item.budget && queuedPaid && <small>旧运行仅支持续取。需提交剩余节点时，请保存新图版本后单独确认这些节点。</small>}
         {steps.map(step => {
           const { execution, displayPhase } = step
           const node = nodes.get(step.nodeId)
@@ -180,7 +181,7 @@ function Assets({ versions, assetNames, selected, select }) {
         <button onClick={() => select(version.id === selected ? null : version.id)} aria-pressed={version.id === selected}>
           {assetNames.get(version.assetId)} · v{version.seq} · {names[version.kind]}{version.source.kind === 'mock' ? ' · 模拟' : ''}
         </button>
-        {selected === version.id && version.source.kind === 'import' && <Media version={version} />}
+        {selected === version.id && version.sha256 && <Media version={version} />}
       </li>)}</ul>
   </section>
 }
@@ -281,8 +282,11 @@ function Studio() {
   function add(kind) {
     const graph = historyRef.current.present
     const rect = boundsRef.current.getBoundingClientRect()
-    const offset = (graph.nodes.length % 5) * 29
-    const position = flow.screenToFlowPosition({ x: rect.left + rect.width * 0.36 + offset, y: rect.top + rect.height * 0.24 + offset })
+    const step = graph.nodes.length % 8
+    const position = flow.screenToFlowPosition({
+      x: rect.left + rect.width * 0.36 + step * 46,
+      y: rect.top + rect.height * 0.24 + step * 150,
+    })
     const node = newNode(kind, position)
     if (commit({ ...graph, nodes: [...graph.nodes, node] })) {
       choose({ nodes: new Set([node.id]), edges: new Set() })
@@ -392,6 +396,41 @@ function Studio() {
       setMessage({ text: `已保存 · 版本 ${result.graph.draftSeq}` })
     })
   }
+  function exportLocalProject() {
+    void task(async () => {
+      setMessage({ text: '正在保存项目并校验素材…' })
+      await save()
+      const response = await fetch(apiRoot + '/export-project')
+      if (!response.ok) {
+        const payload = await response.json().catch(() => ({}))
+        throw new Error(payload.error || '项目导出失败')
+      }
+      const url = URL.createObjectURL(await response.blob())
+      const link = window.document.createElement('a')
+      link.href = url
+      link.download = 'dsb-canvas-project.tar'
+      link.click()
+      setTimeout(() => URL.revokeObjectURL(url), 30_000)
+      setMessage({ text: '项目包已生成，下载已开始' })
+    })
+  }
+  function importLocalProject(file) {
+    void task(async () => {
+      if (JSON.stringify(historyRef.current.present) !== JSON.stringify(docRef.current.graph.draft))
+        throw new Error('画布有未保存的修改，请在空白工作台导入')
+      setMessage({ text: '正在校验项目包…' })
+      const result = await request('/import-project', undefined, {
+        method: 'POST', headers: { 'content-type': 'application/x-tar' }, body: file,
+      })
+      updateDocument(result)
+      remember(makeHistory(result.graph.draft))
+      choose(emptySelection())
+      setAssetPreview(null)
+      setDraftCreation(emptyCreation())
+      void flow.setViewport({ x: 0, y: 0, zoom: 1 })
+      setMessage({ text: `项目已导入 · ${result.assetVersions.length} 个素材版本` })
+    })
+  }
   function run() {
     void task(async () => {
       const allIssues = Object.values(nodeIssues(historyRef.current.present, docRef.current.assetVersions))
@@ -499,9 +538,12 @@ function Studio() {
 
   if (!graph) return <div className="loading" role="status">{message.text}</div>
   const active = graph.nodes.find(node => selection.nodes.size === 1 && selection.nodes.has(node.id))
-  const target = isCreative(active) ? active : null
-  const selectionError = target || (!selection.nodes.size && !selection.edges.size) ? null
-    : '请只选中一个图片或视频节点；清除选区后可新建。'
+  const selectionError = selection.nodes.size > 1 || selection.edges.size
+    ? '请只选中一个图片或视频节点；清除选区后可新建。' : null
+  const target = !selectionError && isCreative(active) ? active : null
+  const selectionNotice = active && !target && !selectionError
+    ? `选中的是「${active.title}」，请在右侧「节点参数」里编辑；清除选区后可新建。` : null
+  const selectionBlocked = Boolean(selectionError || selectionNotice)
   const kind = target?.kind ?? draftKind
   const params = target?.params ?? draftParams[kind]
   const models = document.generation.models
@@ -537,7 +579,7 @@ function Studio() {
     })
   }
   function createFromBar() {
-    if (busyRef.current || selectionError || approval) return
+    if (busyRef.current || selectionBlocked || approval) return
     const issue = refError || (!creation.prompt.trim() && '请填写提示词') || contracts[kind].validate(params, versions)
     if (issue) { setMessage({ text: issue, error: true }); return }
     let node = target
@@ -630,6 +672,16 @@ function Studio() {
           <div className="inspector-body">
             <div hidden={inspectorView !== 'project'}>
               <section>
+                <strong>项目迁移</strong>
+                <div className="settings">
+                  <button disabled={busy} onClick={exportLocalProject}>导出项目</button>
+                  <label>导入项目<input type="file" accept=".tar,application/x-tar" disabled={busy}
+                    onChange={event => { const file = event.target.files[0]; event.target.value = ''; if (file) importLocalProject(file) }} />
+                  </label>
+                  <small>导入需要空白工作台。</small>
+                </div>
+              </section>
+              <section>
                 <strong>生成渠道</strong>
                 <p className="channel-state"><span data-ready={liveAvailable} aria-hidden="true" />
                   {channelMessages[document.generation.state]}</p>
@@ -661,9 +713,9 @@ function Studio() {
         <span aria-hidden="true">{collapsed ? '▴' : '▾'}</span>
       </button>
       <Creator collapsed={collapsed} onCollapse={rememberCollapse} targetKey={target?.id ?? 'draft'}
-      lockedKind={target?.kind} selectionError={selectionError} kind={kind} params={params} models={models}
+      lockedKind={target?.kind} selectionError={selectionError} selectionNotice={selectionNotice} kind={kind} params={params} models={models}
       imageReferences={imageReferences} liveAvailable={liveAvailable}
-      creation={creation} changeCreation={updateCreation} changeKind={setDraftKind} referenceError={refError}
+      creation={creation} changeCreation={updateCreation} changeKind={setDraftKind} referenceError={selectionBlocked ? null : refError}
       changeParam={(key, value) => target ? edit(target.id, key, value) :
         setDraftParams(current => ({ ...current, [kind]: { ...current[kind], [key]: value } }))}
       nodes={nodeChoices} assets={assetChoices} uploadReference={uploadReference} onCreate={createFromBar} busy={busy} />

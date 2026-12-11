@@ -3,6 +3,7 @@ import { Readable } from 'node:stream'
 import { loadChannel } from './channel.mjs'
 import { createGeneration } from './generation.mjs'
 import { createProvider } from './provider.mjs'
+import { archiveType, exportProject, importProject } from './project-archive.mjs'
 import { createStore, failure, uploadLimit } from './store.mjs'
 
 const routeRoot = '/api/design-studio'
@@ -91,6 +92,15 @@ export async function createStudioRoutes({ dataRoot, configFile, adapter }) {
       const bytes = await boundedRead(request, uploadLimit)
       const payload = await store.importFile(new URL(request.url).searchParams.get('name') ?? '', bytes)
       return json({ ...payload, document: generation.view(payload.document) }, 201)
+    }),
+    route('GET', '/export-project', async request => {
+      const { size, body } = await exportProject(store, request.signal)
+      return new Response(body, { headers: { ...responseHeaders, 'content-type': archiveType, 'content-length': size,
+        'content-disposition': 'attachment; filename="dsb-canvas-project.tar"' } })
+    }),
+    route('POST', '/import-project', async request => {
+      if (request.headers.get('content-type') !== archiveType) throw failure(415, '请选择设计模式导出的 TAR 项目包')
+      return json(generation.view(await importProject(store, dataRoot, request)), 201)
     }),
   ]
 }

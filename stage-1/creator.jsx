@@ -38,14 +38,15 @@ function queryAt(text, caret) {
 }
 
 export function Creator({
-  collapsed, onCollapse, targetKey, lockedKind, selectionError, kind, params, models, creation, imageReferences, liveAvailable,
+  collapsed, onCollapse, targetKey, lockedKind, selectionError, selectionNotice, kind, params, models, creation, imageReferences, liveAvailable,
   changeKind, changeParam, changeCreation, referenceError, nodes, assets, uploadReference, onCreate, busy,
 }) {
   const [picker, setPicker] = useState(null)
   const input = useRef(null)
   const fileInput = useRef(null)
-  useEffect(() => { setPicker(null) }, [targetKey, kind, collapsed])
-  const disabled = busy || Boolean(selectionError)
+  const blockedBySelection = Boolean(selectionError || selectionNotice)
+  useEffect(() => { setPicker(null) }, [targetKey, kind, collapsed, blockedBySelection])
+  const disabled = busy || blockedBySelection
   const photo = kind === 'image'
   const hasReference = Boolean(creation.reference)
   const choices = picker?.type === 'nodes'
@@ -90,8 +91,9 @@ export function Creator({
     <span>创作输入条 · 已折叠</span>
   </section>
   return <section className={`creator ${referenceError ? 'creator-error' : ''}`} aria-label="创作输入条">
-    <header><span>{targetKey === 'draft' ? '新建节点' : '编辑选中节点'}</span></header>
+    <header><span>{lockedKind ? '编辑选中节点' : '新建节点'}</span></header>
     {selectionError && <small className="warn">{selectionError}</small>}
+    {selectionNotice && <small>{selectionNotice}</small>}
     {lockedKind && <small>选中的是{photo ? '图片' : '视频'}节点，类型跟随节点，不能切换。</small>}
     <div className="creator-line">
       <div className="creator-reference">
@@ -122,7 +124,7 @@ export function Creator({
       </div>
     </div>
     {referenceError && <p role="alert" className="warn">{referenceError}</p>}
-    {picker && <div className="creator-picker" aria-label={picker.type === 'nodes' ? '节点搜索' : '参考素材'}>
+    {picker && !blockedBySelection && <div className="creator-picker" aria-label={picker.type === 'nodes' ? '节点搜索' : '参考素材'}>
       <div className="creator-picker-head">
         <strong>{picker.type === 'nodes' ? '节点搜索' : '选择一张参考图'}</strong>
         <button type="button" aria-label="关闭参考菜单" onClick={() => setPicker(null)}>×</button>
@@ -135,7 +137,7 @@ export function Creator({
           onClick={() => choose(choice)}>{choice.label}{choice.hint ? ` · ${choice.hint}` : ''}{choice.reason ? ` · ${choice.reason}` : ''}</button>)}
       </>}
     </div>}
-    <input ref={fileInput} type="file" hidden aria-label="上传参考图片" accept="image/png,image/jpeg,image/webp"
+    <input ref={fileInput} type="file" hidden disabled={blockedBySelection} aria-label="上传参考图片" accept="image/png,image/jpeg,image/webp"
       onChange={event => {
         const file = event.target.files?.[0]
         event.target.value = ''

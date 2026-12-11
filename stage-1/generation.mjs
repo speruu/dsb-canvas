@@ -92,10 +92,10 @@ export function createGeneration(store, adapter) {
         imageReferences: adapter.imageReferences, configurationId: adapter.configurationId(), speechState, ...limits },
       runs: document.runs.map(({ channelId, configurationId, ...run }) => {
         if (run.mode === 'live') {
-          run.canResume = !!channelId && channelId === adapter.channelId
+          run.canResume = !run.archived && !!channelId && channelId === adapter.channelId
           run.canContinue = Boolean(run.budget && run.canResume && configurationId === adapter.configurationId() && adapter.available())
         }
-        return run.status === 'preflight' && !preflights.has(run.id)
+        return run.status === 'preflight' && !run.archived && !preflights.has(run.id)
           ? { ...run, status: 'blocked', issue: '确认过程已中断；未启动的新节点不会自动提交' } : run
       }),
       nodeRuns: document.nodeRuns.map(step => {
@@ -298,7 +298,7 @@ export function createGeneration(store, adapter) {
             throw failure(409, '确认与图版本或目标不匹配')
           return { runId: existing.id, start: false }
         }
-        const active = document.runs.find(item => item.revisionId === revisionId && item.mode === 'live' &&
+        const active = document.runs.find(item => item.revisionId === revisionId && item.mode === 'live' && !item.archived &&
           ((item.targetNodeId ?? null) === targetNodeId || !item.targetNodeId || !targetNodeId) &&
           (item.status === 'running' || (item.status === 'preflight' && actions.has(item.id))))
         if (active) {
@@ -359,6 +359,7 @@ export function createGeneration(store, adapter) {
     return serialize(runId, async () => {
       const document = await store.read()
       const run = requireRun(document, runId)
+      if (run.archived) throw failure(409, '迁入的运行仅保留历史记录')
       if (!run.channelId || run.channelId !== adapter.channelId)
         throw failure(409, '请恢复原渠道配置后再处理该运行')
       if (action === 'continue') {
