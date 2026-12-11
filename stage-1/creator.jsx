@@ -97,8 +97,9 @@ export function Creator({
   </section>
   return <section className={`creator ${referenceError ? 'creator-error' : ''}`} aria-label="创作输入条">
     <header><span>{lockedKind ? '编辑选中节点' : '新建节点'}</span></header>
-    {selectionError && <small className="warn">{selectionError}</small>}
-    {selectionNotice && <small>{selectionNotice}</small>}
+    {blockedBySelection && <small id="creator-selection-reason" className={selectionError ? 'warn' : undefined}>
+      {selectionError || selectionNotice} 当前选区暂不能用 @ 引用。
+    </small>}
     {lockedKind && <small>选中的是{photo ? '图片' : '视频'}节点，类型跟随节点，不能切换。</small>}
     <div className="creator-line">
       <div className="creator-reference">
@@ -110,7 +111,9 @@ export function Creator({
       </div>
       <div className="creator-editor">
         <textarea ref={input} aria-label="创作提示词" aria-invalid={Boolean(referenceError)} maxLength={4000}
-          rows={2} placeholder={photo ? '描述画面，输入 @ 引用图片节点' : '描述镜头（当前仅文生视频）'}
+          aria-describedby={blockedBySelection ? 'creator-selection-reason' : undefined}
+          rows={2} placeholder={blockedBySelection ? '当前选区下暂不可输入'
+            : photo ? '描述画面，输入 @ 引用图片节点' : '描述镜头（当前仅文生视频）'}
           value={creation.prompt} disabled={disabled}
           onChange={event => {
             const { value, selectionStart } = event.target

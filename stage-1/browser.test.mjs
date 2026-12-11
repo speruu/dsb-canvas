@@ -44,7 +44,7 @@ try {
   await creator.getByLabel('创作提示词').fill('保留的创作草稿')
   assert.equal(await create.isEnabled(), true)
   await button('＋ 文本').click()
-  const textNotice = creator.getByText('选中的是「文本」，请在右侧「节点参数」里编辑；清除选区后可新建。', { exact: true })
+  const textNotice = creator.getByText('选中的是「文本」，改动请到右侧「节点参数」；点画布空白可继续新建。', { exact: false })
   await textNotice.waitFor()
   assert.equal(await textNotice.evaluate(node => node.matches('small:not(.warn)')), true)
   assert.equal(await create.isDisabled(), true)
@@ -161,6 +161,13 @@ try {
   const newImport = cards.filter({ hasText: 'fixture.png' })
   await newImport.getByText('fixture.png', { exact: true }).waitFor()
   await newImport.getByRole('img', { name: '素材缩略图' }).waitFor()
+  assert.equal(await page.locator('.react-flow__node.selected').count(), 0)
+  const creationPrompt = creator.getByLabel('创作提示词')
+  assert.equal(await creationPrompt.isEnabled(), true)
+  await creationPrompt.fill('@')
+  const nodePicker = creator.getByLabel('节点搜索', { exact: true })
+  await nodePicker.getByRole('button', { name: /^导入素材 ·/ }).waitFor()
+  await creationPrompt.press('Escape')
   await page.waitForFunction(() => {
     const shadow = document.querySelector('#design-studio-app').shadowRoot
     const thumbnail = shadow.querySelector('img[alt="素材缩略图"]')
@@ -169,6 +176,17 @@ try {
     const canvas = shadow.querySelector('.canvas').getBoundingClientRect()
     return preview.top >= canvas.top && preview.bottom <= canvas.bottom
   })
+  await newImport.locator('header').click()
+  await creator.getByText('选中的是「导入素材」，改动请到右侧「节点参数」；点画布空白可继续新建。', { exact: false }).waitFor()
+  await creator.getByText('当前选区暂不能用 @ 引用。', { exact: false }).waitFor()
+  assert.equal(await creationPrompt.isDisabled(), true)
+  assert.equal(await creationPrompt.getAttribute('aria-describedby'), 'creator-selection-reason')
+  await page.locator('.react-flow__pane').click({ position: { x: 12, y: 12 } })
+  assert.equal(await creationPrompt.isEnabled(), true)
+  await creationPrompt.fill('')
+  await creationPrompt.fill('@')
+  await nodePicker.getByRole('button', { name: /^导入素材 ·/ }).waitFor()
+  await creationPrompt.press('Escape')
   await setInspector(true)
   await button('项目').click()
   const projectFile = page.getByLabel('导入项目', { exact: true })
@@ -187,6 +205,7 @@ try {
   await page.waitForFunction(() => document.querySelector('#design-studio-app').shadowRoot
     .querySelector('img[alt="本地素材预览"]')?.naturalWidth > 0)
   await button('fixture.png · v1 · 图片').click()
+  await newImport.locator('header').click()
   await button('删除选中').click()
   assert.equal(await cards.count(), 2)
   await button('保存').click()
@@ -207,7 +226,7 @@ try {
     assert.ok(Math.abs((after.y - before.y) * zoom - 150) < 0.01)
   }
   await button('展开创作输入条').click()
-  const speechNotice = creator.getByText('选中的是「语音（模拟）」，请在右侧「节点参数」里编辑；清除选区后可新建。', { exact: true })
+  const speechNotice = creator.getByText('选中的是「语音（模拟）」，改动请到右侧「节点参数」；点画布空白可继续新建。', { exact: false })
   await speechNotice.waitFor()
   assert.equal(await speechNotice.evaluate(node => node.matches('small:not(.warn)')), true)
   assert.equal(await create.isDisabled(), true)
@@ -326,7 +345,7 @@ try {
     await mkdir(process.env.DSB_TEST_EVIDENCE_DIR, { recursive: true })
     await page.screenshot({ path: join(process.env.DSB_TEST_EVIDENCE_DIR, 'stage-1-browser.png') })
   }
-  console.log('PASS Chromium: media workflow, 16px ports, projects and clear confirmation; disabled creator lists missing prompt, locates node, and enables after input')
+  console.log('PASS Chromium: imported node stays unselected and appears in @ picker; manual selection explains the block; empty canvas restores @; media, projects and canvas checks pass')
 } catch (error) {
   await page?.screenshot({ path: join(root, 'failure.png') }).catch(() => {})
   console.error(`Browser fixture evidence: ${root}`)

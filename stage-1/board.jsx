@@ -345,7 +345,7 @@ function Studio() {
     const node = newNode(kind, position)
     if (assetVersionId) node.params.assetVersionId = assetVersionId
     if (!commit({ ...graph, nodes: [...graph.nodes, node] })) return false
-    choose({ nodes: new Set([node.id]), edges: new Set() })
+    choose(assetVersionId ? emptySelection() : { nodes: new Set([node.id]), edges: new Set() })
     setMessage({ text: `已添加：${node.title}` })
     if (assetVersionId) {
       const zoom = flow.getZoom()
@@ -651,7 +651,7 @@ function Studio() {
     ? '请只选中一个图片或视频节点；清除选区后可新建。' : null
   const target = !selectionError && isCreative(active) ? active : null
   const selectionNotice = active && !target && !selectionError
-    ? `选中的是「${active.title}」，请在右侧「节点参数」里编辑；清除选区后可新建。` : null
+    ? `选中的是「${active.title}」，改动请到右侧「节点参数」；点画布空白可继续新建。` : null
   const selectionBlocked = Boolean(selectionError || selectionNotice)
   const kind = target?.kind ?? draftKind
   const params = target?.params ?? draftParams[kind]
