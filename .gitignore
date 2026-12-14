@@ -31,6 +31,7 @@ evidence/
 *.jpg
 *.mp4
 !docs/assets/*.svg
+!docs/assets/*.png
 !stage-1/fixtures/synthetic-clip.mp4
 !stage-1/fixtures/synthetic-image.png
 
