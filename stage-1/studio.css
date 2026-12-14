@@ -130,7 +130,7 @@
  .studio .launch{padding-left:32px}
 }
 @container studio (max-width:550px){
- .topbar{padding-left:6px;gap:4px}.topactions button:nth-child(-n+2),.studio .canvas-id button,.studio .q-tabs svg,.studio .launch button svg{display:none}
+ .topbar{padding-left:6px;gap:4px}.studio .q-tabs svg,.studio .launch button svg{display:none}
  .studio .q-tabs button{padding:5px 7px;font-size:12px}.quickdock{padding:11px}
  .studio .launch button{padding:7px;font-size:12px}.launch>div:last-child{gap:5px}
  .studio .launch{padding:0 10px 0 46px}.launch p{font-size:12px}
@@ -154,3 +154,59 @@
 .settings-panel .model-block input[type=number]{width:90px}
 .settings-panel footer{position:sticky;bottom:-22px;background:white;padding:12px 0}
 .settings-panel p[role=status]{padding:10px;background:#f5f3ff;color:#443aaa;border-radius:8px;position:sticky;bottom:0}
+
+/* Project navigation and service selection */
+.studio .topbar{height:50px;padding-left:14px;gap:10px}
+.studio .topbar .canvas-id{position:relative}
+.studio .canvas-id .project-select{max-width:min(23cqw,240px);padding:6px;display:flex}
+.project-select span,.project-popup button span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.project-select svg{flex:none;transition:transform .15s}
+.project-select[aria-expanded=true] svg{transform:rotate(180deg)}
+.studio .project-select[aria-expanded=true],.studio .side-actions [aria-expanded=true]{background:var(--soft);color:var(--indigo)}
+.project-popup{position:absolute;top:calc(100% + 8px);left:0;width:min(300px,calc(100cqw - 24px));padding:7px;border:1px solid var(--line);border-radius:14px;background:white;box-shadow:0 12px 38px #1c224021,0 1px 6px #2724410d;z-index:21}
+.project-popup header,.project-popup footer,.side-actions,.source-caption,.source-select{display:flex;align-items:center;gap:6px}
+.project-popup header{padding:2px 4px 7px 10px;font-weight:600;color:#39384f}
+.project-popup header small{color:var(--muted);font-weight:400}
+.studio .project-popup header button{margin-left:auto;color:var(--indigo);background:#f5f4ff}
+.studio .project-popup button{max-width:none;font-size:13px;font-weight:500;gap:9px;min-height:34px}
+.project-popup>div{position:relative;max-height:min(38vh,300px);overflow:auto;padding:4px 0;border-block:1px solid var(--line);overscroll-behavior:contain}
+.studio .project-popup>div button{width:100%;justify-content:flex-start;padding:8px 10px;color:#4e4e63}
+.studio .project-popup>div button[aria-current=true]{background:var(--soft);font-weight:600;color:#5046cc}
+.project-popup>div svg:nth-of-type(2){margin-left:auto}
+.project-popup footer{padding-top:5px}
+.studio .project-popup footer button{flex:1;color:#565574;font-size:12px}
+.topbar .side-actions{padding-left:5px;margin-left:2px;border-left:1px solid var(--line);gap:1px}
+.studio .topactions button{padding:7px}
+.studio .q-tabs{width:100%;flex-wrap:wrap}
+.source-select{margin-left:auto;max-width:100%}
+.studio .quickdock .source-select select,.studio .quickdock .source-select button{font-size:12px;max-width:min(215px,54cqw);background:#f4f4fa;border:1px solid #e9e9f1;color:#45445c;padding:6px 9px;border-radius:9px;text-overflow:ellipsis}
+.source-caption{white-space:nowrap}
+.source-caption i{background:#229470;border-radius:50%;height:7px;width:7px}
+@container studio (max-width:1060px){
+ .studio .topbar .switcher{position:static;transform:none}
+ .studio .topbar .switcher button{min-width:54px;padding:6px 10px}
+ .studio .canvas-id .project-select{max-width:18cqw}
+}
+@container studio (max-width:850px){
+ .topactions span,.resolution-info{display:none}
+ .studio .topbar{padding-left:7px;gap:4px}
+ .studio .topactions button{padding:5px}
+ .topbar .topactions,.topbar .side-actions{gap:1px}
+}
+@container studio (max-width:670px){
+ .studio .topactions>button[aria-label="撤销操作"],.studio .topactions>button[aria-label="重做操作"],.side-actions button:not(:last-child){display:none}
+ .studio .topbar .switcher button{min-width:42px;padding:5px 7px;font-size:12px}
+ .studio .canvas-id>span{display:none}
+ .studio .canvas-id .project-select{max-width:22cqw;padding:4px;font-size:12px;gap:2px}
+ .studio .topactions button[aria-label="保存画布"],.studio .topactions button[aria-label="生成设置"]{display:inline-flex}
+}
+@container studio (max-width:440px){
+ .studio .topbar{padding-left:3px;gap:1px}
+ .studio .topbar .switcher{padding:2px;gap:0}
+ .studio .topbar .switcher button{min-width:0;padding:5px 4px}
+ .studio .topbar .side-actions{padding-left:0;margin-left:0}
+ .studio .topbar .topactions button{padding:4px}
+ .studio .quickdock .source-select select{max-width:40cqw;padding-inline:5px}
+ .studio .quickdock .q-tabs{gap:1px}
+ .studio .quickdock .q-tabs button{padding:5px}
+}

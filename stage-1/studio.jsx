@@ -3,6 +3,8 @@ import { ParameterControls, quote } from './creator.jsx'
 import { modelFor } from './model.mjs'
 
 const marks = {
+  panel:'M3 4h18v16H3zM15 4v16M18 8v1M18 12v1',
+  check:'m5 12 4 4 10-10',
   logo:'M3 9 12 4l9 5-9 5zM3 13l9 5 9-5M3 17l9 5 9-5',
   image:'M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2zM3 17l5-5 4 4 3-3 6 6M16 8a1.5 1.5 0 1 1-3 0 1.5 1.5 0 1 1 3 0',
   text:'M4 7V4h16v3M12 4v16M8 20h8',
@@ -29,6 +31,57 @@ export function Icon({name,size=18}) {
 export function Tool({name,label,children,...props}) {
   return <button type="button" aria-label={label} title={label} {...props}><Icon name={name}/>{children}</button>
 }
+export function ProjectMenu({project,busy,changeProject,exportLocalProject,importLocalProject}) {
+  const [open,setOpen]=useState(false)
+  const root=useRef(null), trigger=useRef(null), list=useRef(null), file=useRef(null)
+  function dismiss(){setOpen(false);trigger.current?.focus()}
+  useEffect(()=>{
+    if(!open)return
+    const outside=e=>{if(!e.composedPath().includes(root.current))setOpen(false)}
+    document.addEventListener('pointerdown',outside,true)
+    document.addEventListener('focusin',outside,true)
+    const item=list.current.querySelector('[aria-current=true]')
+    if(item)list.current.scrollTop=Math.max(0,item.offsetTop-list.current.clientHeight/2)
+    return ()=>{
+      document.removeEventListener('pointerdown',outside,true)
+      document.removeEventListener('focusin',outside,true)
+    }
+  },[open])
+  function handle(e){
+    e.stopPropagation()
+    if(e.key==='Escape'){e.preventDefault();dismiss();return}
+    if(!['ArrowDown','ArrowUp','Home','End'].includes(e.key))return
+    e.preventDefault()
+    if(!open){setOpen(true);return}
+    const items=Array.from(root.current.querySelectorAll('.project-popup button:not(:disabled)'))
+    const index=items.indexOf(e.target)
+    const next=e.key==='End'?items.length-1:e.key==='Home'?0:e.key==='ArrowDown'?index+1:index<=0?items.length-1:index-1
+    items[next%items.length]?.focus()
+  }
+  return <div className="canvas-id" ref={root} onKeyDown={handle}>
+    <span><Icon name="logo" size={21}/></span>
+    <button className="project-select" ref={trigger} aria-controls="project-picker" aria-expanded={open}
+      title="切换或管理项目" aria-label={'切换项目 · '+project.project.name} disabled={busy} onClick={()=>setOpen(!open)}>
+      <span>{project.project.name}</span><Icon name="down" size={14}/>
+    </button>
+    <input hidden type="file" ref={file} accept=".tar,application/x-tar" aria-label="导入项目包"
+      onChange={e=>{const selected=e.target.files[0];e.target.value='';if(selected)importLocalProject(selected)}}/>
+    {open&&<section className="project-popup" id="project-picker" aria-label="切换项目">
+      <header>我的项目 <small>{project.projects.length}</small>
+        <Tool name="plus" label="新建空白项目" disabled={busy} onClick={()=>{dismiss();changeProject('new')}}>新建</Tool>
+      </header>
+      <div ref={list}>{project.projects.map(item=><button key={item.key} aria-current={project.projectKey===item.key}
+        disabled={busy} onClick={()=>{dismiss();if(item.key!==project.projectKey)changeProject('select',item.key)}}>
+        <Icon name="folder"/><span>{item.name}</span>{project.projectKey===item.key&&<Icon name="check" size={16}/>}
+      </button>)}</div>
+      <footer>
+        <Tool name="upload" label="导入项目包" title="在空白项目中导入 TAR" disabled={busy} onClick={()=>{dismiss();file.current.click()}}>导入项目</Tool>
+        <Tool name="download" label="导出项目包" disabled={busy} onClick={()=>{dismiss();exportLocalProject()}}>导出项目</Tool>
+      </footer>
+    </section>}
+  </div>
+}
+
 export function Start({onImport,onPrompt,onVideo}) {
   return <div className="launch"><div className="folio" aria-hidden="true">
     <div className="swatch"><b/><i/><i/><i/></div>
@@ -52,12 +105,20 @@ export function QuickDock({project,request,versions,url,label,settings,execute,m
   const [reading,setReading]=useState(false)
   const text=useRef(null), files=useRef(null)
   const models=project.generation.models
-  const local=mode==='subscription'
+  const [choice,choose]=useState('')
+  const sources=(status.sources||[]).filter(p=>p.available)
+  const channel=project.generation.available && !!models.image?.length
   const kind=mode==='video'?'video':'image'
+  // Pin the first usable source. Losing a subscription must never silently switch to a paid channel.
+  const first=sources.length?'local:'+sources[0].id:channel?'channel':''
+  useEffect(()=>{if(!choice&&!status.checking&&first)choose(first)},[choice,first,status.checking])
+  const source=choice||(!status.checking?first:'')
+  const provider=sources.find(p=>'local:'+p.id===source)
+  const local=kind==='image' && !!provider
   const model=!local && modelFor(models,kind,form[kind])
-  const ready=local?status.available:project.generation.available && !!model
+  const ready=local||((kind==='video'||source==='channel')&&project.generation.available&&!!model)
   const usable=versions.filter(v=>v.kind==='image' && !!v.sha256 && v.byteLength<=7*1024*1024)
-  const max=local?5:kind==='image' && project.generation.imageReferences?1:0
+  const max=local?provider.maxRefs:kind==='image' && ready && project.generation.imageReferences?1:0
   const disabled=busy||reading
   const add=v=>{if(!refs.includes(v.id))setRefs([...refs,v.id]);pick(false);warn('')}
   const submit=()=>{
@@ -65,7 +126,7 @@ export function QuickDock({project,request,versions,url,label,settings,execute,m
     if(!ready){settings();return}
     if(!prompt.trim()){text.current?.focus();return}
     if(refs.length>max){warn('请先移除超出当前渠道限制的参考图');return}
-    execute({mode,kind,params:local?{size:'1024x1024',count:1}:form[kind],prompt:prompt.trim(),refs,ratio})
+    execute({mode:local?'subscription':mode,provider:local?provider:null,kind,params:local?{size:'1024x1024',count:1}:form[kind],prompt:prompt.trim(),refs,ratio})
   }
   async function upload(list){
     if(!list.length)return
@@ -85,9 +146,21 @@ export function QuickDock({project,request,versions,url,label,settings,execute,m
   }
   return <div className="quickdock" onKeyDown={e=>{e.stopPropagation();if(e.key==='Escape')pick(false)}}>
     <div className="q-tabs" role="group" aria-label="创作工具">
-      {[['subscription','star','Codex 生图'],['image','image','渠道生图'],['video','video','视频']].map(([key,icon,caption])=>
+      {[['image','image','图片'],['video','video','视频']].map(([key,icon,caption])=>
       <Tool name={icon} key={key} label={caption} disabled={disabled} aria-pressed={mode===key} onClick={()=>{setMode(key);warn('');pick(false)}}>{caption}</Tool>)}
       <Tool name="sound" label="语音合成" onClick={()=>settings('speech')} disabled={disabled}>语音</Tool>
+      {kind==='image'&&<div className="source-select">
+        {first?<select aria-label="图片来源" disabled={disabled||status.checking} value={source} onChange={e=>{
+          if(e.target.value==='settings'){settings();return}
+          choose(e.target.value);pick(false);warn('')
+        }}>
+          {!ready&&<option value={source} disabled>请选择来源</option>}
+          {sources.map(p=><option key={p.id} value={'local:'+p.id}>本地订阅 · {p.name}</option>)}
+          {channel&&<option value="channel">自定义渠道 · 按量计费</option>}
+          <option value="settings">管理生成来源…</option>
+        </select>:<button disabled={disabled||status.checking} onClick={()=>settings()}>{status.checking?'检测中…':'连接图片服务'}</button>}
+      </div>}
+
     </div>
     <div className="q-fields">
       {max>0&&<Tool name="plus" label="添加参考图" className="refbtn" onClick={()=>pick(!menu)} disabled={disabled||refs.length>=max}><small>参考图</small></Tool>}
@@ -95,7 +168,7 @@ export function QuickDock({project,request,versions,url,label,settings,execute,m
         onKeyDown={e=>{if((e.ctrlKey||e.metaKey)&&e.key==='Enter'&&!e.nativeEvent.isComposing)submit()}}
         onPaste={e=>{if(max&&e.clipboardData.files.length){e.preventDefault();void upload(Array.from(e.clipboardData.files))}}}
         onChange={e=>setPrompt(e.target.value)}
-        placeholder={kind==='video'?'描述主体动作、镜头运动和氛围…':'描述想要的画面，或添加参考图并说明修改区域…'} />
+        placeholder={kind==='video'?'描述主体动作、镜头运动和氛围…':max?'描述想要的画面，或添加参考图并说明修改区域…':'写下画面构想…'} />
     </div>
     {refs.length>0&&<div className="q-refs">{refs.map((id,i)=><button key={id} disabled={disabled} onClick={()=>{setRefs(refs.filter(r=>r!==id));warn('')}} title={'移除参考图 '+(i+1)}>
     <img src={url({id})} alt={'参考图 '+(i+1)}/><span>×</span></button>)}<small>{refs.length} / {max} 张参考图</small></div>}
@@ -110,12 +183,12 @@ export function QuickDock({project,request,versions,url,label,settings,execute,m
     <footer>
       {local?<><select aria-label="目标画幅" value={ratio} onChange={e=>setRatio(e.target.value)} disabled={disabled}>
         {ratios.map(r=><option key={r} value={r}>{r}</option>)}</select>
-        <button className="q-state" title="查看本地订阅与渠道设置" onClick={()=>settings()}><i data-ready={!!ready}/>{ready?'本地订阅':status.checking?'检测中':'连接订阅'}</button>
+        <small className="source-caption"><i/>使用订阅额度</small>
         <small className="resolution-info">原生尺寸随模型 · 可放大导出</small></>:ready?
         <ParameterControls kind={kind} area="快捷" params={form[kind]} models={models[kind]} onParam={(k,v)=>setForm({...form,[kind]:{...form[kind],[k]:v}})} disabled={disabled}/>:
-        <small>需先在渠道设置中连接{kind==='video'?'视频':'图片'}服务</small>}
-      <button type="button" disabled={disabled||(local&&status.checking)||(ready&&!prompt.trim())} className="create-now" onClick={submit}>
-      {!ready?'去连接':local?'生成图片':quote(kind,form[kind],model)}<Icon name="arrow" size={16}/></button>
+        <small>{kind==='video'?'连接视频服务后即可生成':status.checking?'正在检测图片来源':first?'请重新选择图片来源':'未连接 · 可导入素材并编辑'}</small>}
+      <button type="button" disabled={disabled||(kind==='image'&&status.checking)||(ready&&!prompt.trim())} className="create-now" onClick={submit}>
+      {!ready?'去设置':local?'生成图片':quote(kind,form[kind],model)}<Icon name="arrow" size={16}/></button>
     </footer>
   </div>
 }

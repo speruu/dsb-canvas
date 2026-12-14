@@ -1,8 +1,16 @@
-/* Only the stock main slot containing this plugin. The caption band stays above it. */
-.dsb-sidebar-plugin-panel:has(> [data-dsb-canvas]) {
-  position:relative; display:flex; flex-direction:column; padding:0; overflow:hidden;
+/* Scope the fused title bar to the mounted design panel. */
+[data-dsb-canvas] { flex:1 1 0; min-height:0; min-width:0; height:100% }
+[data-dsb-canvas][data-compact] { --studio-close-space:72px }
+[data-dsb-frame]:has([data-dsb-canvas][data-compact]) {
+  position:relative !important; padding:0 !important; gap:0 !important;
 }
-.dsb-sidebar-plugin-panel:has(> [data-dsb-canvas]) > .dsb-sidebar-plugin-panel-head {
-  position:absolute; inset:0 12px auto auto; z-index:2; margin:0;
+[data-dsb-frame] > [data-dsb-caption] {
+  position:absolute !important; inset:0 10px auto auto !important; z-index:25 !important;
+  width:auto !important; height:50px !important; min-height:0 !important;
+  padding:0 !important; margin:0 !important; border:none !important; background:transparent !important;
+  display:flex !important; align-items:center; visibility:hidden; pointer-events:none;
 }
-[data-dsb-canvas] { flex:1 1 0; min-height:0; min-width:0; --studio-close-space:110px }
+[data-dsb-frame] > [data-dsb-caption] button {
+  visibility:visible; pointer-events:auto; font-size:12px; height:29px; border-radius:9px;
+  padding:4px 10px; display:inline-flex; align-items:center; justify-content:center;
+}

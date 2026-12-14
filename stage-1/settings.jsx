@@ -46,10 +46,11 @@ export function ChannelPanel({request,close,refresh,onAudio,initialTab,localStat
     <header><strong>生成设置</strong><button disabled={busy} onClick={close} aria-label="关闭设置">×</button></header>
     <div className="settings-tabs"><button aria-pressed={!speech} onClick={()=>{toggle(false);setVerify(null)}} disabled={busy}>订阅与渠道</button>
     <button aria-pressed={speech} disabled={busy} onClick={()=>toggle(true)}>语音合成</button></div>
-    {!speech?<><section className="subscription-box"><div><strong>本地 Codex 订阅</strong>
-      <p>{localStatus.reason||'正在检测本机登录状态'}</p></div>
+    {!speech?<><section className="subscription-box"><div><strong>本地订阅</strong>
+      {localStatus.sources?.map(p=><p key={p.id}>{p.name} · {p.available?'已登录':p.reason||'未连接'}</p>)}
+      {!localStatus.sources?.length&&<p>{localStatus.reason||(localStatus.checking?'正在检测本机登录状态':'未发现可用适配器')}</p>}</div>
       <button disabled={busy} onClick={checkLocal}>重新检测</button></section>
-      <details><summary>如何连接本地订阅？</summary><p>安装官方 Codex CLI，在终端运行 codex login，选择订阅账户。重启 DS Bot 后重新检测。图片由云端生成，每次提交前确认素材与额度。</p></details>
+      <details><summary>如何连接图片服务？</summary><p>已支持的本地订阅会在上方列出。使用 Codex 时，安装官方 CLI，运行 codex login 并选择订阅账户。其他服务需要对应适配器。支持兼容接口的服务也可在下方配置，费用单独结算。没有服务仍可导入素材、编辑和导出。</p></details>
       <h3>自定义渠道 <small>可选</small></h3>
       <p>使用兼容接口。只填写专用环境变量名，凭据由宿主提供。保存时不会请求模型。填好实际单价后再使用，估算不等于账单。</p>
       <fieldset disabled={busy||!snapshot||snapshot.invalid}>

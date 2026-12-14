@@ -5,7 +5,26 @@ import { localImageStatus, generateLocalImage } from './local-image.mjs'
 
 const now = () => new Date().toISOString()
 const ratios = new Set(['1:1', '3:2', '2:3', '4:5', '16:9', '9:16'])
-export function localRoutes({ route, projectRoute, readJson, json, dataRoot, local = { status: localImageStatus, generate: generateLocalImage } }) {
+const nativeImage = { id:'codex', name:'Codex', maxRefs:5, status:localImageStatus, generate:generateLocalImage }
+
+// Only trusted host adapters are registered here. Never accept commands or paths from the UI.
+export function localRoutes({ route, projectRoute, readJson, json, dataRoot, local = nativeImage }) {
+  const providers = (Array.isArray(local) ? local : [local]).map(p => ({
+    id:p.id ?? 'codex', name:p.name ?? 'Codex', maxRefs:p.maxRefs ?? 5, status:p.status, generate:p.generate,
+  }))
+  if (new Set(providers.map(p=>p.id)).size !== providers.length ||
+      providers.some(p => !/^[a-z0-9-]{1,40}$/.test(p.id) || !Number.isInteger(p.maxRefs) || p.maxRefs<0 || p.maxRefs>5))
+    throw Error('Invalid image adapter')
+  const describe = async ({ id,name,maxRefs,status }) => {
+    try {
+      const result = await status()
+      return { id,name,maxRefs,available:result.available===true,reason:result.reason }
+    } catch { return { id,name,maxRefs,available:false,reason:'暂时无法检测登录状态' } }
+  }
+  async function inspect() {
+    const sources=await Promise.all(providers.map(describe))
+    return {sources,available:sources.some(p=>p.available)}
+  }
   const workers = new Set()
   let occupied = false
 
@@ -24,7 +43,9 @@ export function localRoutes({ route, projectRoute, readJson, json, dataRoot, loc
       const prompt = node?.creation?.prompt?.trim()
       if (!prompt || prompt.length > 4000 || !revisionId || current.graph.headRevisionId !== revisionId)
         throw failure(409, '项目已变化，请重新确认画面')
-      if (!(await local.status()).available) throw failure(409, '本地订阅不可用，请检查 Codex CLI 登录状态')
+      const provider = providers.find(p=>p.id===body.providerId)
+      if (!provider || !(await describe(provider)).available) throw failure(409, '原订阅不可用，请重新选择图片来源')
+      if (refs.length>provider.maxRefs) throw failure(400, '参考图超过当前来源限制')
       if (Buffer.byteLength(JSON.stringify(current)) > documentLimit - 64000) throw failure(413, '存储空间不足，先导出备份并新建项目')
       const references = []
       for (const id of refs) {
@@ -40,19 +61,19 @@ export function localRoutes({ route, projectRoute, readJson, json, dataRoot, loc
         if (doc.graph.headRevisionId !== revisionId || doc.runs.some(x => x.id === operationId)) throw failure(409, '项目已变化或重复提交')
         const projectId = doc.project.id
         doc.runs.push({ id: operationId, projectId, graphId: doc.graph.id, revisionId, targetNodeId: nodeId, createdAt: now(),
-          mode: 'live', status: 'running', localSubscription: true })
+          mode: 'live', status: 'running', localSubscription: true, providerId:provider.id })
         doc.nodeRuns.push({ id: stepId, projectId, nodeId, runId: operationId, status: 'active',
           inputs: { prompt: { kind: 'text', text: prompt }, images: refs.map(assetVersionId => ({kind:'image',assetVersionId})) },
-          outputs: {}, execution: { phase:'local_running', kind:'image', model:'Codex · '+ratio, submittedAt:now() } })
+          outputs: {}, execution: { phase:'local_running', kind:'image', model:provider.name+' · '+ratio, submittedAt:now() } })
       })
       async function finish() {
         try {
-          const output = await local.generate({ prompt, ratio, references, dataRoot, operationId })
+          const output = await provider.generate({ prompt, ratio, references, dataRoot, operationId })
           if (sniff(output.bytes)[1] !== 'image/png' || output.bytes.length > 20*1024*1024) throw Error('media')
           await store.transact(async (doc, write) => {
             const run = doc.runs.find(x => x.id === operationId)
             const step = doc.nodeRuns.find(x => x.id === stepId)
-            const version = await write('image','Codex · '+prompt.slice(0,32).replace(/[\\/\x00-\x1F]/g,' '),stepId,output)
+            const version = await write('image',provider.name+' · '+prompt.slice(0,32).replace(/[\\/\x00-\x1F]/g,' '),stepId,output)
             step.outputs.image = {kind:'image',assetVersionId:version.id}
             step.status = step.execution.phase = run.status = 'completed'
             run.finishedAt = now()
@@ -85,7 +106,7 @@ export function localRoutes({ route, projectRoute, readJson, json, dataRoot, loc
       return doc
     },
     routes: [
-      route('GET','/local-status',async () => json(await local.status())),
+      route('GET','/local-status',async () => json(await inspect())),
       projectRoute('POST','/local-image',async (req, project) => launch(project, await readJson(req))),
     ],
   }

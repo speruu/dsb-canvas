@@ -32,7 +32,8 @@ try{
   await page.goto(instance.url)
   const click=name=>page.getByRole('button',{name,exact:true}).click()
   await page.getByText('想创作什么？').waitFor()
-  await page.getByText('本地订阅',{exact:true}).waitFor()
+  await page.getByLabel('图片来源').waitFor()
+  assert.equal(await page.getByLabel('图片来源').inputValue(),'local:codex')
   await page.screenshot({path:join(scratch,'studio.png')})
   for(const width of [390,768,1280]){
     await page.setViewportSize({width,height:width===390?740:820})
@@ -58,9 +59,9 @@ try{
   assert.equal(jobs,0)
   await click('生成图片')
   await click('确认生成')
-  await page.getByText('Codex 作图中',{exact:false}).waitFor()
+  await page.getByText('本地订阅作图中',{exact:false}).waitFor()
   await page.reload()
-  await page.getByText('Codex 作图中',{exact:false}).waitFor()
+  await page.getByText('本地订阅作图中',{exact:false}).waitFor()
   jobGate.resolve()
   await page.getByLabel('预览与导出',{exact:true}).waitFor()
   await page.getByText('96 × 64').waitFor()
@@ -92,7 +93,7 @@ try{
   assert.equal(doc.nodeRuns[0].status,'completed')
   const orig=doc.runs[0]
   const repeat=await page.evaluate(async r=>(await fetch('/api/design-studio/local-image',{method:'POST',headers:{'content-type':'application/json'},
-    body:JSON.stringify({confirmed:true,ratio:'3:2',operationId:r.id,nodeId:r.targetNodeId,revisionId:r.revisionId})})).status,orig)
+    body:JSON.stringify({confirmed:true,providerId:'codex',ratio:'3:2',operationId:r.id,nodeId:r.targetNodeId,revisionId:r.revisionId})})).status,orig)
   assert.equal(repeat,409);assert.equal(jobs,1)
   assert.deepEqual(errors,[])
   console.log('PASS studio startup, responsive UI, multi-reference, cancel, reload, download, duplicate prevention')

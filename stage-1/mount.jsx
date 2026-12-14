@@ -7,7 +7,24 @@ import { Board } from './board.jsx'
 const tabSelector = 'button, input, select, textarea, a[href], summary, audio[controls], video[controls], [tabindex], [contenteditable="true"]'
 
 function connectDesktopFocus(host, shadow) {
-  const close = host.parentElement?.querySelector(':scope > .dsb-sidebar-plugin-panel-head button')
+  // Locate only this panel's own caption. Host wrappers vary between desktop versions.
+  // Keep the native button in its original DOM and remove all layout markers on unmount.
+  let close, caption, panel
+  for(let slot=host,depth=0;slot?.parentElement&&depth<4;slot=slot.parentElement,depth++){
+    const parent=slot.parentElement
+    if(parent===document.body)break
+    const head=Array.from(parent.children).find(el=>el!==slot &&
+      el.querySelectorAll('button').length===1 &&
+      /^(设计模式|DesignStudio)(关闭|Close|×)?$/i.test(el.textContent.replace(/\s/g,'')))
+    if(!head)continue
+    const candidate=head.querySelector('button')
+    if(!/^(关闭|Close|×)/i.test((candidate.textContent.trim()||candidate.ariaLabel||candidate.title)))continue
+    caption=head;panel=parent;close=candidate
+    caption.setAttribute('data-dsb-caption','')
+    panel.setAttribute('data-dsb-frame','')
+    host.setAttribute('data-compact','')
+    break
+  }
   const stops = () => [...shadow.querySelectorAll(tabSelector)].filter(element =>
     element.tabIndex >= 0 && !element.matches(':disabled') && !element.closest('[hidden], [inert]') &&
     element.getClientRects().length && getComputedStyle(element).visibility === 'visible')
@@ -39,6 +56,9 @@ function connectDesktopFocus(host, shadow) {
   focus(host)
   return () => {
     ready.disconnect()
+    caption?.removeAttribute('data-dsb-caption')
+    panel?.removeAttribute('data-dsb-frame')
+    host.removeAttribute('data-compact')
     host.removeEventListener('focus', enter)
     shadow.removeEventListener('keydown', onTab)
     close?.removeEventListener('keydown', onTab)
