@@ -1,3 +1,5 @@
+import { Icon, Tool, Preview, Start, QuickDock } from './studio.jsx'
+import { ChannelPanel } from './settings.jsx'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import {
   Background, ControlButton, Controls, getViewportForBounds, Handle, Position, ReactFlow, ReactFlowProvider, SelectionMode,
@@ -29,8 +31,10 @@ const channelMessages = {
   no_paid_nodes: '没有付费节点',
 }
 const phases = {
+  local_running:'使用本地订阅生成中',local_unknown:'未确认出图，先核对订阅和素材库，不自动重试',
   queued: '排队', waiting: '等待上游', submitting: '提交中', submission_unknown: '提交结果不明，不会重提',
   remote_pending: '等取件 · 等待远端成片', progress_unavailable: '等取件 · 进度不可查', ready: '可取件',
+  partial: '仅收到部分图片，已保留可用结果，未自动补单',
   download_error: '取件未成功，可再取原任务', invalid_reference: '失败 · 参考图无法读取，未提交',
   failed: '失败 · 渠道报告失败', upstream_failed: '失败 · 上游节点失败，未执行', completed: '成功',
 }
@@ -66,7 +70,7 @@ async function studioRequest(route = '', data, extras = {}, projectKey) {
     ...extras,
   })
   let payload
-  try { payload = await response.json() } catch { throw new Error('无法读取工作台本地服务；请用 dev.mjs 启动') }
+  try { payload = await response.json() } catch { throw new Error('设计模式后台未响应。请在设置 → 插件中检查 dsb-canvas 的启用与批准状态，重启后再打开。') }
   if (!response.ok) throw new Error(payload.error || `HTTP ${response.status}`)
   return payload
 }
@@ -100,21 +104,22 @@ function ImportPreview({ file, choose, disabled, projectKey }) {
 function CanvasNode({ data, selected }) {
   const [opened, open] = useState(null)
   return <article className={`media-node ${selected ? 'is-selected' : ''} ${data.invalid ? 'is-invalid' : ''}`} aria-label={data.title}>
-    <header>{data.title}</header>
+    <header>{data.quick?data.title.replace('（模拟）',''):data.title}</header>
+    {data.quick&&data.file&&<button className="mini-open" onClick={()=>data.showPreview(data.file)}>预览与下载</button>}
     {data.summary && <small title={data.summary}>{data.summary}</small>}
     {data.kind === 'import' && <ImportPreview file={data.file} choose={() => data.chooseFile(data.id)} disabled={data.busy}
       projectKey={data.projectKey} />}
-    {data.inputs.map(port =>
+    {!data.quick&&data.inputs.map(port =>
       <div className={`port port-in ${data.missing.includes(port.id) ? 'port-missing' : ''}`} key={port.id}>
         <Handle type="target" position={Position.Left} id={port.id} style={{ top: 10 }} />
         {names[port.id]} · {port.types.map(type => names[type]).join('/')} {port.required ? ' *' : ''}
       </div>)}
-    {data.outputs.map(port =>
+    {!data.quick&&data.outputs.map(port =>
       <div className="port port-out" key={port.id}>
         <Handle type="source" position={Position.Right} id={port.id} style={{ top: 10 }} />
         {names[port.id]} · {names[port.type]}
       </div>)}
-    {data.kind === 'import' && !data.file && <div className="port port-out port-unavailable" title="先选择文件">
+    {!data.quick && data.kind === 'import' && !data.file && <div className="port port-out port-unavailable" title="先选择文件">
       <Handle type="source" position={Position.Right} id="media" isConnectable={false}
         aria-disabled="true" title="先选择文件" style={{ top: 10 }} />
       {names.media}
@@ -123,9 +128,10 @@ function CanvasNode({ data, selected }) {
       version.source.kind === 'mock'
         ? <small key={version.id}>模拟结果 · v{data.results.seq}</small>
         : <div key={version.id} className="nodrag nowheel">
-        <button type="button" onClick={() => open(opened === version.id ? null : version.id)}>
+        {data.quick?<button className="card-output" onClick={()=>data.showPreview(version)}>
+          <Media version={version} projectKey={data.projectKey}/><span>预览与导出</span></button>:<button type="button" onClick={() => open(opened === version.id ? null : version.id)}>
           {version.kind === 'video' ? '预览视频' : version.kind === 'audio' ? '预览语音' : `预览图片 ${index + 1}`} · v{data.results.seq}
-        </button>
+        </button>}
         {opened === version.id && <Media version={version} projectKey={data.projectKey} />}
       </div>)}
   </article>
@@ -195,13 +201,13 @@ function RunHistory({ document, busy, act }) {
       const queuedPaid = steps.some(step => step.execution && step.displayPhase === 'queued')
       const canContinue = item.canContinue && item.status === 'running' && queuedPaid
       const title = !live ? '模拟完成' : completed ? '真实运行完成'
-        : item.outcome === 'partial' ? '部分分支成功' : item.status === 'blocked' ? '真实运行未完成' : '真实运行'
+        : item.outcome === 'partial' ? '部分成功' : item.status === 'blocked' ? '真实运行未完成' : '真实运行'
       return <li key={item.id}>
         {title} · v{revision?.seq} · {steps.length} 个节点
         {item.issue && <small>{item.issue}</small>}
         {item.fallback && <small>{channelMessages[item.fallback]}</small>}
         {item.archived && <small>迁入的运行 · 历史记录</small>}
-        {live && !item.archived && !completed && !item.canResume && <small>恢复原渠道配置后可查询或取件</small>}
+        {live && !item.archived && !completed && !item.localSubscription && !item.canResume && <small>恢复原渠道配置后可查询或取件</small>}
         {item.budget && <small>确认时整次估算上界 {yuan(item.budget.totalCents)}</small>}
         {live && !item.archived && !item.budget && queuedPaid && <small>旧运行仅支持续取。需提交剩余节点时，请保存新图版本后单独确认这些节点。</small>}
         {steps.map(step => {
@@ -210,7 +216,7 @@ function RunHistory({ document, busy, act }) {
           return <div key={step.id} className="step" data-step-phase={displayPhase}>
             <small>{liveTitle(node?.title ?? '节点', node?.kind, Boolean(execution))} ·
               {execution && ` ${execution.model} ·`}{' '}
-              {displayPhase === 'download_error' && !execution.hasRemote ? '产物未保存，远端没有可续取任务' : phases[displayPhase]}
+              {displayPhase === 'download_error' && !execution.hasRemote ? '产物未保存，远端没有可续取任务' : phases[displayPhase]}{execution?.expected > 1 && step.outputs?.images?.length > 0 && ' · 已保存 ' + step.outputs.images.length + '/' + execution.expected}
               {step.simulated && ' · 语音模拟'}</small>
             {item.canResume && execution?.hasRemote && manualPhases.includes(displayPhase) && <>
               {execution.kind === 'video' && <button disabled={busy} onClick={() => act(item.id, step.id, 'query')}>查询进度</button>}
@@ -225,7 +231,7 @@ function RunHistory({ document, busy, act }) {
   </section>
 }
 
-function Assets({ versions, assetNames, selected, select, projectKey }) {
+function Assets({ versions, assetNames, selected, select, projectKey, showPreview }) {
   return <section>
     <strong>素材库 · {versions.length}</strong>
     {!versions.length && <p>用「导入素材」节点添加本地文件。模拟运行的媒体占位也会列在这里。</p>}
@@ -234,6 +240,7 @@ function Assets({ versions, assetNames, selected, select, projectKey }) {
         <button onClick={() => select(version.id === selected ? null : version.id)} aria-pressed={version.id === selected}>
           {assetNames.get(version.assetId)} · v{version.seq} · {names[version.kind]}{version.source.kind === 'mock' ? ' · 模拟' : ''}
         </button>
+        {version.sha256&&<button onClick={()=>showPreview(version)}>预览与导出</button>}
         {selected === version.id && version.sha256 && <Media version={version} projectKey={projectKey} />}
       </li>)}</ul>
   </section>
@@ -246,8 +253,8 @@ function Media({ version, projectKey }) {
   return <audio src={url} controls preload="metadata" />
 }
 
-export function Board() {
-  return <ReactFlowProvider><Studio /></ReactFlowProvider>
+export function Board({desktop=false}) {
+  return <ReactFlowProvider><Studio desktop={desktop} /></ReactFlowProvider>
 }
 
 function canvasArea(canvas, inspector) {
@@ -289,7 +296,7 @@ function CanvasGrid() {
   return visible && <Background gap={20} />
 }
 
-function Studio() {
+function Studio({desktop}) {
   const flow = useReactFlow()
   const [document, setDocument] = useState(null)
   const docRef = useRef(null)
@@ -308,7 +315,7 @@ function Studio() {
   const [busy, setBusy] = useState(false)
   const [message, setMessage] = useState({ text: '正在加载本地项目…' })
   const [assetPreview, setAssetPreview] = useState(null)
-  const [inspectorOpen, setInspectorOpen] = useState(readInspectorOpen)
+  const [inspectorOpen, setInspectorOpen] = useState(()=>{try{return localStorage.getItem('canvas.view')==='flow'&&readInspectorOpen()}catch{return false}})
   const [inspectorView, setInspectorView] = useState('project')
   const [approval, setApproval] = useState(null)
   const [clearPending, setClearPending] = useState(false)
@@ -481,7 +488,7 @@ function Studio() {
   function back() { remember(undoHistory(historyRef.current)); choose(emptySelection()) }
   function forward() { remember(redoHistory(historyRef.current)); choose(emptySelection()) }
   function keys(event) {
-    if (approval || clearPending || busyRef.current || event.target.closest('input, textarea, select, [contenteditable=true]')) return
+    if (confirmation || preview || settings || approval || clearPending || busyRef.current || event.target.closest('input, textarea, select, [contenteditable=true]')) return
     const key = event.key.toLowerCase()
     if ((event.ctrlKey || event.metaKey) && (key === 'z' || key === 'y')) {
       event.preventDefault()
@@ -548,6 +555,11 @@ function Studio() {
     void task(async () => {
       setMessage({ text: '正在保存项目并校验素材…' })
       await save()
+      if (desktop) {
+        const saved = await request('/backup-project',{})
+        setMessage({text:'项目已校验保存至 '+saved.path})
+        return
+      }
       const response = await fetch(projectUrl('/export-project', docRef.current.projectKey))
       if (!response.ok) {
         const payload = await response.json().catch(() => ({}))
@@ -614,7 +626,7 @@ function Studio() {
       try {
         receipt = await request('/confirm', {
           revisionId: result.graph.headRevisionId, operationId: approval.id, targetNodeId: approval.targetId,
-          configurationId: approval.configurationId,
+          configurationId: approval.configurationId, allowSimulation: !approval.quick,
         })
       } finally {
         activeConfirmation.current = null
@@ -649,6 +661,87 @@ function Studio() {
     })
   }
 
+  const [flowMode,setFlowMode]=useState(()=>{try{return localStorage.getItem('canvas.view')==='flow'}catch{return false}})
+  const [mode,setMode]=useState('subscription')
+  const [prompt,setPrompt]=useState('')
+  const [settings,showSettings]=useState(null)
+  const [preview,showPreview]=useState(null)
+  const [subscription,setSubscription]=useState({checking:true})
+  const [confirmation,setConfirmation]=useState(null)
+  const checkLocal=useCallback(()=>request('/local-status').then(setSubscription,()=>setSubscription({available:false,reason:'本地服务未响应'})),[request])
+  useEffect(()=>{void checkLocal()},[checkLocal])
+  const running=document?.nodeRuns.find(s=>s.execution?.phase==='local_running')
+  useEffect(()=>{
+    if(!running || busy)return
+    let stopped=false,timer
+    const poll=async()=>{
+      try{
+        const next=await request()
+        if(stopped||busyRef.current)return
+        const step=next.nodeRuns.find(s=>s.id===running.id)
+        if(step?.execution?.phase!=='local_running'){
+          updateDocument(next)
+          const ok=step?.status==='completed'
+          setMessage({text:ok?'图片已保存到素材库':'未收到成图，先核对订阅记录，请勿重复提交',error:!ok})
+          if(ok)showPreview(next.assetVersions.find(v=>v.id===step.outputs.image.assetVersionId))
+          return
+        }
+      }catch{if(!stopped)setMessage({text:'暂时无法读取进度，正在恢复连接',error:true})}
+      if(!stopped)timer=setTimeout(poll,2500)
+    }
+    timer=setTimeout(poll,1400)
+    return()=>{stopped=true;clearTimeout(timer)}
+  },[running?.id,busy,request,updateDocument])
+  useEffect(()=>{setPrompt('');showPreview(null);setConfirmation(null)},[document?.projectKey])
+  function openView(view){
+    setInspectorView(view)
+    if(!inspectorOpen||inspectorView===view)toggleInspector()
+  }
+  function switchView(){
+    try{localStorage.setItem('canvas.view',flowMode?'studio':'flow')}catch{}
+    setFlowMode(!flowMode)
+    setInspectorOpen(!flowMode)
+    setInspectorView('project')
+  }
+  function beginQuick(q){
+    if(busyRef.current || confirmation || approval)return
+    const {position,ids}=planNode(q.kind)
+    const ref=q.refs[0]
+    const candidate={...newNode(q.kind,position),title:q.mode==='subscription'?'Codex 图片':q.kind==='video'?'视频':'图片',
+      params:q.params,creation:{prompt:q.prompt,reference:ref?{nodeId:null,assetVersionId:ref,label:'参考图'}:null}}
+    const issue=contracts[q.kind].validate(q.params,docRef.current.assetVersions)
+    if(issue){setMessage({text:issue,error:true});return}
+    const before=historyRef.current.present
+    const next={...before,nodes:[...before.nodes,candidate]}
+    if(q.mode==='subscription'){
+      setConfirmation({...q,before,next,ids,nodeId:candidate.id,id:globalThis.crypto.randomUUID()})
+    }else{
+      if(!commit(next))return
+      revealNodes.current=ids.add(candidate.id)
+      choose({nodes:new Set([candidate.id]),edges:new Set()})
+      setApproval({id:globalThis.crypto.randomUUID(),graph:next,quick:true,targetId:candidate.id,configurationId:docRef.current.generation.configurationId})
+    }
+  }
+  function startLocal(){
+    const q=confirmation
+    void task(async()=>{
+      if(!q||historyRef.current.present!==q.before)throw Error('草稿已变化，请重新确认')
+      const saved=await save(q.next)
+      remember(editHistory(historyRef.current,q.next))
+      revealNodes.current=q.ids.add(q.nodeId)
+      choose({nodes:new Set([q.nodeId]),edges:new Set()})
+      setConfirmation(null)
+      try{
+        const value=await request('/local-image',{confirmed:true,operationId:q.id,revisionId:saved.graph.headRevisionId,
+          nodeId:q.nodeId,ratio:q.ratio,refs:q.refs})
+        updateDocument(value.document)
+        setMessage({text:'已交给本地 Codex · 可以继续浏览画布'})
+      }catch(e){
+        try{updateDocument(await request())}catch{}
+        throw Error(e.message+'。请先查运行记录，不自动重试。')
+      }
+    })
+  }
   const graph = history?.present
   const versions = document?.assetVersions ?? []
   const issues = useMemo(() => graph ? nodeIssues(graph, versions) : {}, [graph, versions])
@@ -664,7 +757,7 @@ function Studio() {
     const byVersion = new Map(document.assetVersions.map(version => [version.id, version]))
     for (const step of document.nodeRuns) {
       const run = byRun.get(step.runId)
-      if (step.status !== 'completed') continue
+      if (step.status !== 'completed' && !step.outputs.images?.length) continue
       const values = step.outputs.images ?? [step.outputs.video ?? step.outputs.image ?? step.outputs.audio]
       const versions = values.map(value => byVersion.get(value?.assetVersionId)).filter(Boolean)
       if (versions.length) results.set(step.nodeId, { versions, seq: byRevision.get(run?.revisionId) })
@@ -683,10 +776,10 @@ function Studio() {
       : node.kind === 'text' ? node.params.text.slice(0, 44)
       : file ? assetNames.get(file.assetId) : null
     return { ...base, type: 'media', parentId: node.parentId ?? undefined,
-      data: { title: liveTitle(node.title, node.kind, node.kind === 'image' ? imageLive : videoLive), summary,
+      data: { quick:!flowMode, showPreview, title: liveTitle(node.title, node.kind, node.kind === 'image' ? imageLive : videoLive), summary,
         id: node.id, kind: node.kind, file, chooseFile: chooseImportFile, busy, projectKey: document?.projectKey, ...ports(node, versions),
         results: cardResults.get(node.id), missing: issue.missing, invalid: Boolean(issue.invalid || issue.missing.length) } }
-  }), [graph, drag, selection, issues, versions, assetNames, imageLive, videoLive, cardResults, flow, chooseImportFile, busy, document?.projectKey])
+  }), [graph, drag, selection, issues, versions, assetNames, imageLive, videoLive, cardResults, flow, chooseImportFile, busy, document?.projectKey,flowMode])
   const edges = useMemo(() => (graph?.edges ?? []).map(edge => ({
     id: edge.id, source: edge.source.nodeId, sourceHandle: edge.source.portId, target: edge.target.nodeId,
     targetHandle: edge.target.portId, selected: selection.edges.has(edge.id), deletable: false,
@@ -803,8 +896,35 @@ function Studio() {
     ? funding(approvalGraph, document.generation) : { paidNodes: [] }
   const hasSpeech = approvalGraph?.nodes.some(node => node.kind === 'speech')
   const dirty = JSON.stringify(graph) !== JSON.stringify(document.graph.draft)
-  return <div className="studio" onKeyDown={keys}>
-    <header className="toolbar">
+  return <div className={'studio '+(flowMode?'advanced':'simple')} onKeyDown={keys}>
+    <nav className="topbar" aria-label="设计工作台">
+      <div className="canvas-id"><span><Icon name="logo" size={21}/></span>
+        <button onClick={()=>openView('project')} title="切换或管理项目">{document.project.name}<Icon name="down" size={14}/></button></div>
+      <div className="switcher"><button aria-pressed={!flowMode} onClick={()=>flowMode&&switchView()}>画布</button>
+        <button aria-pressed={flowMode} onClick={()=>!flowMode&&switchView()}>工作流</button></div>
+      <div className="topactions">
+        {!flowMode&&<><Tool name="undo" label="撤销操作" disabled={busy||!history.past.length} onClick={back}/>
+        <Tool name="redo" label="重做操作" disabled={busy||!history.future.length} onClick={forward}/>
+        {document.storagePercent>=80&&<button className="warn" title="项目记录接近上限，点击导出备份" disabled={busy} onClick={exportLocalProject}>已用 {document.storagePercent}% · 导出</button>}
+        <Tool name="save" label="保存画布" onClick={saveOnly} disabled={busy}><span>{dirty?'保存':'已保存'}</span></Tool></>}
+        <Tool name="settings" label="生成设置" onClick={()=>showSettings('channels')} disabled={busy}/>
+      </div>
+    </nav>
+    {!flowMode&&<div className="studio-tools">
+      <Tool name="plus" label="新建项目" onClick={()=>changeProject('new')} disabled={busy}/>
+      <Tool name="upload" label="导入素材到画布" onClick={()=>chooseImportFile()} disabled={busy}/>
+      <Tool name="text" label="文字便签" onClick={()=>{add('text');setInspectorOpen(true);setInspectorView('project')}} disabled={busy}/>
+      <hr/>
+      <Tool name="assets" label="素材库" aria-pressed={inspectorOpen&&inspectorView==='assets'} onClick={()=>openView('assets')}/>
+      <Tool name="runs" label="运行记录" aria-pressed={inspectorOpen&&inspectorView==='runs'} onClick={()=>openView('runs')}/>
+      <Tool name="folder" label="项目管理" aria-pressed={inspectorOpen&&inspectorView==='project'} onClick={()=>openView('project')}/>
+      {Boolean(selection.nodes.size||selection.edges.size)&&<Tool name="trash" label="从画布移除选中项" onClick={remove} disabled={busy}/>}
+    </div>}
+    {(!flowMode&&(message.error||running||busy||message.text!=='本地项目已打开'&&message.text!=='等待用户确认'))&&
+      <div role="status" className={'notice '+(message.error?'warn':'')}>{running?'Codex 作图中 · 请勿重复提交':busy?'正在处理…':message.text}
+        {!running&&!busy&&<Tool name="close" label="关闭提示" onClick={()=>setMessage({text:'本地项目已打开'})}/>}</div>}
+
+    <header className="toolbar" hidden={!flowMode}>
       <div className="brand">
         <button type="button" className="project-trigger" aria-label="项目详情" aria-expanded={inspectorOpen}
           aria-controls="studio-inspector" onClick={toggleInspector}>
@@ -837,8 +957,13 @@ function Studio() {
       <div role="status" className={message.error ? 'warn' : 'status'}>{message.text} · {dirty ? '未保存' : `已保存 v${document.graph.draftSeq}`}</div>
     </header>
     <div className="workspace" data-inspector-open={inspectorOpen}>
-      <div className="canvas" ref={boundsRef}>
-        <ReactFlow nodes={nodes} edges={edges} nodeTypes={nodeTypes} nodesDraggable={!busy} nodesConnectable={!busy}
+      <div className="canvas" ref={boundsRef}
+        onDragOver={e=>{if(e.dataTransfer.types.includes('Files'))e.preventDefault()}}
+        onDrop={e=>{e.preventDefault();const list=Array.from(e.dataTransfer.files);if(list.length&&!busy)void(async()=>{for(const f of list)await upload(f,null)})()}}>
+        {!flowMode&&!graph.nodes.length&&!inspectorOpen&&<Start onImport={()=>chooseImportFile()} onVideo={()=>{setMode('video');if(!videoLive)showSettings('video')}}
+          onPrompt={()=>{setMode('subscription');setPrompt('以参考图中的商品为主体，保持产品结构、比例与颜色不变。浅色石材台面，左侧柔和窗光，自然接触阴影，画面右侧留白，不添加文字。')}}/>}
+        <ReactFlow nodes={nodes} edges={edges} nodeTypes={nodeTypes} nodesDraggable={!busy} nodesConnectable={!busy&&flowMode}
+          onNodeDoubleClick={(_,n)=>{if(!flowMode){const v=n.data.file||n.data.results?.versions?.find(v=>v.sha256);if(v)showPreview(v);else{setInspectorView('project');setInspectorOpen(true)}}}}
           onNodesChange={updateDrag} onNodeDragStop={settleDrag} onSelectionDragStop={settleDrag}
           onEdgesChange={changes => applySelection(changes, 'edges')}
           onConnect={connect} onConnectEnd={finishConnect} isValidConnection={connection => !classifyConnection(connection)}
@@ -858,6 +983,7 @@ function Studio() {
       <aside ref={inspectorRef} id="studio-inspector" className="inspector" aria-label="项目详情" inert={!inspectorOpen}>
         <div className="inspector-inner">
           <header className="inspector-identity">
+            <Tool name="close" label="收起详情" onClick={toggleInspector}/>
             <span className="project-mark" aria-hidden="true">◇</span>
             <div><strong>{document.project.name}</strong><small>{document.graph.name}</small></div>
           </header>
@@ -913,7 +1039,7 @@ function Studio() {
               </section>
             </div>
             <div hidden={inspectorView !== 'assets'}>
-              <Assets versions={versions} assetNames={assetNames} selected={assetPreview} select={setAssetPreview}
+              <Assets showPreview={showPreview} versions={versions} assetNames={assetNames} selected={assetPreview} select={setAssetPreview}
                 projectKey={document.projectKey} />
             </div>
             <div hidden={inspectorView !== 'runs'}>
@@ -923,7 +1049,7 @@ function Studio() {
         </div>
       </aside>
     </div>
-    <div className="creator-dock">
+    <div className="creator-dock" hidden={!flowMode}>
       <button type="button" className="creator-handle" aria-label={collapsed ? '展开创作输入条' : '折叠创作输入条'}
         tabIndex={collapsed ? -1 : 0} aria-expanded={!collapsed} onClick={() => rememberCollapse(!collapsed)}>
         <span aria-hidden="true">{collapsed ? '▴' : '▾'}</span>
@@ -938,6 +1064,24 @@ function Studio() {
         setDraftParams(current => ({ ...current, [kind]: { ...current[kind], [key]: value } }))}
       nodes={nodeChoices} assets={assetChoices} uploadReference={uploadReference} onCreate={createFromBar} busy={busy} />
     </div>
+    {!flowMode&&<QuickDock key={document.projectKey} project={document} request={request} versions={versions}
+      url={v=>mediaUrl(v,document.projectKey)} label={v=>assetNames.get(v.assetId)}
+      selected={active&&imageVersionOf(active,cardResults,versions)} settings={tab=>showSettings(tab||'channels')} execute={beginQuick}
+      busy={busy||!!running} mode={mode} setMode={setMode} prompt={prompt} setPrompt={setPrompt} status={subscription} refresh={updateDocument}/>}
+    {preview&&<Preview desktop={desktop} request={request} version={preview} label={assetNames.get(preview.assetId)} url={v=>mediaUrl(v,document.projectKey)} close={()=>showPreview(null)}/>}
+    {settings&&<ChannelPanel initialTab={settings} request={request} close={()=>showSettings(null)}
+      localStatus={subscription} checkLocal={checkLocal}
+      refresh={async()=>{updateDocument(await request());await checkLocal()}}
+      onAudio={value=>{updateDocument(value.document);add('import',value.versionId);showSettings(null);setMessage({text:'语音已加入画布，请保存项目'})}}/>}
+    {confirmation&&<ConfirmDialog label="生成一张图片" onCancel={()=>!busy&&setConfirmation(null)}>
+      <strong>用本地 Codex 订阅生成 1 张图</strong>
+      <p>目标比例 {confirmation.ratio} · {confirmation.refs.length} 张参考图</p>
+      <p className="prompt-review">{confirmation.prompt}</p>
+      <p>将由本机 Codex CLI 把提示词和所选图片发送给当前订阅的云端服务，使用当前登录账户的额度。请确认素材允许外发。原生尺寸由模型决定，可另行放大导出。</p>
+      {message.error&&<p role="alert" className="warn">{message.text}</p>}
+      <button data-dialog-cancel disabled={busy} onClick={()=>setConfirmation(null)}>取消</button>
+      <button className="primary" disabled={busy} onClick={startLocal}>确认生成</button>
+    </ConfirmDialog>}
     {clearPending && <ConfirmDialog label="确认清空画布" descriptionId="clear-canvas-description" onCancel={cancelDialog}>
       <strong>确认清空画布</strong>
       <p id="clear-canvas-description">将清除当前项目的所有节点和连线。素材库和运行记录会保留。</p>
@@ -948,7 +1092,7 @@ function Studio() {
     {approval && <ConfirmDialog label="确认渠道生成" onCancel={cancelDialog}>
       <strong>确认本次运行</strong>
       <p>最多提交 {canSubmit && !budgetIssue ? paidNodes.length : 0} 个付费节点，每节点仅提交一次。
-        {!canSubmit && ' 本次只生成模拟结果。'}</p>
+        {!canSubmit && (flowMode?' 本次只生成模拟结果。':' 渠道无法使用，请检查设置。')}</p>
       {budgetIssue && <p className="warn">{budgetIssue}</p>}
       {hasSpeech && <p>{speechStatus[document.generation.speechState]}，本次语音只生成占位素材。</p>}
       <ul>{paidNodes.map(node => {
@@ -965,7 +1109,7 @@ function Studio() {
         <p>确认后，受支持的参考图会从本机发送到已配置的渠道。</p>}
       {message.error && <p className="warn" role="alert">{message.text}</p>}
       <button type="button" data-dialog-cancel disabled={busy} onClick={cancelDialog}>取消</button>
-      <button className="primary" type="button" disabled={busy || Boolean(budgetIssue)} onClick={generate}>确认提交</button>
+      <button className="primary" type="button" disabled={busy || Boolean(budgetIssue)||(!flowMode&&!canSubmit)} onClick={generate}>确认提交</button>
     </ConfirmDialog>}
   </div>
 }

@@ -28,6 +28,7 @@ try {
   const transform = () => viewport.evaluate(element => getComputedStyle(element).transform)
   const clear = () => page.locator('.react-flow__pane').click({ position: { x: 25, y: 95 } })
   const approve = () => button('确认提交').click()
+  await page.addInitScript(() => localStorage.setItem('canvas.view','flow'))
   await page.goto(server.url)
 
   await button('+ 参考').click()

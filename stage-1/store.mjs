@@ -162,8 +162,12 @@ export function createStore(dataRoot, projectName = '本地设计项目') {
     return document
   }
   async function commit(next) {
-    const bytes = Buffer.from(JSON.stringify(next, null, 2) + '\n')
+    const bytes = Buffer.from(JSON.stringify(next) + '\n')
     if (bytes.length > documentLimit) throw failure(413, '项目 JSON 已达 32 MiB，不能继续追加；请备份后迁移')
+    if (document) {
+      const previous = Buffer.from(JSON.stringify(document) + '\n')
+      await replaceFile(join(folder, 'document.previous.json'), previous)
+    }
     await replaceFile(documentPath, bytes)
     document = next
   }

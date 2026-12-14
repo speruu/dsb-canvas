@@ -183,8 +183,9 @@ test('standard images accept inline PNG and same-origin PNG URL, but refuse off-
     const result = await createGeneration(store, adapter).confirm(revisionId, randomUUID())
     assert.equal(observations.image, 1)
     assert.equal(observations.download, crossOrigin ? 0 : 1)
-    assert.equal(result.document.assetVersions.length, crossOrigin ? 0 : 2)
-    assert.equal(step(result, generation).execution.phase, crossOrigin ? 'submission_unknown' : 'completed')
+    assert.equal(result.document.assetVersions.length, crossOrigin ? 1 : 2)
+    assert.equal(step(result, generation).execution.phase, crossOrigin ? 'partial' : 'completed')
+    if (crossOrigin) assert.equal(result.document.runs[0].outcome, 'partial')
     assert.doesNotMatch(await readFile(join(root, 'document.json'), 'utf8'), /b64_json|https:/)
   }
 })

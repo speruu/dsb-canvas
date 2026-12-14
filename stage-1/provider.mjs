@@ -90,6 +90,7 @@ export function createProvider({
     const value = readCredential(channel.credentialEnv)?.trim()
     return value && /^[!-~]+$/.test(value) ? value : null
   }
+  const account = () => fingerprint(JSON.stringify([channel.channelId, channel.credentialEnv, credential()]))
   const state = () => channel.state !== 'configured' ? channel.state : credential() ? 'ready' : 'credential_missing'
   async function request(path, { body, authenticate = true, timeout = 90_000 } = {}) {
     if (channel.state !== 'configured') throw failure(503, '还没配置渠道')
@@ -138,9 +139,9 @@ export function createProvider({
     return media(await boundedBytes(response, mediaLimit), kind)
   }
   return {
-    state, models: channel.models, channelId: channel.channelId,
+    state, models: channel.models, get channelId() { return account() },
     concurrency: channel.concurrency, maxRunCny: channel.maxRunCny,
-    configurationId: () => fingerprint(JSON.stringify({ channel, state: state() })),
+    configurationId: () => fingerprint(JSON.stringify({ channel, state: state(), account: account() })),
     available: () => state() === 'ready',
     imageReferences: channel.imageFormat === 'task-content' || channel.state !== 'configured',
     async reachable() {
@@ -162,17 +163,21 @@ export function createProvider({
       if (!taskContent) {
         // 普通图片接口可能不返回可续取的任务编号。链接与编码仅在本次请求内使用。
         const entries = []
+        let lastError
         for (const entry of response.data) {
-          if (typeof entry?.b64_json === 'string') {
-            const encoded = entry.b64_json
-            if (!/^[A-Za-z0-9+/]+={0,2}$/.test(encoded)) throw failure(502, '图片编码无效')
-            const bytes = Buffer.from(encoded, 'base64')
-            if (bytes.toString('base64') !== encoded) throw failure(502, '图片编码无效')
-            entries.push(media(bytes, 'image'))
-          } else if (typeof entry?.url === 'string') {
-            entries.push(await fetchMedia(entry.url, 'image'))
-          } else throw failure(502, '图片响应缺少产物')
+          try {
+            if (typeof entry?.b64_json === 'string') {
+              const encoded = entry.b64_json
+              if (!/^[A-Za-z0-9+/]+={0,2}$/.test(encoded)) throw failure(502, '图片编码无效')
+              const bytes = Buffer.from(encoded, 'base64')
+              if (bytes.toString('base64') !== encoded) throw failure(502, '图片编码无效')
+              entries.push(media(bytes, 'image'))
+            } else if (typeof entry?.url === 'string') {
+              entries.push(await fetchMedia(entry.url, 'image'))
+            } else throw failure(502, '图片响应缺少产物')
+          } catch (error) { lastError = error }
         }
+        if (!entries.length) throw lastError
         return { media: entries }
       }
       const taskId = checkId(response.id)

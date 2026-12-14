@@ -1,0 +1,176 @@
+import { useEffect, useRef, useState } from 'react'
+import { ParameterControls, quote } from './creator.jsx'
+import { modelFor } from './model.mjs'
+
+const marks = {
+  logo:'M3 9 12 4l9 5-9 5zM3 13l9 5 9-5M3 17l9 5 9-5',
+  image:'M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2zM3 17l5-5 4 4 3-3 6 6M16 8a1.5 1.5 0 1 1-3 0 1.5 1.5 0 1 1 3 0',
+  text:'M4 7V4h16v3M12 4v16M8 20h8',
+  video:'M3 6h12v12H3zM15 10l6-3v10l-6-3',
+  sound:'M4 10v4M8 6v12M12 3v18M16 7v10M20 9v6',
+  upload:'M12 16V3m-5 5 5-5 5 5M4 15v5h16v-5',
+  folder:'M3 6a1 1 0 0 1 1-1h6l2 3h8a1 1 0 0 1 1 1v10H3z',
+  undo:'M4 10h10a6 6 0 0 1 6 6v2M9 5l-5 5 5 5',
+  redo:'M20 10H10a6 6 0 0 0-6 6v2M15 5l5 5-5 5',
+  settings:'M4 7h8m4 0h4M4 17h3m4 0h9M12 7a2 2 0 1 0 4 0 2 2 0 1 0-4 0M7 17a2 2 0 1 0 4 0 2 2 0 1 0-4 0',
+  runs:'M3 11a9 9 0 1 1 2 7M3 5v6h6M12 7v5l3 2',
+  assets:'M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z',
+  star:'m10 3 2.6 6.4L19 12l-6.4 2.6L10 21l-2.6-6.4L1 12l6.4-2.6zM19 2v5m-2.5-2.5h5',
+  save:'M4 3h13l4 4v14H3V3zM8 3v6h8V3M8 21v-7h8v7',
+  eye:'M2 12Q12 -3 22 12 12 27 2 12ZM15 12a3 3 0 1 1-6 0 3 3 0 1 1 6 0',
+  trash:'M3 6h18M9 6V3h6v3M6 6l1 15h10l1-15M10 10v7m4-7v7',
+  plus:'M12 4v16M4 12h16', down:'m6 9 6 6 6-6', close:'m5 5 14 14M19 5 5 19',
+  arrow:'M12 20V4m-7 7 7-7 7 7', download:'M12 3v13m-5-5 5 5 5-5M4 17v4h16v-4',
+  flow:'M3 4h6v6H3zM15 14h6v6h-6zM9 7h3v10h3',
+}
+export function Icon({name,size=18}) {
+  return <svg aria-hidden="true" width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round"><path d={marks[name]}/></svg>
+}
+export function Tool({name,label,children,...props}) {
+  return <button type="button" aria-label={label} title={label} {...props}><Icon name={name}/>{children}</button>
+}
+export function Start({onImport,onPrompt,onVideo}) {
+  return <div className="launch"><div className="folio" aria-hidden="true">
+    <div className="swatch"><b/><i/><i/><i/></div>
+    <div className="print"><div className="sky"><b/><i/><i/><i/></div></div>
+    <div className="film"><svg width="24" height="24" viewBox="0 0 24 24"><path fill="white" d="M7 4v16l13-8z"/></svg></div>
+  </div>
+  <h1>想创作什么？</h1><p>拖入素材，或在下方描述你的想法</p>
+  <div><Tool name="upload" label="导入本地素材" onClick={onImport}>导入素材</Tool>
+    <Tool name="image" label="使用商品摄影提示词" onClick={onPrompt}>商品摄影</Tool>
+    <Tool name="video" label="开始视频创作" onClick={onVideo}>制作短片</Tool></div>
+  </div>
+}
+
+const ratios=['1:1','3:2','2:3','4:5','16:9','9:16']
+export function QuickDock({project,request,versions,url,label,settings,execute,mode,setMode,busy,prompt,setPrompt,status,refresh,selected}) {
+  const [ratio,setRatio]=useState('1:1')
+  const [refs,setRefs]=useState([])
+  const [menu,pick]=useState(false)
+  const [form,setForm]=useState({image:{size:'1024x1024',count:1},video:{aspectRatio:'16:9',resolution:'720p',duration:5}})
+  const [warning,warn]=useState('')
+  const [reading,setReading]=useState(false)
+  const text=useRef(null), files=useRef(null)
+  const models=project.generation.models
+  const local=mode==='subscription'
+  const kind=mode==='video'?'video':'image'
+  const model=!local && modelFor(models,kind,form[kind])
+  const ready=local?status.available:project.generation.available && !!model
+  const usable=versions.filter(v=>v.kind==='image' && !!v.sha256 && v.byteLength<=7*1024*1024)
+  const max=local?5:kind==='image' && project.generation.imageReferences?1:0
+  const disabled=busy||reading
+  const add=v=>{if(!refs.includes(v.id))setRefs([...refs,v.id]);pick(false);warn('')}
+  const submit=()=>{
+    if(disabled)return
+    if(!ready){settings();return}
+    if(!prompt.trim()){text.current?.focus();return}
+    if(refs.length>max){warn('请先移除超出当前渠道限制的参考图');return}
+    execute({mode,kind,params:local?{size:'1024x1024',count:1}:form[kind],prompt:prompt.trim(),refs,ratio})
+  }
+  async function upload(list){
+    if(!list.length)return
+    if(list.length+refs.length>max){warn('当前最多使用 '+max+' 张参考图');return}
+    let ids=refs
+    warn('');setReading(true)
+    try{
+      for(const f of list){
+        if(!['image/png','image/jpeg','image/webp'].includes(f.type)||f.size>7*1024*1024)throw Error('请使用 7 MiB 以内的 PNG、JPEG 或 WebP')
+        const payload=await request('/upload?name='+encodeURIComponent(f.name),undefined,{method:'POST',headers:{'content-type':'application/octet-stream'},body:f})
+        refresh(payload.document)
+        if(payload.document.assetVersions.find(v=>v.id===payload.versionId)?.kind!=='image') throw Error('文件内容不是图片')
+        ids=ids.concat(payload.versionId);setRefs(ids)
+      }
+      pick(false)
+    }catch(e){warn(e.message)}finally{setReading(false)}
+  }
+  return <div className="quickdock" onKeyDown={e=>{e.stopPropagation();if(e.key==='Escape')pick(false)}}>
+    <div className="q-tabs" role="group" aria-label="创作工具">
+      {[['subscription','star','Codex 生图'],['image','image','渠道生图'],['video','video','视频']].map(([key,icon,caption])=>
+      <Tool name={icon} key={key} label={caption} disabled={disabled} aria-pressed={mode===key} onClick={()=>{setMode(key);warn('');pick(false)}}>{caption}</Tool>)}
+      <Tool name="sound" label="语音合成" onClick={()=>settings('speech')} disabled={disabled}>语音</Tool>
+    </div>
+    <div className="q-fields">
+      {max>0&&<Tool name="plus" label="添加参考图" className="refbtn" onClick={()=>pick(!menu)} disabled={disabled||refs.length>=max}><small>参考图</small></Tool>}
+      <textarea ref={text} aria-label="创意描述" rows="2" value={prompt} maxLength="4000" disabled={disabled}
+        onKeyDown={e=>{if((e.ctrlKey||e.metaKey)&&e.key==='Enter'&&!e.nativeEvent.isComposing)submit()}}
+        onPaste={e=>{if(max&&e.clipboardData.files.length){e.preventDefault();void upload(Array.from(e.clipboardData.files))}}}
+        onChange={e=>setPrompt(e.target.value)}
+        placeholder={kind==='video'?'描述主体动作、镜头运动和氛围…':'描述想要的画面，或添加参考图并说明修改区域…'} />
+    </div>
+    {refs.length>0&&<div className="q-refs">{refs.map((id,i)=><button key={id} disabled={disabled} onClick={()=>{setRefs(refs.filter(r=>r!==id));warn('')}} title={'移除参考图 '+(i+1)}>
+    <img src={url({id})} alt={'参考图 '+(i+1)}/><span>×</span></button>)}<small>{refs.length} / {max} 张参考图</small></div>}
+    {warning&&<small className="warn" role="alert">{warning}</small>}
+    {menu&&<div className="ref-menu"><div><strong>选择参考图 · 最多 {max} 张</strong><Tool name="close" label="关闭参考面板" onClick={()=>pick(false)}/></div>
+      <button onClick={()=>files.current.click()} disabled={reading}>从电脑上传</button>
+      {selected && usable.includes(selected)&&!refs.includes(selected.id)&&<button onClick={()=>add(selected)}>使用画布选中图片</button>}
+      <section>{usable.slice().reverse().map(v=><button key={v.id} title={label(v)} disabled={refs.includes(v.id)||reading} onClick={()=>add(v)}><img src={url(v)} alt={label(v)}/></button>)}</section>
+      <small>支持粘贴图片，每张不超过 7 MiB</small>
+    </div>}
+    <input ref={files} hidden type="file" multiple={local} accept="image/png,image/jpeg,image/webp" aria-label="选择多张参考图" onChange={e=>{void upload(Array.from(e.target.files));e.target.value=''}}/>
+    <footer>
+      {local?<><select aria-label="目标画幅" value={ratio} onChange={e=>setRatio(e.target.value)} disabled={disabled}>
+        {ratios.map(r=><option key={r} value={r}>{r}</option>)}</select>
+        <button className="q-state" title="查看本地订阅与渠道设置" onClick={()=>settings()}><i data-ready={!!ready}/>{ready?'本地订阅':status.checking?'检测中':'连接订阅'}</button>
+        <small className="resolution-info">原生尺寸随模型 · 可放大导出</small></>:ready?
+        <ParameterControls kind={kind} area="快捷" params={form[kind]} models={models[kind]} onParam={(k,v)=>setForm({...form,[kind]:{...form[kind],[k]:v}})} disabled={disabled}/>:
+        <small>需先在渠道设置中连接{kind==='video'?'视频':'图片'}服务</small>}
+      <button type="button" disabled={disabled||(local&&status.checking)||(ready&&!prompt.trim())} className="create-now" onClick={submit}>
+      {!ready?'去连接':local?'生成图片':quote(kind,form[kind],model)}<Icon name="arrow" size={16}/></button>
+    </footer>
+  </div>
+}
+
+export function Preview({ version, url, label, close, desktop, request }) {
+  const ref=useRef(null), [dimensions,setDimensions]=useState(''), [error,setError]=useState('')
+  const [edge,setEdge]=useState(0), [saving,setSaving]=useState(false)
+  useEffect(()=>{ref.current.showModal()},[])
+  const [path,setPath]=useState('')
+  async function deliver(saveLocal){
+    if(saving)return
+    setSaving(true);setError('');setPath('')
+    try{
+      const destination='/save-media?id='+encodeURIComponent(version.id)+'&edge='+edge
+      if(saveLocal && edge===0){
+        setPath((await request(destination,{})).path)
+        return
+      }
+      const response=await fetch(url(version))
+      if(!response.ok)throw Error('读取素材失败')
+      let blob=await response.blob()
+      if(edge>0){
+        const source=await createImageBitmap(blob)
+        const scale=edge/Math.max(source.width,source.height)
+        const canvas=document.createElement('canvas')
+        canvas.width=Math.max(1,Math.round(source.width*scale));canvas.height=Math.max(1,Math.round(source.height*scale))
+        const ctx=canvas.getContext('2d')
+        ctx.imageSmoothingEnabled=true;ctx.imageSmoothingQuality='high'
+        ctx.drawImage(source,0,0,canvas.width,canvas.height);source.close()
+        blob=await new Promise(resolve=>canvas.toBlob(resolve,'image/png'))
+        if(!blob)throw Error('无法导出，请选原图')
+      }
+      if(saveLocal){
+        setPath((await request(destination,undefined,{method:'POST',headers:{'content-type':'image/png'},body:blob})).path)
+        return
+      }
+      const link=document.createElement('a')
+      link.href=URL.createObjectURL(blob)
+      link.download='canvas-'+version.id.slice(0,8)+(edge?'-'+edge:'')+'.'+(edge?'png':version.mediaType.split('/')[1].replace('mpeg','mp3'))
+      document.body.append(link);link.click();link.remove()
+      if(desktop)close()
+      setTimeout(()=>URL.revokeObjectURL(link.href),60000)
+    }catch(e){setError(e.message)}finally{setSaving(false)}
+  }
+  return <dialog className="viewer" ref={ref} onCancel={close} aria-label="预览与导出">
+    <header><strong>{label}</strong><span>{dimensions}</span><Tool name="close" label="关闭预览" onClick={close}/></header>
+    <div>{version.kind==='image'?<img src={url(version)} alt={label} onLoad={e=>setDimensions(e.target.naturalWidth+' × '+e.target.naturalHeight)}/>:
+      version.kind==='video'?<video src={url(version)} controls/>:<audio src={url(version)} controls/>}</div>
+    <footer>{version.kind==='image'&&<><select aria-label="导出尺寸" value={edge} disabled={saving} onChange={e=>{setEdge(Number(e.target.value));setPath('')}}>
+      <option value="0">原始图片</option><option value="2000">长边 2000 px</option><option value="2560">长边 2560 px</option><option value="4096">长边 4096 px</option></select>
+      {edge>0&&<small>等比重采样 PNG，不增加原生细节</small>}</>}
+      {error&&<small className="warn">{error}</small>}
+      <Tool name="download" label={desktop?"另存为":"下载素材"} disabled={saving} onClick={()=>deliver(false)}>{desktop?"另存为":"浏览器下载"}</Tool>
+      <Tool name="download" label="保存到本机" className="create-now" disabled={saving} onClick={()=>deliver(true)}>{saving?'正在校验…':'保存到本机'}</Tool>
+      {path&&<small role="status" className="delivery-path">已校验保存 <input aria-label="保存路径" readOnly value={path} onFocus={e=>e.target.select()}/></small>}
+    </footer>
+  </dialog>
+}

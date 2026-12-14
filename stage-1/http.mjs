@@ -1,3 +1,6 @@
+import { exportRoutes } from './exports.mjs'
+import { localRoutes } from './local-jobs.mjs'
+import { settingsRoutes } from './settings.mjs'
 import { createReadStream } from 'node:fs'
 import { Readable } from 'node:stream'
 import { loadChannel } from './channel.mjs'
@@ -53,16 +56,17 @@ async function mediaResponse(store, request) {
     'content-range': `bytes ${start}-${end}/${version.byteLength}` } })
 }
 
-export async function createStudioRoutes({ dataRoot, configFile, adapter }) {
+export async function createStudioRoutes({ dataRoot, configFile, adapter, local }) {
   const catalog = createProjectCatalog(dataRoot)
-  const provider = adapter ?? createProvider({ channel: await loadChannel(configFile) })
-  const submissions = createSubmissionQueue(provider.concurrency)
+  let provider = adapter ?? createProvider({ channel: await loadChannel(configFile) })
+  let submissions = createSubmissionQueue(provider.concurrency)
   const generations = new Map()
+  let active = 0, editing = false
   function attach(project) {
     const { key, projects, store } = project
     if (!generations.has(key)) generations.set(key, createGeneration(store, provider, submissions))
     const generation = generations.get(key)
-    const decorate = document => ({ ...document, projectKey: key, projects })
+    const decorate = document => ({ ...jobs.decorate(document), projectKey: key, projects })
     return { ...project, generation, decorate, view: document => decorate(generation.view(document)) }
   }
   const route = (method, suffix, handle) => ({
@@ -71,7 +75,16 @@ export async function createStudioRoutes({ dataRoot, configFile, adapter }) {
     requestBody: method === 'POST' ? 'streaming' : 'buffered',
     async fetch(request) {
       try {
-        return await handle(request)
+        const execution = suffix === '/confirm' || suffix === '/action'
+        const config = suffix === '/save-settings' && method === 'POST'
+        if ((config && (active || editing)) || (execution && editing)) throw failure(409, '渠道正在使用，请稍后再试')
+        if (execution) active++
+        if (config) editing = true
+        try { return await handle(request) }
+        finally {
+          if (execution) active--
+          if (config) editing = false
+        }
       } catch (error) {
         if (!error.status) console.error('[design-studio] 本地请求处理失败')
         return json({ error: error.status ? error.message : '本地项目读写失败' }, error.status ?? 500)
@@ -82,7 +95,16 @@ export async function createStudioRoutes({ dataRoot, configFile, adapter }) {
     const key = new URL(request.url).searchParams.get('project')
     return handle(request, attach(await catalog.open(key)))
   })
+  const jobs = localRoutes({ route, projectRoute, readJson, json, dataRoot, local })
+  function updateProvider(channel) {
+    provider = createProvider({ channel })
+    submissions = createSubmissionQueue(provider.concurrency)
+    generations.clear()
+  }
   return [
+    ...jobs.routes,
+    ...exportRoutes({ projectRoute, dataRoot, boundedRead, json }),
+    ...settingsRoutes({ route, projectRoute, readJson, json, dataRoot, configFile, updateProvider }),
     projectRoute('GET', '', async (_request, { store, view }) => json(view(await store.read()))),
     projectRoute('GET', '/media', (request, { store }) => mediaResponse(store, request)),
     projectRoute('POST', '/save', async (request, { store, view }) => json(view(await store.save(await readJson(request))))),
@@ -92,9 +114,9 @@ export async function createStudioRoutes({ dataRoot, configFile, adapter }) {
       return json({ ...payload, document: view(payload.document) })
     }),
     projectRoute('POST', '/confirm', async (request, { generation, decorate }) => {
-      const { revisionId, operationId, targetNodeId, configurationId } = await readJson(request)
+      const { revisionId, operationId, targetNodeId, configurationId, allowSimulation } = await readJson(request)
       generation.checkConfiguration(configurationId)
-      const payload = await generation.confirm(revisionId, operationId, targetNodeId)
+      const payload = await generation.confirm(revisionId, operationId, targetNodeId, allowSimulation !== false, configurationId)
       return json({ ...payload, document: decorate(payload.document) })
     }),
     projectRoute('POST', '/action', async (request, { generation, decorate }) => {

@@ -14,7 +14,7 @@ const html = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
 </head><body><div id="design-studio-app"></div><script type="module" src="/board.mjs"></script></body></html>`
 
 export async function startDevServer({
-  port = 4179, dataRoot = fileURLToPath(new URL('.data/', stageRoot)), adapter,
+  port = 4179, dataRoot = fileURLToPath(new URL('.data/', stageRoot)), adapter, local,
   configFile = new URL('../config.local.json', stageRoot),
 } = {}) {
   const bundled = await build({
@@ -23,7 +23,7 @@ export async function startDevServer({
     jsx: 'automatic', loader: { '.css': 'text' }, define: { 'process.env.NODE_ENV': '"production"' },
   })
   const board = bundled.outputFiles[0].contents
-  const routes = new Map((await createStudioRoutes({ dataRoot, configFile, adapter })).map(route => [route.path, route]))
+  const routes = new Map((await createStudioRoutes({ dataRoot, configFile, adapter, local })).map(route => [route.path, route]))
 
   async function serve(request) {
     const actualPort = server.address().port

@@ -34,6 +34,7 @@ try {
   const errors = []
   page.on('pageerror', error => errors.push(error.message))
   const button = name => page.getByRole('button', { name, exact: true })
+  await page.addInitScript(() => localStorage.setItem('canvas.view','flow'))
   await page.goto(server.url)
   await button('运行记录').click()
   await button('确认生成').click()

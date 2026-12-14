@@ -29,6 +29,7 @@ try {
   assert.equal(state.status, 200)
   assert.equal((await fetch(server.url + '/api/design-studio/save', { method: 'POST',
     headers: { origin: 'https://untrusted.test', 'content-type': 'application/json' }, body: '{}' })).status, 403)
+  await page.addInitScript(() => localStorage.setItem('canvas.view','flow'))
   await page.goto(server.url)
   await page.getByText('还没配置渠道 · 仅模拟', { exact: true }).waitFor()
   const details = button('项目详情')

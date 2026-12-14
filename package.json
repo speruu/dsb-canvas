@@ -1,6 +1,6 @@
 {
   "name": "dsb-canvas",
-  "version": "0.4.7",
+  "version": "0.5.3",
   "private": true,
   "type": "module",
   "license": "MIT",
@@ -11,6 +11,7 @@
     "dist/host.mjs",
     "dist/desktop.mjs",
     "dist/THIRD-PARTY-LICENSES.txt",
+    "docs/release.md",
     "docs/stage-2.md",
     "docs/stage-4.md",
     "docs/stage-4-host-contract.md",
@@ -26,7 +27,7 @@
   "scripts": {
     "build": "node scripts/build-plugin.mjs",
     "start": "node stage-1/dev.mjs",
-    "test": "node stage-1/model.test.mjs && node stage-1/browser.test.mjs && node stage-1/generation.test.mjs && node stage-1/live-flow.test.mjs && node stage-1/creator.test.mjs && node stage-1/project-archive.test.mjs",
+    "test": "node stage-1/model.test.mjs && node stage-1/browser.test.mjs && node stage-1/generation.test.mjs && node stage-1/live-flow.test.mjs && node stage-1/creator.test.mjs && node stage-1/project-archive.test.mjs && node stage-1/delivery.test.mjs && node stage-1/studio.test.mjs",
     "check:privacy": "node scripts/check-privacy.mjs"
   },
   "devDependencies": {

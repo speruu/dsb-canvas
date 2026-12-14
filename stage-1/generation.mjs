@@ -3,7 +3,7 @@ import { readFile } from 'node:fs/promises'
 import { checkStructure, creationInputs, graphForRun, isCreative, modelFor, nodeIssues, orderGraph, uuid } from './model.mjs'
 import { funding } from './budget.mjs'
 import { defaultConcurrency } from './channel.mjs'
-import { addAsset, failure } from './store.mjs'
+import { addAsset, failure, documentLimit } from './store.mjs'
 
 const clock = () => new Date().toISOString()
 const recoverable = new Set(['remote_pending', 'progress_unavailable', 'ready', 'download_error'])
@@ -39,7 +39,7 @@ function updateRun(document, run) {
     const failures = steps.some(step => step.status === 'failed')
     const generated = steps.some(step => (step.execution || step.simulated) && step.status === 'completed')
     run.status = failures ? 'blocked' : 'completed'
-    if (failures && generated) run.outcome = 'partial'
+    if ((failures && generated) || steps.some(s => s.execution?.phase === 'partial')) run.outcome = 'partial'
     run.finishedAt ??= clock()
   } else run.status = 'running'
 }
@@ -91,6 +91,7 @@ export function createGeneration(store, adapter, withSubmitSlot = createSubmissi
     }
     return {
       ...document,
+      storagePercent: Math.ceil(Buffer.byteLength(JSON.stringify(document)) * 100 / documentLimit),
       generation: { state: adapter.state(), available: adapter.available(), models: adapter.models,
         imageReferences: adapter.imageReferences, configurationId: adapter.configurationId(), speechState, ...limits },
       runs: document.runs.map(({ channelId, configurationId, ...run }) => {
@@ -134,35 +135,40 @@ export function createGeneration(store, adapter, withSubmitSlot = createSubmissi
   }
   async function take(runId, step) {
     const { remoteId, kind, indexes } = step.execution
-    let media
-    try {
-      media = []
-      for (const index of indexes) media.push(await adapter.content(remoteId, kind, index))
-    } catch (error) {
-      await patchStep(runId, step.id, next => {
-        next.execution.phase = error.status === 409 ? 'remote_pending' : 'download_error'
-      })
-      return
+    const run = requireRun(await store.read(), runId)
+    const media = [], remaining = []
+    let pending = true
+    for (const index of indexes) {
+      if (run.channelId !== adapter.channelId) throw failure(409, '账号已变化，请恢复原账号再取件')
+      try { media.push({ index, entry: await adapter.content(remoteId, kind, index) }) }
+      catch (error) { remaining.push(index); pending &&= error.status === 409 }
     }
-    await saveMedia(runId, step, media)
+    await saveMedia(runId, step, media, remaining, pending)
   }
-  async function saveMedia(runId, step, media) {
+  async function saveMedia(runId, step, media, remaining = [], pending = false) {
     const { kind } = step.execution
     try {
       await store.transact(async (document, writeOutput) => {
         const run = requireRun(document, runId)
         const next = stepsFor(document, runId).find(item => item.id === step.id)
         if (next.status === 'completed') return
-        const versions = []
-        for (const [index, entry] of media.entries()) {
-          const name = kind === 'image' ? `生成图片 ${index + 1}` : '生成视频'
-          versions.push(await writeOutput(kind, name, step.id, entry))
+        const values = [...(next.outputs.images ?? [])]
+        for (const { index, entry } of media) {
+          const name = kind === 'image' ? '生成图片 ' + (index + 1) : '生成视频'
+          const version = await writeOutput(kind, name, step.id, entry)
+          values.push({ kind, assetVersionId: version.id, index })
         }
-        const values = versions.map(version => ({ kind, assetVersionId: version.id }))
-        next.outputs[kind] = values[0]
+        values.sort((a,b) => a.index - b.index)
+        if (values.length) next.outputs[kind] = values[0]
         if (kind === 'image') next.outputs.images = values
-        next.execution.phase = 'completed'
-        next.status = 'completed'
+        next.execution.indexes = remaining
+        if (remaining.length) {
+          next.execution.phase = pending ? 'remote_pending' : 'download_error'
+        } else {
+          const partial = values.length < (next.execution.expected ?? 1)
+          next.execution.phase = partial ? 'partial' : 'completed'
+          next.status = partial ? 'failed' : 'completed'
+        }
         updateRun(document, run)
       })
     } catch {
@@ -208,17 +214,28 @@ export function createGeneration(store, adapter, withSubmitSlot = createSubmissi
         return
       }
     }
+    const original = requireRun(await store.read(), runId)
+    checkConfiguration(original.configurationId)
     submissions.add(step.id)
     try {
       const claimed = await patchStep(runId, step.id, next => {
         if (next.status !== 'waiting') return false
         next.inputs = inputs
         next.status = 'active'
+        next.execution.expected = node.kind === 'image' ? node.params.count ?? 1 : 1
         next.execution.phase = 'submitting'
         next.execution.submittedAt = clock()
         return true
       })
       if (!claimed) return
+      if (original.configurationId !== adapter.configurationId()) {
+        await patchStep(runId, step.id, next => {
+          next.status = 'waiting'
+          next.execution.phase = 'waiting'
+          delete next.execution.submittedAt
+        })
+        throw failure(409, '配置已变化，未提交')
+      }
       let receipt
       try {
         receipt = node.kind === 'image'
@@ -230,7 +247,7 @@ export function createGeneration(store, adapter, withSubmitSlot = createSubmissi
         return
       }
       if (receipt.media) {
-        await saveMedia(runId, step, receipt.media)
+        await saveMedia(runId, step, receipt.media.map((entry,index) => ({ entry,index })))
         return
       }
       const recorded = await patchStep(runId, step.id, next => {
@@ -291,10 +308,11 @@ export function createGeneration(store, adapter, withSubmitSlot = createSubmissi
     }
   }
 
-  async function confirm(revisionId, operationId, targetNodeId = null) {
+  async function confirm(revisionId, operationId, targetNodeId = null, allowSimulation = true, expected = adapter.configurationId()) {
     if (!uuid(operationId) || (targetNodeId !== null && !uuid(targetNodeId))) throw failure(400, '确认标识无效')
     return serialize(operationId, async () => {
       const reserved = await store.transact(document => {
+        checkConfiguration(expected)
         const existing = document.runs.find(item => item.id === operationId)
         if (existing) {
           if (existing.revisionId !== revisionId || (existing.targetNodeId ?? null) !== targetNodeId)
@@ -313,6 +331,8 @@ export function createGeneration(store, adapter, withSubmitSlot = createSubmissi
           available: adapter.available(), models: adapter.models, ...limits,
         })
         if (issue) throw failure(400, issue)
+        if (wantLive && Buffer.byteLength(JSON.stringify(document)) > documentLimit - 256000)
+          throw failure(413, '项目即将达到存储上限，请先导出并新建项目')
         if (wantLive && graph.edges.some(edge => edge.target.portId === 'reference' &&
             graph.nodes.some(node => node.id === edge.target.nodeId && node.kind === 'video')))
           throw failure(400, '真实视频仅支持文生视频，请先移除视频参考图连线')
@@ -335,6 +355,14 @@ export function createGeneration(store, adapter, withSubmitSlot = createSubmissi
       preflights.add(operationId)
       try {
         if (!reserved.wantLive || !await adapter.reachable()) {
+          if (!allowSimulation) {
+            await store.transact(doc => {
+              const run = requireRun(doc, operationId)
+              run.status = 'blocked'
+              run.issue = '渠道或模型未就绪，未发送生成请求'
+            })
+            throw failure(409, '渠道或模型未就绪，未发送生成请求。请检查设置。')
+          }
           await store.run(revisionId, { operationId, fallback: reserved.fallback, targetNodeId })
           return result(operationId)
         }
