@@ -2,6 +2,8 @@
 
 在 DS Bot 里用一块无限画布做图、做视频、做配音。素材、提示词和成品都在同一张图上，连好线就能生成，成品原位预览，随时导出。
 
+> **这是 [DS Bot](https://github.com/Fei-Craft/DS-Bot) 旗下的插件。** 走 DS Bot 的 UI 插件机制（`dsBot.ui` 声明 + 侧栏/主区槽位）和宿主同源路由，不是 DSH 插件。完整界面只在 DS Bot 里出现；纯 DSH 环境能装上，但看不到这块画布。
+
 **中文** · [English](README.en.md) · [产品目标与进度](ROADMAP.md) · [桌面验收记录](docs/acceptance-0.5.4.md)
 
 ![dsb-canvas 画布](docs/assets/canvas.png)

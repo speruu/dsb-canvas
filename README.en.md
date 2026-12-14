@@ -2,6 +2,8 @@
 
 An infinite canvas inside DS Bot for making images, video and voice-over. Materials, prompts and results all live on the same canvas: wire nodes together, generate, preview in place, export when you are done.
 
+> **A plugin built for [DS Bot](https://github.com/Fei-Craft/DS-Bot).** It uses DS Bot's UI plugin mechanism (`dsBot.ui` plus sidebar and main-area slots) and the host's same-origin routes — not the DSH plugin format. The full interface only appears inside DS Bot; a plain DSH install will run, but it cannot show this canvas.
+
 [中文](README.md) · **English** · [Roadmap](ROADMAP.md) · [Desktop acceptance](docs/acceptance-0.5.4.md)
 
 ![dsb-canvas canvas](docs/assets/canvas.png)
