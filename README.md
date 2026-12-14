@@ -2,6 +2,10 @@
 
 在 DS Bot 里用无限画布整理素材、生成图片、制作视频和配音。0.5.3 默认打开画布，顶部可以切换到节点工作流。
 
+[产品目标、架构与进度](ROADMAP.md) · [桌面验收记录](docs/acceptance-0.5.3.md)
+
+当前先打磨画布入口和项目导航，随后扩展生成来源、图文排版、音视频制作与项目复用。无订阅也可以编辑并导出素材。
+
 ## 第一次打开
 
 1. 安装发布包，或在 Node.js 24 下运行 `npm ci`、`npm run build` 和 `npm pack --ignore-scripts --offline --cache dist/.npm-cache --pack-destination dist`。
