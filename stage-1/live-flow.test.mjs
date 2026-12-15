@@ -9,7 +9,7 @@ import { connect, dataRoot, fakeGateway, fixtureChannel, sampleGraph } from './f
 const root = await dataRoot()
 const release = Promise.withResolvers()
 const { adapter, observations } = fakeGateway({
-  config: { ...fixtureChannel, models: { ...fixtureChannel.models, speech: [{ id: 'fixture-speech' }] } },
+  config: { ...fixtureChannel, models: { ...fixtureChannel.models, speech: [{ id: 'fixture-speech', endpoint: 'audio/speech' }] } },
   beforeSubmit: () => release.promise,
 })
 const { graph: initial, generation, output } = sampleGraph('video')

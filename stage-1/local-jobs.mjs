@@ -1,24 +1,24 @@
 import { readFile } from 'node:fs/promises'
 import { randomUUID, createHash } from 'node:crypto'
 import { failure, sniff, documentLimit } from './store.mjs'
-import { localImageStatus, generateLocalImage } from './local-image.mjs'
+import { subscriptionSources } from './subscriptions.mjs'
 
 const now = () => new Date().toISOString()
 const ratios = new Set(['1:1', '3:2', '2:3', '4:5', '16:9', '9:16'])
-const nativeImage = { id:'codex', name:'Codex', maxRefs:5, status:localImageStatus, generate:generateLocalImage }
+
 
 // Only trusted host adapters are registered here. Never accept commands or paths from the UI.
-export function localRoutes({ route, projectRoute, readJson, json, dataRoot, local = nativeImage }) {
+export function localRoutes({ route, projectRoute, readJson, json, dataRoot, local = subscriptionSources() }) {
   const providers = (Array.isArray(local) ? local : [local]).map(p => ({
-    id:p.id ?? 'codex', name:p.name ?? 'Codex', maxRefs:p.maxRefs ?? 5, status:p.status, generate:p.generate,
+    id:p.id ?? 'codex', name:p.name ?? 'Codex', bridge:p.bridge===true, maxRefs:p.maxRefs ?? 5, status:p.status, generate:p.generate,
   }))
   if (new Set(providers.map(p=>p.id)).size !== providers.length ||
       providers.some(p => !/^[a-z0-9-]{1,40}$/.test(p.id) || !Number.isInteger(p.maxRefs) || p.maxRefs<0 || p.maxRefs>5))
     throw Error('Invalid image adapter')
-  const describe = async ({ id,name,maxRefs,status }) => {
+  const describe = async ({ id,name,maxRefs,bridge,status }) => {
     try {
       const result = await status()
-      return { id,name,maxRefs,available:result.available===true,reason:result.reason }
+      return { id,name,maxRefs,bridge,available:result.available===true,reason:result.reason }
     } catch { return { id,name,maxRefs,available:false,reason:'暂时无法检测登录状态' } }
   }
   async function inspect() {

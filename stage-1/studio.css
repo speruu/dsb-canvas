@@ -140,21 +140,6 @@
 @media(max-height:730px){.folio{transform:scale(.76);margin:-15px}.launch h1{margin-top:8px;font-size:23px}.launch p{margin:1px 0 10px}.quickdock{padding-block:9px}.q-fields{margin:7px 0}.studio-tools{top:43%}}
 @media(max-height:580px){.folio,.launch p{display:none}.studio .launch h1{font-size:21px;margin:0 0 9px}.studio-tools{display:flex;flex-wrap:wrap;transform:none;top:59px;left:6px;padding:1px}.studio-tools hr{display:none}.studio .studio-tools button{padding:6px}.studio .launch{padding-top:18px}}
 
-.studio .settings-panel{width:min(530px,94vw);max-height:88vh;overflow:auto;overscroll-behavior:contain}
-.settings-panel :is(header,footer,.subscription-box,.model-block>div,.settings-tabs){display:flex;align-items:center;justify-content:space-between;gap:10px}
-.settings-panel header{font-size:19px}.settings-panel h3{margin:16px 0 0}.settings-panel small{font-size:12px;color:#75798a}
-.settings-panel .settings-tabs{justify-content:flex-start;margin:14px 0}
-.settings-panel button[aria-pressed=true]{color:var(--indigo);background:var(--soft)}
-.settings-panel .subscription-box{border-radius:12px;padding:13px;background:#f3f3ff;margin-bottom:8px}
-.settings-panel :is(button,summary){cursor:pointer;white-space:nowrap}
-.settings-panel :is(p,summary){font-size:12px;color:#67677d;margin:6px 0 10px;overflow-wrap:anywhere}
-.settings-panel fieldset{display:grid;gap:10px;margin:14px 0}
-.settings-panel label,.settings-panel .model-block{display:grid;gap:5px;font-size:13px}
-.settings-panel :is(input,select,textarea){width:100%;min-width:0;border-radius:9px;border-color:#dadbea;font-size:13px;padding:8px 10px}
-.settings-panel .model-block input[type=number]{width:90px}
-.settings-panel footer{position:sticky;bottom:-22px;background:white;padding:12px 0}
-.settings-panel p[role=status]{padding:10px;background:#f5f3ff;color:#443aaa;border-radius:8px;position:sticky;bottom:0}
-
 /* Project navigation and service selection */
 .studio .topbar{height:50px;padding-left:14px;gap:10px}
 .studio .topbar .canvas-id{position:relative}

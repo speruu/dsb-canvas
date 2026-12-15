@@ -79,7 +79,7 @@ try{
           available=false
           await button('生成设置').click()
           await button('重新检测').click()
-          await page.getByText('blue · 未连接').waitFor()
+          await page.locator('.account-line').filter({hasText:'blue'}).getByText('未连接').waitFor()
           await page.keyboard.press('Escape')
           await page.locator('.settings-panel').waitFor({state:'hidden'})
           assert.equal(await sources.inputValue(),'local:blue')

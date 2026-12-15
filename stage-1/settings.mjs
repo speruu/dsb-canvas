@@ -3,6 +3,8 @@ import { fileURLToPath } from 'node:url'
 import { dirname, join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { parseChannel, fingerprint, loadChannel } from './channel.mjs'
+import { endpoints, kinds, enabledModels, sameConnection, labels } from './capabilities.mjs'
+import { readCatalog } from './catalog.mjs'
 import { failure, sniff, uploadLimit } from './store.mjs'
 
 const prefix = /^DSB_CANVAS_[A-Z0-9_]{1,55}$/
@@ -19,12 +21,88 @@ function describe(c) {
 export function settingsRoutes({route,projectRoute,readJson,json,dataRoot,configFile,updateProvider}){
   if(!configFile)return []
   const file=configFile instanceof URL?fileURLToPath(configFile):configFile
-  let saving=false, speaking=false
+  let saving=false, speaking=false, querying=false
+  const proofs=new Map()
+  let directory
+  const credential=c=>process.env[c.credentialEnv]?.trim()
+  function checkedConfig(old,next){
+    const same=sameConnection(old,next)
+    const now=Date.now()
+    const session=describe(old).revision
+    const used=new Set()
+    for(const kind of kinds){
+      const oldRows=old.models[kind]
+      for(const row of next.models[kind]){
+        if(used.has(row.id))throw failure(400,'同一个模型 ID 只能归入一个生成类型')
+        used.add(row.id)
+        const prior=same&&oldRows.find(m=>m.id===row.id)
+        const evidence=same&&proofs.get(row.id)
+        // The renderer cannot grant itself an endpoint by sending an endpoint field.
+        const requested=row.endpoint
+        delete row.endpoint
+        if(evidence && evidence.session===session && evidence.until>now){
+          if(evidence.kinds.includes(kind))row.endpoint=endpoints[kind]
+          else if(!prior)throw failure(409,'该模型不支持'+labels[kind]+'生成接口')
+        }else if(prior?.endpoint===endpoints[kind]&&requested)row.endpoint=prior.endpoint
+        else if(!prior||requested)throw failure(409,'请先核验模型接口，再添加到相应分类')
+        if(kind==='image'&&next.imagePath!==endpoints.image)throw failure(409,'当前图片路径未适配，请选择标准图片生成路径')
+      }
+    }
+    return next
+  }
   return [
     route('GET','/settings',async()=>json(describe(await loadChannel(file)))),
+    route('POST','/model-catalog',async req=>{
+      const {revision,id,filter}=await readJson(req)
+      if(filter!=null&&(typeof filter!=='string'||filter.length>200||filter.trim().length<2||id!=null))throw failure(400,'请输入至少两个字符的搜索词')
+      if(saving||querying)throw failure(409,'正在处理渠道配置，请稍后再试')
+      querying=true
+      try{
+        const channel=await loadChannel(file)
+        if(channel.state!=='configured'||revision!==describe(channel).revision)
+          throw failure(409,'请先保存渠道连接，或刷新设置')
+        const key=credential(channel)
+        if(!key||!/^[!-~]+$/.test(key))throw failure(409,'未检测到有效的渠道凭据')
+        const current=()=>directory?.session===revision&&directory.until>Date.now()
+        if((id==null&&filter==null)||!current()){
+          const list=await readCatalog(channel.baseUrl,key,null)
+          if(!current())proofs.clear()
+          directory={session:revision,until:Date.now()+15*60*1000,rows:new Map(list.map(m=>[m.id,m]))}
+          for(const [key,proof] of proofs)if(!directory.rows.has(key)||proof.until<=Date.now())proofs.delete(key)
+          for(const row of list)if(row.kinds.length)
+            proofs.set(row.id,{...row,session:revision,until:directory.until})
+        }
+        // For name-only catalogs, probe a small user-selected batch. Never infer capabilities from the search.
+        let skipped=0
+        if(filter!=null){
+          const candidates=[...directory.rows.keys()].filter(key=>!proofs.has(key)&&key.toLowerCase().includes(filter.trim().toLowerCase()))
+          const batch=candidates.slice(0,6)
+          for(let i=0;i<batch.length;i+=3)await Promise.all(batch.slice(i,i+3).map(async name=>{
+            try{
+              const [row]=await readCatalog(channel.baseUrl,key,name)
+              proofs.set(row.id,{...row,session:revision,until:directory.until})
+            }catch{skipped++}
+          }))
+        }
+        if(id!=null){
+          if(!directory.rows.has(id))throw failure(409,'当前账号的模型目录中没有此 ID')
+          const listed=directory.rows.get(id)
+          const row=listed.kinds.length?listed:(await readCatalog(channel.baseUrl,key,id))[0]
+          proofs.set(id,{...row,session:revision,until:directory.until})
+        }
+        if(revision!==describe(await loadChannel(file)).revision)throw failure(409,'渠道已变化，请重新读取')
+        const ids=id==null?[...directory.rows.keys()]:[id]
+        const single=id!=null
+        const records=ids.flatMap(id=>{
+          const p=proofs.get(id)
+          return p&&(p.kinds.length||single)?[{id,kinds:p.kinds}]:[]
+        })
+        return json({records,hidden:ids.length-records.length,skipped,unverified:ids.filter(id=>!proofs.has(id)).length})
+      }finally{querying=false}
+    }),
     route('POST','/save-settings',async req=>{
       const {revision,config}=await readJson(req)
-      if(saving||speaking)throw failure(409,'渠道正在使用，请稍后保存')
+      if(saving||speaking||querying)throw failure(409,'渠道正在使用，请稍后保存')
       saving=true
       try{
         const old=await loadChannel(file)
@@ -35,11 +113,15 @@ export function settingsRoutes({route,projectRoute,readJson,json,dataRoot,config
           throw failure(400,'请使用 DSB_CANVAS_ 开头的专用环境变量名')
         if(next.models.image.concat(next.models.video,next.models.speech).some(x=>x.cnyPerUnit==null))
           throw failure(400,'所有模型须手动填写单价')
+        if(old.baseUrl && old.baseUrl!==next.baseUrl && old.credentialEnv===next.credentialEnv)
+          throw failure(400,'切换渠道地址请使用新的专用凭据变量')
+        checkedConfig(old,next)
         await mkdir(dirname(file),{recursive:true})
         if(old.state==='configured')await writeFile(file+'.'+randomUUID()+'.bak',await readFile(file),{flag:'wx',mode:0o600})
         const temp=file+'.'+randomUUID()+'.tmp'
         await writeFile(temp,JSON.stringify(clean(next),null,2)+'\n',{flag:'wx',mode:0o600})
         await rename(temp,file)
+        proofs.clear();directory=null
         updateProvider(next)
         return json(describe(next))
       }finally{saving=false}
@@ -52,7 +134,7 @@ export function settingsRoutes({route,projectRoute,readJson,json,dataRoot,config
       speaking=true
       try{
         const c=await loadChannel(file)
-        const choice=c.models.speech.find(m=>m.id===model)
+        const choice=enabledModels(c).speech.find(m=>m.id===model)
         if(!choice||choice.cnyPerUnit==null||!describe(c).ready||revision!==describe(c).revision)throw failure(409,'语音模型未就绪或配置已变化')
         const cents=Math.ceil([...text].length*choice.cnyPerUnit/10)
         if(c.maxRunCny!=null&&cents>Math.round(c.maxRunCny*100))throw failure(409,'语音估算超过单次预算')

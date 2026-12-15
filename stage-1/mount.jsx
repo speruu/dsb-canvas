@@ -1,5 +1,6 @@
 import { createRoot } from 'react-dom/client'
 import flowCss from '@xyflow/react/dist/style.css'
+import settingsCss from './settings.css'
 import extraCss from './studio.css'
 import studioCss from './board.css'
 import { Board } from './board.jsx'
@@ -68,7 +69,7 @@ function connectDesktopFocus(host, shadow) {
 export function mountStudio(host, { desktop = false } = {}) {
   const shadow = host.shadowRoot ?? host.attachShadow({ mode: 'open' })
   const sheet = new CSSStyleSheet()
-  sheet.replaceSync(flowCss + '\n' + studioCss + '\n' + extraCss)
+  sheet.replaceSync(flowCss + '\n' + studioCss + '\n' + extraCss + '\n' + settingsCss)
   shadow.adoptedStyleSheets = [sheet]
   const container = document.createElement('div')
   container.style.height = '100%'

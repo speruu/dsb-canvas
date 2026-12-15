@@ -75,7 +75,8 @@ test('settings, price limits and idempotent speech import use isolated test tran
   process.env[env]=randomUUID()
   t.after(()=>{delete process.env[env];globalThis.fetch=original})
   let calls=0
-  globalThis.fetch=async()=>{
+  globalThis.fetch=async(url,opts)=>{
+    if(opts.method==='GET')return Response.json({data:[{id:'fixture-voice',endpoints:['/v1/audio/speech']}]})
     calls++
     return new Response(Buffer.from('ID3'+'x'.repeat(64)))
   }
@@ -84,7 +85,9 @@ test('settings, price limits and idempotent speech import use isolated test tran
   for(const change of [{credentialEnv:'OTHER'},{maxRunCny:null},{baseUrl:'http://fixture.test/v1'}]){
     assert.equal((await req('/save-settings',{revision,config:{...config,...change}})).status,400)
   }
-  const saved=await (await req('/save-settings',{revision,config})).json()
+  const first=await (await req('/save-settings',{revision,config:{...config,models:{}}})).json()
+  assert.equal((await req('/model-catalog',{revision:first.revision})).status,200)
+  const saved=await (await req('/save-settings',{revision:first.revision,config})).json()
   assert.equal(saved.ready,true)
   assert.ok(!(await readFile(configFile,'utf8')).includes(process.env[env]))
   assert.equal((await req('/save-settings',{revision,config})).status,409)

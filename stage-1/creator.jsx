@@ -18,17 +18,23 @@ export function ParameterControls({ kind, params, models, onParam, area, disable
     : contracts.video.fields.find(field => field.id === 'resolution').options.map(item => [item, item])
   const ratios = image ? imageRatios
     : contracts.video.fields.find(field => field.id === 'aspectRatio').options.map(item => [item, item])
-  const modelChoices = [[models.length ? `默认 · ${models[0].id}` : '未配置模型', ''],
+  const quick = area === '快捷'
+  const modelChoices = quick && models.length ? models.map(({id},i)=>[i?id:id+' · 默认',id]) : [[models.length ? `默认 · ${models[0].id}` : '未配置模型', ''],
     ...models.map(model => [model.id, model.id])]
   if (params.modelId && !models.some(model => model.id === params.modelId))
     modelChoices.push([`${params.modelId} · 已移出配置`, params.modelId])
   return <div className="creator-params">
-    <label>模型{select('模型', params.modelId ?? '', modelChoices, models.length ? value => onParam('modelId', value) : null)}</label>
+    <label>模型{select('模型', params.modelId || (quick && models[0]?.id) || '', modelChoices, models.length ? value => onParam('modelId', value) : null)}</label>
+    {quick && image ? <>
+      <label>尺寸{select('尺寸', params.size, imageRatios.map(([ratio,size])=>[ratio+' · '+size.replace('x',' × '),size]), value=>onParam('size',value))}</label>
+      <label>张数{select('张数', params.count, [1,2,3,4].map(n=>[n,n]), value=>onParam('count',Number(value)))}</label>
+    </> : <>
     <label>比例{select('比例', image ? params.size : params.aspectRatio, ratios, value => onParam(image ? 'size' : 'aspectRatio', value))}</label>
     <label>分辨率{select('分辨率', image ? params.size : params.resolution, resolutions, value => onParam(image ? 'size' : 'resolution', value))}</label>
     <label>秒数{image ? <input aria-label={`${area}秒数`} value="不适用" disabled readOnly /> :
       <input type="number" aria-label={`${area}秒数`} min={4} max={15} disabled={disabled} value={params.duration}
         onChange={event => onParam('duration', event.target.value === '' ? '' : Number(event.target.value))} />}</label>
+    </>}
   </div>
 }
 

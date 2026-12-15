@@ -1,0 +1,95 @@
+import assert from 'node:assert/strict'
+import { randomUUID } from 'node:crypto'
+import { join } from 'node:path'
+import { writeFile, readFile } from 'node:fs/promises'
+import { chromium } from 'playwright-core'
+import { startDevServer } from './dev.mjs'
+import { fixtureChannel, dataRoot } from './fixtures.mjs'
+
+const root=await dataRoot(), configFile=join(root,'config.local.json')
+const credentialEnv='DSB_CANVAS_TEST_'+randomUUID().replaceAll('-','').toUpperCase()
+const credential=process.env[credentialEnv]=randomUUID()
+const initial={...fixtureChannel,credentialEnv,maxRunCny:6,models:{image:[{id:'studio-photo',cnyPerUnit:1}]}}
+await writeFile(configFile,JSON.stringify(initial))
+const browser=await chromium.launch({channel:'chrome',headless:true})
+const original=globalThis.fetch, errors=[], calls=[]
+globalThis.fetch=async(url,init)=>{
+  calls.push([url,init.method])
+  assert.equal(init.method,'GET')
+  assert.equal(init.headers.authorization,'Bearer '+credential)
+  if(url===initial.baseUrl+'/models/reasoning/endpoints')return Response.json({endpoints:['/v1/responses']})
+  if(url===initial.baseUrl+'/models/studio-photo/endpoints')
+    return Response.json({model:'studio-photo',endpoints:['/v1/images/generations']})
+  assert.equal(url,initial.baseUrl+'/models')
+  return Response.json({data:[
+    {id:'studio-photo'},{id:'render-pro',endpoints:[{path:'/v1/images/generations',method:'POST'}]},
+    {id:'film-studio',endpoints:['video/generations']},{id:'narrator',routes:['audio/speech']},
+    {id:'reasoning',endpoints:['/v1/responses']},{id:'photo-vision',input_modalities:['image']},
+    {id:'render-fast',endpoints:['images/generations']},
+  ]})
+}
+const local=['Studio','Personal'].map(id=>({id:id.toLowerCase(),name:id,maxRefs:5,status:async()=>({available:true}),generate:async()=>assert.fail()}))
+const server=await startDevServer({port:0,dataRoot:root,configFile,local})
+try{
+  const page=await browser.newPage({viewport:{width:1180,height:800},deviceScaleFactor:1.5})
+  page.on('pageerror',e=>errors.push(e.message))
+  page.setDefaultTimeout(5000)
+  const button=name=>page.getByRole('button',{name,exact:true})
+  const panel=page.locator('.settings-panel')
+  const tabs=page.locator('.kind-switch button')
+  const choices=()=>panel.locator('.choices button span').allTextContents()
+  await page.goto(server.url)
+  await button('生成设置').click()
+  await button('待核验 · 检查接口').waitFor()
+  assert.equal(await panel.locator('.account-line').count(),2)
+  await button('服务连接').click()
+  assert.equal(await page.getByLabel('接口基址').inputValue(),initial.baseUrl)
+  await button('模型管理').click()
+  await button('读取模型目录').click()
+  await button('添加 render-pro').waitFor()
+  assert.deepEqual(await choices(),['render-pro','render-fast'])
+  await page.getByLabel('查找模型').fill('reason')
+  await panel.getByText(/按关键词核验/).click()
+  await panel.getByText(/已识别 .*媒体模型/).waitFor()
+  assert.deepEqual(await choices(),[])
+  await tabs.nth(1).click()
+  assert.deepEqual(await choices(),['film-studio'])
+  await tabs.nth(2).click()
+  assert.deepEqual(await choices(),['narrator'])
+  await tabs.first().click()
+  await button('待核验 · 检查接口').click()
+  await panel.locator('.is-default').waitFor()
+  await button('添加 render-pro').click()
+  assert.equal(await button('保存模型').isDisabled(),true)
+  await page.getByLabel('render-pro 单价').fill('2')
+  await button('设为默认').click()
+  await button('读取模型目录').click()
+  await panel.getByText(/已识别 .*媒体模型/).waitFor()
+  for(const width of [390,650,1180]){
+    await page.setViewportSize({width,height:800})
+    assert.equal(await panel.evaluate(el=>[el,...el.querySelectorAll('.config-body,.config-foot,.config-layout')].every(e=>e.scrollWidth<=e.clientWidth+1)),true,'dialog overflow '+width)
+  }
+  if(process.env.CANVAS_PREVIEW)await panel.screenshot({path:process.env.CANVAS_PREVIEW})
+  await button('保存模型').click()
+  await panel.getByText(/已保存。/).waitFor()
+  assert.equal(await panel.evaluate(el=>el.innerText.includes('reasoning')),false)
+  await button('关闭设置').click()
+  const saved=await readFile(configFile,'utf8')
+  assert.ok(!saved.includes(credential))
+  assert.deepEqual(JSON.parse(saved).models.image.map(m=>[m.id,m.cnyPerUnit]),[['render-pro',2],['studio-photo',1]])
+  await page.getByLabel('图片来源').selectOption('channel')
+  const models=page.getByLabel('快捷模型')
+  await models.waitFor()
+  assert.deepEqual(await models.locator('option').evaluateAll(items=>items.map(i=>i.value)),['render-pro','studio-photo'])
+  await models.selectOption('studio-photo')
+  await button('视频').click()
+  assert.equal(await models.count(),0)
+  assert.equal(calls.length,4)
+  assert.deepEqual(errors,[])
+  console.log('PASS model setup, legacy verification, filtered pickers and responsive layout')
+}finally{
+  globalThis.fetch=original
+  delete process.env[credentialEnv]
+  await browser.close()
+  await server.close()
+}

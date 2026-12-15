@@ -1,3 +1,4 @@
+import { enabledModels } from './capabilities.mjs'
 import { failure } from './store.mjs'
 import { fingerprint, parseChannel } from './channel.mjs'
 
@@ -15,7 +16,7 @@ function contentPath(taskId, index = 0) {
   return `videos/${encodeURIComponent(checkId(taskId))}/content${index === 0 ? '' : `?index=${index}`}`
 }
 
-async function boundedBytes(response, limit) {
+export async function boundedBytes(response, limit) {
   const declared = response.headers.get('content-length')
   if (declared !== null && Number(declared) > limit) {
     await response.body?.cancel().catch(() => {})
@@ -65,7 +66,7 @@ function validMp4(bytes) {
   return ['ftyp', 'moov', 'mdat'].every(kind => kinds.has(kind))
 }
 
-function validPng(bytes) {
+export function validPng(bytes) {
   if (bytes.length < 45 || bytes.subarray(0, 8).toString('hex') !== '89504e470d0a1a0a') return false
   let offset = 8
   let pixels = false
@@ -84,6 +85,10 @@ function validPng(bytes) {
 export function createProvider({
   channel = parseChannel({}), fetchImpl = globalThis.fetch, readCredential = name => process.env[name],
 } = {}) {
+  const models = enabledModels(channel)
+  function requireModel(kind,id) {
+    if (!models[kind].some(m=>m.id===id)) throw failure(409, '模型未通过当前生成类型的接口核验')
+  }
   const endpoint = path => new URL(path, channel.baseUrl + '/')
   function credential() {
     if (!channel.credentialEnv) return null
@@ -139,7 +144,7 @@ export function createProvider({
     return media(await boundedBytes(response, mediaLimit), kind)
   }
   return {
-    state, models: channel.models, get channelId() { return account() },
+    state, models, get channelId() { return account() },
     concurrency: channel.concurrency, maxRunCny: channel.maxRunCny,
     configurationId: () => fingerprint(JSON.stringify({ channel, state: state(), account: account() })),
     available: () => state() === 'ready',
@@ -152,6 +157,7 @@ export function createProvider({
       } catch { return false }
     },
     async submitImage({ model, prompt, size, reference, count }) {
+      requireModel('image',model)
       const taskContent = channel.imageFormat === 'task-content'
       if (reference && !taskContent) throw failure(400, '当前图片协议未开放参考图')
       const body = { model, prompt, size, n: count }
@@ -193,6 +199,7 @@ export function createProvider({
       return { taskId, indexes: indexes.sort((left, right) => left - right) }
     },
     async submitVideo({ model, prompt, duration, resolution, aspectRatio }) {
+      requireModel('video',model)
       const body = { model, prompt, duration, resolution, aspect_ratio: aspectRatio }
       const response = await data(await request('video/generations', { body, timeout: 30_000 }))
       return checkId(response.id ?? response.task_id)

@@ -13,10 +13,10 @@ export const sampleImage = () => readFile(new URL('./fixtures/synthetic-image.pn
 export const fixtureChannel = {
   baseUrl: 'https://gateway.example.test/v1',
   protocol: 'compatible-v1', credentialEnv: 'FIXTURE_CREDENTIAL',
-  imagePath: 'fixture/images', imageFormat: 'task-content',
-  models: { image: [{ id: 'fixture-image', cnyPerUnit: 1 / 4 }], video: [
-    { id: 'fixture-video', cnyPerUnit: 1 / 2 }, { id: 'fixture-video-priced', cnyPerUnit: 1 / 2 },
-    { id: 'fixture-video-unpriced' },
+  imagePath: 'images/generations', imageFormat: 'task-content',
+  models: { image: [{ id: 'fixture-image', endpoint: 'images/generations', cnyPerUnit: 1 / 4 }], video: [
+    { id: 'fixture-video', endpoint: 'video/generations', cnyPerUnit: 1 / 2 }, { id: 'fixture-video-priced', endpoint: 'video/generations', cnyPerUnit: 1 / 2 },
+    { id: 'fixture-video-unpriced', endpoint: 'video/generations' },
   ] },
 }
 

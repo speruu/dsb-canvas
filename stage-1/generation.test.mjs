@@ -232,7 +232,7 @@ async function setupBranches(kinds) {
 }
 
 const withSpeech = { ...fixtureChannel, models: { ...fixtureChannel.models,
-  speech: [{ id: 'fixture-speech', cnyPerUnit: 1 / 8 }] } }
+  speech: [{ id: 'fixture-speech', endpoint: 'audio/speech', cnyPerUnit: 1 / 8 }] } }
 
 test('default concurrency overlaps image and video; configured speech stays simulated; restart collects the original task', { timeout: 5000 }, async () => {
   const { root, store, revisionId, branches: [image, video, speech] } = await setupBranches()
@@ -455,7 +455,7 @@ test('server rejects a total budget breach even when each wave fits, and refuses
   const { store, revisionId } = await setupBranches(['image', 'image', 'image'])
   for (const [config, error] of [
     [{ ...fixtureChannel, maxRunCny: 1 / 2 }, /超过预算/],
-    [{ ...fixtureChannel, models: { image: [{ id: 'fixture-image' }] } }, /价格未核定/],
+    [{ ...fixtureChannel, models: { image: [{ id: 'fixture-image', endpoint: 'images/generations' }] } }, /价格未核定/],
   ]) {
     const { adapter, observations } = fakeGateway({ config })
     await assert.rejects(createGeneration(store, adapter).confirm(revisionId, randomUUID()), error)

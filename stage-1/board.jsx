@@ -1080,7 +1080,8 @@ function Studio({desktop}) {
       <strong>用本地订阅 {confirmation.provider.name} 生成 1 张图</strong>
       <p>目标比例 {confirmation.ratio} · {confirmation.refs.length} 张参考图</p>
       <p className="prompt-review">{confirmation.prompt}</p>
-      <p>将由本机的 {confirmation.provider.name} 把提示词和所选图片发送给当前订阅的云端服务，使用当前登录账户的额度。请确认素材允许外发。原生尺寸由模型决定，可另行放大导出。</p>
+      {confirmation.provider.bridge?<p>本机桥接服务将收到提示词，可能转发到外部平台并产生费用。请核对服务商、额度和素材授权。不会自动切换来源。</p>:
+      <p>将由本机的 {confirmation.provider.name} 把提示词和所选图片发送给当前订阅的云端服务，使用当前登录账户的额度。请确认素材允许外发。原生尺寸由模型决定，可另行放大导出。</p>}
       {message.error&&<p role="alert" className="warn">{message.text}</p>}
       <button data-dialog-cancel disabled={busy} onClick={()=>setConfirmation(null)}>取消</button>
       <button className="primary" disabled={busy} onClick={startLocal}>确认生成</button>

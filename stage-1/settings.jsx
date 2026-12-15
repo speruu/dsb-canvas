@@ -1,83 +1,206 @@
 import { useEffect, useRef, useState } from 'react'
+import { Icon } from './studio.jsx'
+import { endpoints, kinds, labels, unit, sameConnection } from './capabilities.mjs'
+import { validModelId } from './model.mjs'
 
-const blank = { protocol:'compatible-v1', baseUrl:'', credentialEnv:'DSB_CANVAS_KEY', imageFormat:'standard',
-  imagePath:'images/generations', maxRunCny:null, concurrency:1, models:{image:[],video:[],speech:[]} }
-const types={image:'图片 · 元/张',video:'视频 · 元/秒',speech:'语音 · 元/千字符'}
+const empty=()=>({image:[],video:[],speech:[]})
+const blank={protocol:'compatible-v1',baseUrl:'',credentialEnv:'DSB_CANVAS_KEY',imageFormat:'standard',
+  imagePath:endpoints.image,maxRunCny:null,concurrency:1,models:empty()}
+const icons={image:'image',video:'video',speech:'sound'}
+const views=[['models','assets','模型管理'],['connect','settings','服务连接'],['speech','sound','语音合成']]
+const amount=e=>e.target.value===''?null:Number(e.target.value)
 
-export function ChannelPanel({request,close,refresh,onAudio,initialTab,localStatus,checkLocal}) {
+export function ChannelPanel({request,close,refresh,onAudio,initialTab,localStatus,checkLocal}){
   const dialog=useRef(null)
   const [snapshot,setSnapshot]=useState(null)
   const [config,edit]=useState(blank)
-  const [speech,toggle]=useState(initialTab==='speech')
+  const [screen,go]=useState(initialTab==='speech'?'speech':'models')
+  const [kind,select]=useState(initialTab==='video'?'video':'image')
   const [voice,setVoice]=useState('alloy')
   const [line,write]=useState('')
   const [notice,say]=useState('')
   const [busy,setBusy]=useState(false)
   const [verify,setVerify]=useState(null)
   const [model,pick]=useState('')
-  const active=config.models.speech.find(m=>m.id===model)??config.models.speech[0]
+  const [catalog,index]=useState(null)
+  const [unverified,setUnverified]=useState(0)
+  const [search,query]=useState('')
+  const [confirmClose,ask]=useState(false)
+  const [checking,setChecking]=useState(false)
   const changed=JSON.stringify(snapshot?.config||blank)!==JSON.stringify(config)
+  const connected=sameConnection(snapshot?.config,config)
+  const canRead=connected&&snapshot?.ready
+  const rows=config.models[kind]
+  const subscriptions=localStatus.sources||[]
+  const speech=config.models.speech.filter(m=>m.endpoint===endpoints.speech)
+  const active=model?speech.find(m=>m.id===model):speech[0]
   const cost=active?.cnyPerUnit!=null?Math.ceil([...line].length*active.cnyPerUnit/10)/100:null
+  const pending=kinds.flatMap(k=>config.models[k]).filter(r=>!r.endpoint).length
+  const priced=kinds.every(k=>config.models[k].every(row=>row.cnyPerUnit!=null&&row.cnyPerUnit>=0))
+  const items=(catalog||[]).filter(m=>m.kinds.includes(kind)&&m.id.toLowerCase().includes(search.trim().toLowerCase()))
+  const used=new Set(kinds.flatMap(k=>config.models[k].map(row=>row.id)))
+  const options=items.filter(m=>!used.has(m.id))
   useEffect(()=>{
     dialog.current.showModal()
-    request('/settings').then(r=>{setSnapshot(r);edit(r.config||blank)},()=>say('渠道读取失败，请检查插件版本'))
-  },[request])
-  const field=(key,value)=>{edit({...config,[key]:value});say('')}
-  const models=(kind,rows)=>field('models',{...config.models,[kind]:rows})
-  async function save(){
+    request('/settings').then(r=>{
+      setSnapshot(r);edit(r.config||blank)
+      if(!r.config&&initialTab==='channels')go('connect')
+    },()=>say('渠道读取失败，请检查插件版本'))
+  },[request,initialTab])
+  function dismiss(){
     if(busy)return
+    if(changed&&!confirmClose){ask(true);return}
+    close()
+  }
+  function navigate(target){go(target);say('');ask(false);setVerify(null)}
+  function field(key,value){edit({...config,[key]:value});say('');ask(false)}
+  function models(key,next){field('models',{...config.models,[key]:next})}
+  function defaultModel(i){models(kind,[rows[i],...rows.filter((_,n)=>n!==i)])}
+  function add(id){
+    if(used.has(id)||!catalog?.some(m=>m.id===id&&m.kinds.includes(kind)))return
+    models(kind,[...rows,{id,endpoint:endpoints[kind],cnyPerUnit:null}])
+    query('');say('请核对单价后保存。')
+  }
+  async function lookup(id,filter){
+    if(busy||!canRead)return
+    setBusy(true);say('')
+    try{
+      const {records,hidden,unverified,skipped}=await request('/model-catalog',{revision:snapshot.revision,id,filter})
+      if(!id)setUnverified(unverified)
+      ask(false)
+      const byId=new Map(records.map(m=>[m.id,m]))
+      index(id?[...(catalog||[]).filter(m=>m.id!==id),...records]:records)
+      const updated=empty()
+      for(const k of kinds){
+        updated[k]=config.models[k].map(row=>{
+          const record=byId.get(row.id)
+          if(!record)return row
+          if(record.kinds.includes(k))return {...row,endpoint:endpoints[k]}
+          if(row.endpoint)return {...row,endpoint:undefined}
+          return row
+        })
+      }
+      edit({...config,models:updated})
+      if(id){
+        const matches=records[0]?.kinds||[]
+        say(!matches.length?'未确认可用的媒体生成接口，已阻止添加。':matches.includes(kind)?
+          '已核验'+labels[kind]+'接口，请确认单价并保存。':'此模型仅支持'+matches.map(k=>labels[k]).join('、')+'，请切换分类。')
+      }else{
+        const count=records.filter(m=>m.kinds.length).length
+        say('已识别 '+count+' 个媒体模型，隐藏 '+hidden+' 项。'+(skipped?skipped+' 项查询失败。':unverified?'可输入关键词批量核验。':''))
+      }
+    }catch(e){say(e.message)}finally{setBusy(false)}
+  }
+  async function save(){
+    if(busy||!snapshot)return
+    if(snapshot.config&&!connected&&used.size){
+      say('切换服务前请先在模型管理中移除原渠道的绑定。不会把旧模型或凭据转发到新地址。');return
+    }
     setBusy(true)
     try{
       const r=await request('/save-settings',{revision:snapshot.revision,config})
-      setSnapshot(r);edit(r.config);await refresh()
-      say(r.ready?'已保存。请在实际提交时核对报价。':'已保存，尚未检测到凭据。请配置专用环境变量并重启宿主。')
+      setSnapshot(r);edit(r.config);index(null);setUnverified(0);query('');pick('');ask(false)
+      await refresh()
+      if(r.ready)go('models')
+      say(r.ready?'已保存。生成前请核对用量。':'已保存。请在宿主中配置专用环境变量后重启。')
     }catch(e){say(e.message)}finally{setBusy(false)}
   }
   async function create(){
-    if(!verify||busy)return
+    if(!verify||busy||changed||!active)return
     setBusy(true)
     try{
       const result=await request('/speech',{text:line,voice,model:active.id,operationId:verify,confirmed:true,revision:snapshot.revision})
       onAudio(result)
     }catch(e){say(e.message+' 本次操作已停止。')}finally{setBusy(false);setVerify(null)}
   }
-  return <dialog ref={dialog} aria-label="生成设置" className="settings-panel"
-    onCancel={e=>{e.preventDefault();if(!busy)close()}}>
-    <header><strong>生成设置</strong><button disabled={busy} onClick={close} aria-label="关闭设置">×</button></header>
-    <div className="settings-tabs"><button aria-pressed={!speech} onClick={()=>{toggle(false);setVerify(null)}} disabled={busy}>订阅与渠道</button>
-    <button aria-pressed={speech} disabled={busy} onClick={()=>toggle(true)}>语音合成</button></div>
-    {!speech?<><section className="subscription-box"><div><strong>本地订阅</strong>
-      {localStatus.sources?.map(p=><p key={p.id}>{p.name} · {p.available?'已登录':p.reason||'未连接'}</p>)}
-      {!localStatus.sources?.length&&<p>{localStatus.reason||(localStatus.checking?'正在检测本机登录状态':'未发现可用适配器')}</p>}</div>
-      <button disabled={busy} onClick={checkLocal}>重新检测</button></section>
-      <details><summary>如何连接图片服务？</summary><p>已支持的本地订阅会在上方列出。使用 Codex 时，安装官方 CLI，运行 codex login 并选择订阅账户。其他服务需要对应适配器。支持兼容接口的服务也可在下方配置，费用单独结算。没有服务仍可导入素材、编辑和导出。</p></details>
-      <h3>自定义渠道 <small>可选</small></h3>
-      <p>使用兼容接口。只填写专用环境变量名，凭据由宿主提供。保存时不会请求模型。填好实际单价后再使用，估算不等于账单。</p>
-      <fieldset disabled={busy||!snapshot||snapshot.invalid}>
-      <label>接口基址<input type="url" placeholder="https://gateway.example.com/v1" value={config.baseUrl} onChange={e=>field('baseUrl',e.target.value.trim())}/></label>
-      <label>凭据变量名<input autoComplete="off" value={config.credentialEnv} onChange={e=>field('credentialEnv',e.target.value.trim())}/></label>
-      <label>单次预算上限（元）<input type="number" min="0" step="0.01" placeholder="必填" value={config.maxRunCny??''} onChange={e=>field('maxRunCny',e.target.value===''?null:Number(e.target.value))}/></label>
-      <label>图片协议<select value={config.imageFormat} onChange={e=>field('imageFormat',e.target.value)}><option value="standard">标准文生图</option><option value="task-content">任务取件 · 单参考图</option></select></label>
-      {Object.entries(types).map(([kind,caption])=>{
-        const rows=config.models[kind]
-        return <div className="model-block" key={kind}><div><b>{caption}</b><button onClick={()=>models(kind,rows.concat({id:'',cnyPerUnit:null}))}>＋ 添加模型</button></div>
-        {rows.map((row,i)=><div key={i}><input aria-label={kind+'模型'+i} placeholder="模型 ID" value={row.id} onChange={e=>models(kind,rows.map((m,k)=>k===i?{...m,id:e.target.value}:m))}/>
-          <input type="number" min="0" aria-label={kind+'单价'+i} placeholder="单价" value={row.cnyPerUnit??''} onChange={e=>models(kind,rows.map((m,k)=>k===i?{...m,cnyPerUnit:e.target.value===''?null:Number(e.target.value)}:m))}/>
-          <button aria-label="移除此模型" onClick={()=>models(kind,rows.filter((_,k)=>k!==i))}>×</button></div>)}</div>
-      })}
-      </fieldset>
-      {snapshot?.invalid&&<p>现有配置无效，请先在本机核查原文件。此处不会覆盖。</p>}
-      <footer><small>{snapshot?.ready?'已检测到凭据':'未检测到渠道凭据'}</small><button className="primary" disabled={!snapshot||busy||!changed||snapshot.invalid} onClick={save}>保存渠道</button></footer>
-    </>:!snapshot?.ready||!active||changed?<section><p>先保存支持语音的渠道、音色对应的模型与单价，并确认凭据可用。</p><button onClick={()=>toggle(false)}>配置渠道</button></section>:
-    <><fieldset disabled={busy||!!verify}>
-      <label>语音模型<select value={active.id} onChange={e=>pick(e.target.value)}>{config.models.speech.map(m=><option key={m.id}>{m.id}</option>)}</select></label>
-      <label>音色 ID<input value={voice} onChange={e=>setVoice(e.target.value)}/></label>
-      <label>配音文案<textarea rows="6" maxLength={3000} value={line} onChange={e=>write(e.target.value)}/></label>
-    </fieldset>
-    <p>{[...line].length} 字符 · 预估 ¥{cost??'未知'} · MP3</p>
-    {verify?<><p>将向 {config.baseUrl} 发送以上文本并计费，确认素材可外发后再提交。</p>
-      <button disabled={busy} onClick={()=>setVerify(null)}>取消</button> <button className="primary" disabled={busy} onClick={create}>确认付费提交</button></>:
-      <button className="primary" disabled={busy||!line.trim()||cost===null} onClick={()=>{say('');setVerify(crypto.randomUUID())}}>合成语音</button>}</>}
-    {notice&&<p role="status">{notice}</p>}
+  const localBox=<section className="local-box">
+    <div className="config-row"><b>本地订阅</b>
+      <button className="text-action" disabled={busy||checking} onClick={async()=>{
+        setChecking(true);try{await checkLocal()}finally{setChecking(false)}
+      }}>{checking?'检测中…':'重新检测'}</button></div>
+    {subscriptions.map(p=><div className="account-line" key={p.id}>
+      <i data-on={p.available}/><div><b>{p.name}</b>
+      <small>{p.available?(p.bridge?'已识别 · 仅文生图':'已登录 · 最多 '+p.maxRefs+' 张参考图'):p.reason||'未连接'}</small></div></div>)}
+    {!subscriptions.length&&<small>{localStatus.checking?'正在检测…':'暂未发现本地订阅'}</small>}
+    <details><summary>如何添加订阅？</summary>
+      <p>使用本机 CLI 登录订阅。独立登录目录和已授权的图片桥接服务可由宿主配置，重启后检测。登录状态不保证生图权限。</p></details>
+  </section>
+  const controlsDisabled=busy||!snapshot||snapshot.invalid
+  const saveDisabled=controlsDisabled||!changed||!priced||config.maxRunCny==null||config.maxRunCny<0||!config.baseUrl||!config.credentialEnv
+  return <dialog ref={dialog} aria-label="生成设置" className="settings-panel" onCancel={e=>{e.preventDefault();dismiss()}}>
+    <header className="config-head">
+      <span><Icon name="settings" size={20}/></span><strong>生成设置</strong>
+      <button disabled={busy} onClick={dismiss} aria-label="关闭设置"><Icon name="close"/></button>
+    </header>
+    <div className="config-layout">
+      <nav aria-label="生成设置分区">{views.map(([id,icon,title])=>
+        <button key={id} disabled={busy} aria-pressed={screen===id} onClick={()=>navigate(id)}><Icon name={icon}/>{title}</button>)}
+        {localBox}
+      </nav>
+      <div className="config-body" key={screen}>
+      {screen==='models'?<>
+        <div className="config-row"><h3>生成模型</h3>
+          <button className="sync-models" disabled={!canRead||busy} onClick={()=>lookup()}>读取模型目录</button></div>
+        <p>只列出支持当前生成接口的模型。查询目录不会提交生成任务。</p>
+        <div className="kind-switch">{kinds.map(k=>
+          <button key={k} aria-pressed={kind===k} disabled={busy} onClick={()=>{select(k);query('');say('')}}>
+            <Icon name={icons[k]} size={16}/>{labels[k]}<span>{config.models[k].filter(m=>m.endpoint).length}</span></button>)}</div>
+        {!canRead&&<div className="info-box">{snapshot?.invalid?'原配置异常，已禁止覆盖。':!connected?'请先保存渠道连接。':'宿主未检测到渠道凭据。'}
+          <button className="text-action" onClick={()=>navigate('connect')}>检查连接</button></div>}
+        <fieldset disabled={controlsDisabled}>
+          <div className="config-row list-head"><b>已添加 · {labels[kind]}</b><small>单价（{unit[kind]}）</small></div>
+          {rows.length===0&&<div className="empty-rows">尚未添加{labels[kind]}模型{kind==='image'&&subscriptions.some(p=>p.available)?'，可直接使用本地订阅':''}</div>}
+          {rows.map((row,i)=><div className="model-entry" key={row.id}>
+            <div><b title={row.id}>{row.id}</b>
+              {!row.endpoint?<button className="check-id" disabled={!canRead} onClick={()=>lookup(row.id)}>待核验 · 检查接口</button>:
+                i===rows.findIndex(m=>m.endpoint)?<small className="is-default">默认</small>:
+                <button className="text-action" onClick={()=>defaultModel(i)}>设为默认</button>}</div>
+            <input type="number" min="0" step="any" placeholder="单价" aria-label={row.id+' 单价'} value={row.cnyPerUnit??''}
+              onChange={e=>models(kind,rows.map((r,n)=>n===i?{...r,cnyPerUnit:amount(e)}:r))}/>
+            <button aria-label={'移除 '+row.id} onClick={()=>models(kind,rows.filter((_,n)=>n!==i))}><Icon name="close" size={15}/></button>
+          </div>)}
+          <div className="search-id"><input aria-label="查找模型" placeholder="搜索目录或粘贴完整模型 ID" maxLength={200} value={search}
+            onChange={e=>query(e.target.value)} onKeyDown={e=>{if(e.key==='Enter'&&validModelId(search.trim())&&!e.nativeEvent.isComposing)lookup(search.trim())}}/>
+            <button disabled={!canRead||!validModelId(search.trim())} onClick={()=>lookup(search.trim())}>核验 ID</button></div>
+          {canRead&&unverified>0&&<button className="text-action batch-lookup" disabled={search.trim().length<2}
+            onClick={()=>lookup(undefined,search.trim())}>按关键词核验未分类模型（每次至多 6 个）</button>}
+          {canRead&&catalog&&<div className="choices">{options.slice(0,100).map(m=>
+            <button key={m.id} aria-label={'添加 '+m.id} onClick={()=>add(m.id)}><span>{m.id}</span><Icon name="plus" size={15}/></button>)}
+            {!options.length&&<small>没有符合当前分类的可添加模型</small>}
+            {options.length>100&&<small>仅显示前 100 项，请缩小搜索范围。</small>}</div>}
+        </fieldset>
+
+      </>:screen==='connect'?<>
+        <h3>自定义渠道</h3>
+        <p>只填写凭据变量名。保存连接后，在模型管理中读取该账号的目录。</p>
+        <fieldset disabled={controlsDisabled} className="connection-form">
+          <label>接口基址<input type="url" placeholder="https://gateway.example.test/v1" value={config.baseUrl} onChange={e=>field('baseUrl',e.target.value.trim())}/></label>
+          <label>凭据变量名<input value={config.credentialEnv} autoComplete="off" spellCheck={false} onChange={e=>field('credentialEnv',e.target.value.trim())}/></label>
+          <div><label>单次预算（元）<input type="number" min="0" step="0.01" placeholder="必填" value={config.maxRunCny??''} onChange={e=>field('maxRunCny',amount(e))}/></label>
+          <label>最大并发数<input type="number" min="1" max="16" value={config.concurrency??''} onChange={e=>field('concurrency',amount(e))}/></label></div>
+          <label>图片协议<select value={config.imageFormat} onChange={e=>field('imageFormat',e.target.value)}><option value="standard">标准文生图</option><option value="task-content">任务取件 · 单参考图</option></select></label>
+          {config.imagePath!==endpoints.image&&<button onClick={()=>field('imagePath',endpoints.image)}>切换到标准图片生成路径</button>}
+        </fieldset>
+        <p>请使用 DSB_CANVAS_ 开头的专用变量。预算按你填写的单价估算，实扣以账单为准。</p>
+      </>:!snapshot?.ready||!active||changed?<><h3>语音合成</h3>
+        <p>请先添加通过核验的配音模型、保存单价并确认渠道凭据可用。</p>
+        <button onClick={()=>{select('speech');navigate('models')}}>管理语音模型</button></>:
+        <><h3>语音合成</h3>
+        <fieldset disabled={busy||!!verify} className="connection-form">
+          <label>语音模型<select value={active.id} onChange={e=>pick(e.target.value)}>{speech.map(m=><option key={m.id}>{m.id}</option>)}</select></label>
+          <label>音色 ID<input value={voice} onChange={e=>setVoice(e.target.value)}/></label>
+          <label>配音文案<textarea rows="5" maxLength={3000} value={line} onChange={e=>write(e.target.value)}/></label>
+        </fieldset>
+        <p>{[...line].length} 字符 · 预估 ¥{cost??'未知'} · MP3</p>
+        {verify?<><p>将向 {config.baseUrl} 发送以上文本并计费，请确认允许外发。</p>
+          <button disabled={busy} onClick={()=>setVerify(null)}>取消</button> <button className="primary" disabled={busy} onClick={create}>确认付费提交</button></>:
+          <button className="primary" disabled={busy||!line.trim()||cost===null||!voice.trim()} onClick={()=>{say('');setVerify(crypto.randomUUID())}}>合成语音</button>}</>}
+      </div>
+    </div>
+    <footer className="config-foot">
+      {confirmClose?<><span>放弃未保存的设置？</span><button onClick={()=>ask(false)}>继续编辑</button><button onClick={close}>放弃更改</button></>:
+        <><div role="status">{notice||(busy?'处理中…':!priced?'请为模型填写单价':pending?pending+' 个模型待核验，暂不可用':changed?'更改尚未保存':snapshot?.ready?'已检测到渠道凭据':'未连接自定义渠道')}</div>
+        {screen!=='speech'&&<button className="primary" disabled={saveDisabled} onClick={save}>{screen==='connect'?'保存连接':'保存模型'}</button>}</>}
+    </footer>
   </dialog>
 }

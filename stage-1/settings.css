@@ -1,0 +1,71 @@
+.studio dialog.settings-panel{width:min(784px,95vw);height:min(568px,92dvh);max-height:94dvh;max-width:96vw;margin:auto;padding:0;overflow:hidden;font-size:13px;line-height:1.5;container:settings / inline-size}
+.settings-panel[open]{display:grid;grid-template-rows:auto minmax(0,1fr) auto}
+.settings-panel :is(.config-row,.config-head,.config-foot,.kind-switch,.account-line,.search-id,.model-entry,button){display:flex;align-items:center;gap:9px}
+.settings-panel :is(button,summary){cursor:pointer}
+.settings-panel button{justify-content:center;white-space:nowrap;min-height:32px;padding:6px 12px;line-height:1.4}
+.settings-panel button:disabled{cursor:default}
+.config-head{border-bottom:1px solid var(--line);padding:15px 20px}
+.config-head strong{font-size:17px}
+.config-head span{display:grid;place-items:center;color:var(--indigo);background:var(--soft);width:33px;height:33px;border-radius:10px}
+.config-head button{margin-left:auto;padding:6px;color:#535970;border:0}
+.config-layout{display:grid;grid-template-columns:208px minmax(0,1fr);min-height:0}
+.config-layout nav{display:flex;flex-direction:column;gap:4px;padding:16px 12px;background:#f7f8fc;border-right:1px solid #ececf3}
+.config-layout nav,.config-body{min-height:0;overflow:auto;overscroll-behavior:contain;scrollbar-width:thin}
+.config-layout nav>button{min-height:39px;justify-content:flex-start;color:#5c6073;border:0;background:transparent;font-weight:500}
+.config-layout nav>button[aria-pressed=true]{background:#eae9ff;color:#4a41c2;font-weight:650}
+.local-box{border-top:1px solid var(--line);padding:14px 5px 0;margin-top:14px}
+.config-row{justify-content:space-between}
+.settings-panel button.text-action,.settings-panel button.check-id{padding:0 2px;min-height:24px;color:#5650c6;font-size:12px;border:none;background:none}
+.account-line{padding:10px 0;overflow-wrap:anywhere}
+.account-line div,.model-entry div{min-width:0;display:grid;justify-items:start;gap:3px}
+.account-line i{width:8px;height:8px;border-radius:50%;background:#a4a7bb;align-self:flex-start;margin-top:6px;flex:none}
+.account-line i[data-on=true]{background:#20a475;box-shadow:0 0 0 3px #d7f4ec}
+.settings-panel :is(small,p,summary){color:#696e83;font-size:12px}
+.settings-panel p{margin:6px 0 15px;overflow-wrap:anywhere}
+.config-body{padding:20px 24px 24px}
+.config-body h3{font-size:17px;margin:0;color:#272a3c}
+.settings-panel .sync-models{border:1px solid #dcdbfa;color:#5047c5;background:#f7f7ff}
+.settings-panel .kind-switch{padding:4px;background:#f1f2f7;border-radius:11px;gap:3px;margin-bottom:15px}
+.kind-switch button{flex:1;background:none;border:none;color:#606580;gap:6px}
+.kind-switch button[aria-pressed=true]{color:#5247cc;background:white;box-shadow:0 2px 5px #2c285214;font-weight:650}
+.kind-switch span{font-size:11px;color:#73758b;font-variant-numeric:tabular-nums}
+.list-head{margin:14px 0 8px}
+.settings-panel .model-entry{padding:9px 0;border-bottom:1px solid #f0f0f5}
+.model-entry div{flex:1}
+.model-entry b{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:600}
+.model-entry>button{border:0;padding:6px;color:#76798c}
+.settings-panel .is-default{border-radius:5px;background:#eeedff;padding:2px 7px;color:#5047c5;font-size:11px}
+.settings-panel button.check-id{color:#94561d;background:#fff4e6;padding:2px 6px}
+.settings-panel :is(input,select,textarea){display:block;min-width:0;width:100%;font-size:13px;border:1px solid #dcdfea;border-radius:8px;padding:8px 10px;background:white;line-height:1.5}
+.settings-panel .model-entry input{width:88px}
+.empty-rows,.info-box{padding:14px;line-height:1.6;color:#64677a;background:#fafbfe;border:1px dashed #daddea;border-radius:10px}
+.info-box{background:#f5f5ff;display:flex;justify-content:space-between;align-items:center;padding:9px 12px;border:0}
+.search-id{margin:16px 0 6px}
+.search-id button{min-height:37px}
+.choices{display:grid;gap:3px;padding:5px 0}
+.choices button{justify-content:space-between;border:none;background:#f8f9fc;text-align:left;color:#3b4057}
+.choices span{overflow-wrap:anywhere;white-space:normal}
+.settings-panel button.batch-lookup{white-space:normal;margin-top:6px;text-align:left}
+.connection-form,.connection-form label{display:grid;gap:5px;min-width:0}
+.connection-form{gap:14px;margin:15px 0}
+.connection-form>div{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+.settings-panel .config-foot{border-top:1px solid var(--line);padding:12px 20px;justify-content:flex-end;min-height:58px}
+.config-foot [role=status],.config-foot>span{margin-right:auto;color:#60637a;overflow-wrap:anywhere;max-height:70px;overflow:auto;font-size:12px}
+.settings-panel .config-foot .primary{padding:8px 20px;font-weight:600}
+@container settings (max-width:650px){
+ .config-layout{grid-template-columns:minmax(0,1fr);grid-template-rows:auto minmax(0,1fr)}
+ .config-layout nav{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));border:0;border-bottom:1px solid var(--line);padding:7px 10px;max-height:24dvh}
+ .config-layout nav>button{padding:4px;justify-content:center;min-height:32px}
+ .config-body{padding:14px}
+ .local-box{grid-column:1/-1;margin-top:3px;padding:3px 4px;display:flex;align-items:center;gap:10px;overflow-x:auto}
+ .local-box .config-row b,.local-box details{display:none}
+ .account-line{padding:0;white-space:nowrap}
+ .account-line div{display:flex;align-items:center;gap:6px}
+ .config-head,.settings-panel .config-foot{padding:10px 13px}
+ .kind-switch button{padding:5px}
+}
+@container settings (max-width:410px){
+ .kind-switch svg,.config-layout nav>button svg{display:none}
+ .config-body h3{font-size:15px}
+ .settings-panel .config-foot .primary{padding-inline:10px}
+}

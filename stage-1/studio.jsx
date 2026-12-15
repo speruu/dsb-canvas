@@ -116,17 +116,18 @@ export function QuickDock({project,request,versions,url,label,settings,execute,m
   const provider=sources.find(p=>'local:'+p.id===source)
   const local=kind==='image' && !!provider
   const model=!local && modelFor(models,kind,form[kind])
-  const ready=local||((kind==='video'||source==='channel')&&project.generation.available&&!!model)
+  const channelReady=(kind==='video'||source==='channel')&&project.generation.available&&!!models[kind]?.length
+  const ready=local||channelReady&&!!model
   const usable=versions.filter(v=>v.kind==='image' && !!v.sha256 && v.byteLength<=7*1024*1024)
   const max=local?provider.maxRefs:kind==='image' && ready && project.generation.imageReferences?1:0
   const disabled=busy||reading
   const add=v=>{if(!refs.includes(v.id))setRefs([...refs,v.id]);pick(false);warn('')}
   const submit=()=>{
     if(disabled)return
-    if(!ready){settings();return}
+    if(!ready){settings(kind);return}
     if(!prompt.trim()){text.current?.focus();return}
-    if(refs.length>max){warn('请先移除超出当前渠道限制的参考图');return}
-    execute({mode:local?'subscription':mode,provider:local?provider:null,kind,params:local?{size:'1024x1024',count:1}:form[kind],prompt:prompt.trim(),refs,ratio})
+    if(kind==='image'&&refs.length>max){warn('请先移除超出当前渠道限制的参考图');return}
+    execute({mode:local?'subscription':mode,provider:local?provider:null,kind,params:local?{size:'1024x1024',count:1}:form[kind],prompt:prompt.trim(),refs:kind==='image'?refs:[],ratio})
   }
   async function upload(list){
     if(!list.length)return
@@ -151,14 +152,14 @@ export function QuickDock({project,request,versions,url,label,settings,execute,m
       <Tool name="sound" label="语音合成" onClick={()=>settings('speech')} disabled={disabled}>语音</Tool>
       {kind==='image'&&<div className="source-select">
         {first?<select aria-label="图片来源" disabled={disabled||status.checking} value={source} onChange={e=>{
-          if(e.target.value==='settings'){settings();return}
+          if(e.target.value==='settings'){settings('image');return}
           choose(e.target.value);pick(false);warn('')
         }}>
-          {!ready&&<option value={source} disabled>请选择来源</option>}
+          {!local&&!channelReady&&<option value={source} disabled>请选择来源</option>}
           {sources.map(p=><option key={p.id} value={'local:'+p.id}>本地订阅 · {p.name}</option>)}
           {channel&&<option value="channel">自定义渠道 · 按量计费</option>}
           <option value="settings">管理生成来源…</option>
-        </select>:<button disabled={disabled||status.checking} onClick={()=>settings()}>{status.checking?'检测中…':'连接图片服务'}</button>}
+        </select>:<button disabled={disabled||status.checking} onClick={()=>settings('image')}>{status.checking?'检测中…':'连接图片服务'}</button>}
       </div>}
 
     </div>
@@ -170,21 +171,21 @@ export function QuickDock({project,request,versions,url,label,settings,execute,m
         onChange={e=>setPrompt(e.target.value)}
         placeholder={kind==='video'?'描述主体动作、镜头运动和氛围…':max?'描述想要的画面，或添加参考图并说明修改区域…':'写下画面构想…'} />
     </div>
-    {refs.length>0&&<div className="q-refs">{refs.map((id,i)=><button key={id} disabled={disabled} onClick={()=>{setRefs(refs.filter(r=>r!==id));warn('')}} title={'移除参考图 '+(i+1)}>
+    {kind==='image'&&refs.length>0&&<div className="q-refs">{refs.map((id,i)=><button key={id} disabled={disabled} onClick={()=>{setRefs(refs.filter(r=>r!==id));warn('')}} title={'移除参考图 '+(i+1)}>
     <img src={url({id})} alt={'参考图 '+(i+1)}/><span>×</span></button>)}<small>{refs.length} / {max} 张参考图</small></div>}
     {warning&&<small className="warn" role="alert">{warning}</small>}
-    {menu&&<div className="ref-menu"><div><strong>选择参考图 · 最多 {max} 张</strong><Tool name="close" label="关闭参考面板" onClick={()=>pick(false)}/></div>
+    {menu&&max>0&&<div className="ref-menu"><div><strong>选择参考图 · 最多 {max} 张</strong><Tool name="close" label="关闭参考面板" onClick={()=>pick(false)}/></div>
       <button onClick={()=>files.current.click()} disabled={reading}>从电脑上传</button>
       {selected && usable.includes(selected)&&!refs.includes(selected.id)&&<button onClick={()=>add(selected)}>使用画布选中图片</button>}
       <section>{usable.slice().reverse().map(v=><button key={v.id} title={label(v)} disabled={refs.includes(v.id)||reading} onClick={()=>add(v)}><img src={url(v)} alt={label(v)}/></button>)}</section>
       <small>支持粘贴图片，每张不超过 7 MiB</small>
     </div>}
-    <input ref={files} hidden type="file" multiple={local} accept="image/png,image/jpeg,image/webp" aria-label="选择多张参考图" onChange={e=>{void upload(Array.from(e.target.files));e.target.value=''}}/>
+    <input ref={files} hidden type="file" multiple={max>1} accept="image/png,image/jpeg,image/webp" aria-label="选择多张参考图" onChange={e=>{void upload(Array.from(e.target.files));e.target.value=''}}/>
     <footer>
       {local?<><select aria-label="目标画幅" value={ratio} onChange={e=>setRatio(e.target.value)} disabled={disabled}>
         {ratios.map(r=><option key={r} value={r}>{r}</option>)}</select>
-        <small className="source-caption"><i/>使用订阅额度</small>
-        <small className="resolution-info">原生尺寸随模型 · 可放大导出</small></>:ready?
+        <small className="source-caption"><i/>{provider.bridge?'费用以桥接服务为准':'使用订阅额度'}</small>
+        <small className="resolution-info">原生尺寸随模型 · 可放大导出</small></>:channelReady?
         <ParameterControls kind={kind} area="快捷" params={form[kind]} models={models[kind]} onParam={(k,v)=>setForm({...form,[kind]:{...form[kind],[k]:v}})} disabled={disabled}/>:
         <small>{kind==='video'?'连接视频服务后即可生成':status.checking?'正在检测图片来源':first?'请重新选择图片来源':'未连接 · 可导入素材并编辑'}</small>}
       <button type="button" disabled={disabled||(kind==='image'&&status.checking)||(ready&&!prompt.trim())} className="create-now" onClick={submit}>

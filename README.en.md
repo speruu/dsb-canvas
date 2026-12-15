@@ -42,17 +42,17 @@ Requires DS Bot 0.4.12 and Node.js 24.
    npm pack --ignore-scripts --offline --cache dist/.npm-cache --pack-destination dist
    ```
 
-2. In DS Bot open **Settings → Plugins → Add plugin**, enter `file:<absolute path to dist/dsb-canvas-0.5.4.tgz>`, install and enable it.
+2. In DS Bot open **Settings → Plugins → Add plugin**, enter `file:<absolute path to dist/dsb-canvas-0.6.0.tgz>`, install and enable it.
 3. Open **Design mode** from the sidebar.
 
 Export important projects and keep the previous package before upgrading, so you can roll back. See the [release checklist](docs/release.md).
 
 ## Generation sources
 
-Pick a source from the top-right of the creator card:
+In the 0.6.0 preview, verify existing model endpoints and save before generating. Legacy prices are preserved. [Setup and migration guide in Chinese](docs/phase-b.md)
 
-- **Local subscription (Codex today)** — install the official Codex CLI, run `codex login`, then reopen the host so it detects the login. Images come from your subscription quota, one per run.
-- **Custom channel** — under Settings, enter a compatible HTTPS base URL, an environment variable name prefixed with `DSB_CANVAS_`, model IDs and unit prices. The settings form never stores keys; they are injected through the host's secret store.
+- **Local subscriptions** support separate Codex profiles and optional local text-to-image bridges. For Codex, install the official Codex CLI, run `codex login`, then reopen the host so it detects the login. Images come from your subscription quota, one per run.
+- **Custom channel** — under Settings, enter a compatible HTTPS base URL, an environment variable name prefixed with `DSB_CANVAS_`, and a spending limit. Read the account catalog, choose verified image, video or speech models and confirm their unit prices. The settings form never stores keys; they are injected through the host's secret store.
 
 Subscription runs go through the local CLI to the cloud, so prompts and selected references are sent to that service. A successful login does not guarantee image permission. The canvas never switches to a paid channel on its own; you can still edit, import materials and export without any source.
 

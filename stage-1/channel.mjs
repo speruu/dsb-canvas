@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
+import { endpoints } from './capabilities.mjs'
 import { validModelId } from './model.mjs'
 
 const emptyModels = Object.freeze({ image: Object.freeze([]), video: Object.freeze([]), speech: Object.freeze([]) })
@@ -37,9 +38,10 @@ export function parseChannel(value) {
         (entry.cnyPerUnit != null && (!Number.isFinite(entry.cnyPerUnit) || entry.cnyPerUnit < 0 || entry.cnyPerUnit > Number.MAX_SAFE_INTEGER / 15))))
       return disabled('config_invalid')
     if (new Set(entries.map(entry => entry.id)).size !== entries.length) return disabled('config_invalid')
-    models[kind] = entries.map(({ id, cnyPerUnit }) => ({ id, cnyPerUnit: cnyPerUnit ?? null }))
+    models[kind] = entries.map(({ id, cnyPerUnit, endpoint }) => ({ id, cnyPerUnit: cnyPerUnit ?? null,
+      ...(endpoint===endpoints[kind]?{endpoint}:{}) }))
   }
-  if (!kinds.some(kind => models[kind].length)) return disabled('config_invalid')
+  // A new connection can be saved before the first read-only model lookup.
   const baseUrl = base.origin + pathname
   return { state: 'configured', baseUrl, credentialEnv: value.credentialEnv, imagePath, imageFormat, models, concurrency, maxRunCny,
     channelId: fingerprint(baseUrl) }
