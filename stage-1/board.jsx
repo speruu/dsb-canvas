@@ -103,10 +103,50 @@ function ImportPreview({ file, choose, disabled, projectKey }) {
   return <div className="import-preview import-icon" role="img" aria-label="音频素材">♫</div>
 }
 
+function NodeProgress({job}) {
+  const [now,tick]=useState(Date.now)
+  useEffect(()=>{
+    if(!job.live)return
+    const t=setInterval(()=>tick(Date.now()),1000)
+    return ()=>clearInterval(t)
+  },[job.live])
+  const elapsed=Math.max(0,Math.floor((now-job.start)/1000))
+  return <div className={'node-job '+(job.live?'working':job.tone||'')} data-phase={job.phase}>
+    <div><span>{job.label}</span>{job.live&&<time>{Math.floor(elapsed/60)}:{String(elapsed%60).padStart(2,'0')}</time>}</div>
+    {job.live&&<div className="job-track" role="progressbar" aria-label={job.label}><i/></div>}
+  </div>
+}
+
+function nodeJobs(doc,starting){
+  const jobs=new Map()
+  if(!doc)return jobs
+  const runs=new Map(doc.runs.map(r=>[r.id,r]))
+  for(const step of doc.nodeRuns){
+    if(!step.execution)continue
+    const run=runs.get(step.runId)
+    if(!run||run.archived)continue
+    const phase=step.displayPhase||step.execution.phase
+    const live=['submitting','local_running'].includes(phase)||
+      (['queued','waiting'].includes(phase)&&doc.backgroundRuns?.includes(run.id))
+    const label=({submitting:'生成中',local_running:'本地生成中',remote_pending:'等待取件 · 查看运行记录',
+      progress_unavailable:'进度暂不可查',ready:'可取件',completed:'已完成',
+      submission_unknown:'结果待核对 · 请勿重复提交',local_unknown:'请核对订阅记录',download_error:'取件失败 · 查看运行记录'})[phase]||phases[phase]||'请查看运行记录'
+    jobs.set(step.nodeId,{phase,label,live,start:Date.parse(step.execution.submittedAt||run.createdAt)||Date.now(),
+      tone:phase==='completed'?'done':/failed|error|unknown|invalid/.test(phase)?'problem':''})
+  }
+  if(starting)for(const id of starting.ids){
+    if(starting.operationId&&doc.nodeRuns.some(s=>s.runId===starting.operationId&&s.nodeId===id&&s.execution))continue
+    const phase=starting.phase
+    jobs.set(id,{phase,label:phase==='saving'?'保存节点…':'正在提交…',live:true,start:starting.start})
+  }
+  return jobs
+}
+
 function CanvasNode({ data, selected }) {
   const [opened, open] = useState(null)
   return <article className={`media-node ${selected ? 'is-selected' : ''} ${data.invalid ? 'is-invalid' : ''}`} aria-label={data.title}>
     <header>{data.quick?data.title.replace('（模拟）',''):data.title}</header>
+    {data.job&&<NodeProgress job={data.job}/>}
     {data.quick&&data.file&&<button className="mini-open" onClick={()=>data.showPreview(data.file)}>预览与下载</button>}
     {data.summary && <small title={data.summary}>{data.summary}</small>}
     {data.kind === 'import' && <ImportPreview file={data.file} choose={() => data.chooseFile(data.id)} disabled={data.busy}
@@ -130,8 +170,9 @@ function CanvasNode({ data, selected }) {
       version.source.kind === 'mock'
         ? <small key={version.id}>模拟结果 · v{data.results.seq}</small>
         : <div key={version.id} className="nodrag nowheel">
-        {data.quick?<button className="card-output" onClick={()=>data.showPreview(version)}>
-          <Media version={version} projectKey={data.projectKey}/><span>预览与导出</span></button>:<button type="button" onClick={() => open(opened === version.id ? null : version.id)}>
+        {data.quick?<>{version.kind==='image'&&<div className="reuse-image" title="点击回填文案与参考图"><Media version={version} projectKey={data.projectKey}/></div>}
+          <button className="card-output" onClick={()=>data.showPreview(version)}>
+          {version.kind!=='image'&&<Media version={version} projectKey={data.projectKey}/>}<span>预览与导出</span></button></>:<button type="button" onClick={() => open(opened === version.id ? null : version.id)}>
           {version.kind === 'video' ? '预览视频' : version.kind === 'audio' ? '预览语音' : `预览图片 ${index + 1}`} · v{data.results.seq}
         </button>}
         {opened === version.id && <Media version={version} projectKey={data.projectKey} />}
@@ -323,6 +364,7 @@ function Studio({desktop}) {
   const [approval, setApproval] = useState(null)
   const [clearPending, setClearPending] = useState(false)
   const dialogTrigger = useRef(null)
+  const [starting,setStarting]=useState(null)
   const [watchingRun, setWatchingRun] = useState(null)
   const activeConfirmation = useRef(null)
   const [collapsed, setCollapsed] = useState(readCollapsed)
@@ -340,7 +382,7 @@ function Studio({desktop}) {
   }, [])
   const request = useCallback((route, data, extras) => studioRequest(route, data, extras, docRef.current?.projectKey), [])
   useEffect(() => {
-    if (!watchingRun || !inspectorOpen || inspectorView !== 'runs') return
+    if (!watchingRun) return
     const controller = new AbortController()
     let reading = false
     const timer = setInterval(async () => {
@@ -619,26 +661,40 @@ function Studio({desktop}) {
       configurationId: docRef.current.generation.configurationId })
   }
   function generate() {
+    const plan=approval
     void task(async () => {
-      if (approval.graph !== historyRef.current.present) throw new Error('图已经改变，请取消后重新确认')
-      const result = await save()
-      activeConfirmation.current = approval.id
-      setWatchingRun(approval.id)
-      let receipt
-      try {
-        receipt = await request('/confirm', {
-          revisionId: result.graph.headRevisionId, operationId: approval.id, targetNodeId: approval.targetId,
-          configurationId: approval.configurationId, allowSimulation: !approval.quick,
-        })
-      } finally {
-        activeConfirmation.current = null
-        setWatchingRun(null)
-      }
-      updateDocument(receipt.document)
+      if ((plan.quick?plan.before:plan.graph) !== historyRef.current.present) throw new Error('图已经改变，请取消后重新确认')
+      const ids=plan.targetId?[plan.targetId]:plan.graph.nodes.filter(isCreative).map(n=>n.id)
+      const start=Date.now()
       closeDialog()
-      const run = receipt.document.runs.find(item => item.id === receipt.runId)
-      setMessage({ text: run.mode === 'mock' ? `${channelMessages[run.fallback]}，只生成模拟结果`
-        : '本次运行已记录。在运行记录中查看各分支、查询进度或手动取件。' })
+      if(plan.quick){
+        if(!commit(plan.graph))return
+        revealNodes.current=plan.ids.add(plan.targetId)
+        choose({nodes:new Set([plan.targetId]),edges:new Set()})
+      }
+      setStarting({ids,start,phase:'saving'})
+      try{
+        const result = await save()
+        setStarting({ids,start,phase:'sending',operationId:plan.id})
+        activeConfirmation.current = plan.id
+        setWatchingRun(plan.id)
+        const receipt = await request('/confirm', {
+          revisionId:result.graph.headRevisionId,operationId:plan.id,targetNodeId:plan.targetId,
+          configurationId:plan.configurationId,allowSimulation:!plan.quick,background:!!plan.quick,
+        })
+        updateDocument(receipt.document)
+        if(plan.quick)clearSubmitted(plan.graph.nodes.find(n=>n.id===plan.targetId).kind)
+        const run = receipt.document.runs.find(item => item.id === receipt.runId)
+        setMessage({text:run.mode==='mock'?channelMessages[run.fallback]+'，只生成模拟结果':
+          plan.quick?'任务已受理，可继续编辑。':'本次运行已记录。在运行记录中查看各分支、查询进度或手动取件。'})
+      }catch(error){
+        try{updateDocument(await request())}catch{}
+        throw Error(error.message+'。已保留输入，请先核对运行记录。')
+      }finally{
+        activeConfirmation.current=null
+        setWatchingRun(null)
+        setStarting(null)
+      }
     })
   }
   function act(runId, stepId, action) {
@@ -773,32 +829,86 @@ function Studio({desktop}) {
     if(q.mode==='subscription'){
       setConfirmation({...q,before,next,ids,nodeId:candidate.id,id:globalThis.crypto.randomUUID()})
     }else{
-      if(!commit(next))return
-      revealNodes.current=ids.add(candidate.id)
-      choose({nodes:new Set([candidate.id]),edges:new Set()})
-      setApproval({id:globalThis.crypto.randomUUID(),graph:next,quick:true,targetId:candidate.id,configurationId:docRef.current.generation.configurationId})
+      setApproval({id:globalThis.crypto.randomUUID(),graph:next,before,ids,quick:true,targetId:candidate.id,configurationId:docRef.current.generation.configurationId})
     }
   }
   function startLocal(){
     const q=confirmation
     void task(async()=>{
       if(!q||historyRef.current.present!==q.before)throw Error('草稿已变化，请重新确认')
+      setConfirmation(null)
+      setStarting({ids:[q.nodeId],phase:'saving',start:Date.now()})
+      try{
       const saved=await save(q.next)
       remember(editHistory(historyRef.current,q.next))
       revealNodes.current=q.ids.add(q.nodeId)
       choose({nodes:new Set([q.nodeId]),edges:new Set()})
-      setConfirmation(null)
-      try{
+      setStarting({ids:[q.nodeId],phase:'sending',start:Date.now()})
         const value=await request('/local-image',{confirmed:true,providerId:q.provider.id,operationId:q.id,revisionId:saved.graph.headRevisionId,
           nodeId:q.nodeId,ratio:q.ratio,refs:q.refs})
         updateDocument(value.document)
+        clearSubmitted('image')
         setMessage({text:'已交给 '+q.provider.name+' · 可以继续浏览画布'})
       }catch(e){
         try{updateDocument(await request())}catch{}
         throw Error(e.message+'。请先查运行记录，不自动重试。')
-      }
+      }finally{setStarting(null)}
     })
   }
+  function clearSubmitted(kind){
+    setDrafts(old=>({...old,[kind]:''}))
+    setTools(old=>({...old,[kind==='video'?'videoRefs':'imageRefs']:[]}))
+  }
+  function recall(event,item){
+    if(flowMode||busyRef.current||event.shiftKey||event.ctrlKey||event.metaKey||
+       event.target.closest('button,video,audio,input,.react-flow__handle'))return
+    const node=historyRef.current.present.nodes.find(n=>n.id===item.id)
+    if(!isCreative(node))return
+    const doc=docRef.current,kind=node.kind
+    const step=doc.nodeRuns.findLast(s=>s.nodeId===node.id&&s.execution)
+    const run=doc.runs.find(r=>r.id===step?.runId)
+    const source=port=>graph.nodes.find(n=>graph.edges.some(e=>e.source.nodeId===n.id&&e.target.nodeId===node.id&&e.target.portId===port))
+    const prompt=node.creation?.prompt??source('prompt')?.params.text??step?.inputs?.prompt?.text
+    if(typeof prompt!=='string')return
+    const ref=node.creation?.reference?.assetVersionId||source('reference')?.params.assetVersionId||step?.inputs?.reference?.assetVersionId
+    const local=run?.localSubscription
+    const refs=local&&step.inputs.images?step.inputs.images.map(v=>v.assetVersionId):ref?[ref,...(node.creation?.extraRefs||[])]:[]
+    const params={...node.params}
+    const modelId=params.modelId||(!local&&step?.execution.model)
+    if(modelId)params.modelId=modelId
+    const ratio=local&&step.execution.model?.split(' · ').at(-1)
+    setMode(kind)
+    setPrompt(prompt,kind)
+    setTools(old=>({...old,fold:false,[kind==='video'?'videoRefs':'imageRefs']:refs,
+      ...(kind==='video'?{videoMode:node.creation?.referenceMode||'text'}:{}),
+      ...(local&&['1:1','3:2','2:3','4:5','16:9','9:16'].includes(ratio)?{ratio}:{}),
+      form:local?old.form:{...old.form,[kind]:params}}))
+    const different=kind==='image'&&run&&tools.choice!==(local?'local:'+run.providerId:'channel')
+    setMessage({text:different?'已回填文案和参考图，生成来源未切换，请核对。':'已回填节点内容，可编辑后生成新节点。'})
+  }
+  const channelPending=!!document?.backgroundRuns?.length
+  useEffect(()=>{
+    if(!channelPending||busy)return
+    let stopped=false,timer
+    const owner=document.projectKey
+    const poll=async()=>{
+      try{
+        const next=await studioRequest('',undefined,{signal:AbortSignal.timeout(10000)},owner)
+        if(stopped||busyRef.current||docRef.current?.projectKey!==owner)return
+        updateDocument(next)
+        if(!next.backgroundRuns?.length){
+          const step=next.nodeRuns.findLast(s=>document.backgroundRuns.includes(s.runId)&&s.execution)
+          const ok=step?.status==='completed'
+          setMessage({text:ok?'生成完成，已保存到素材库':'请查看节点状态及运行记录，未自动重新提交。',error:!ok&&step?.status==='failed'})
+          return
+        }
+      }catch{if(!stopped)setMessage({text:'暂时无法读取进度，正在重新连接。请勿重复提交。',error:true})}
+      if(!stopped)timer=setTimeout(poll,1400)
+    }
+    timer=setTimeout(poll,650)
+    return ()=>{stopped=true;clearTimeout(timer)}
+  },[channelPending,busy,document?.projectKey])
+  const jobs=useMemo(()=>nodeJobs(document,starting),[document,starting])
   const graph = history?.present
   const versions = document?.assetVersions ?? []
   const issues = useMemo(() => graph ? nodeIssues(graph, versions) : {}, [graph, versions])
@@ -835,8 +945,8 @@ function Studio({desktop}) {
     return { ...base, type: 'media', parentId: node.parentId ?? undefined,
       data: { quick:!flowMode, showPreview, title: liveTitle(node.title, node.kind, node.kind === 'image' ? imageLive : videoLive), summary,
         id: node.id, kind: node.kind, file, chooseFile: chooseImportFile, busy, projectKey: document?.projectKey, ...ports(node, versions),
-        results: cardResults.get(node.id), missing: issue.missing, invalid: Boolean(issue.invalid || issue.missing.length) } }
-  }), [graph, drag, selection, issues, versions, assetNames, imageLive, videoLive, cardResults, flow, chooseImportFile, busy, document?.projectKey,flowMode])
+        job:jobs.get(node.id),results: cardResults.get(node.id), missing: issue.missing, invalid: Boolean(issue.invalid || issue.missing.length) } }
+  }), [graph, drag, selection, issues, versions, assetNames, imageLive, videoLive, jobs, cardResults, flow, chooseImportFile, busy, document?.projectKey,flowMode])
   const edges = useMemo(() => (graph?.edges ?? []).map(edge => ({
     id: edge.id, source: edge.source.nodeId, sourceHandle: edge.source.portId, target: edge.target.nodeId,
     targetHandle: edge.target.portId, selected: selection.edges.has(edge.id), deletable: false,
@@ -1026,7 +1136,7 @@ function Studio({desktop}) {
         {!flowMode&&<QuickDock tools={tools} field={(k,v)=>patchTool(k,v,document.projectKey)} key={document.project.id} project={document} request={request} versions={versions}
           url={v=>mediaUrl(v,document.projectKey)} label={v=>assetNames.get(v.assetId)}
           selected={active&&imageVersionOf(active,cardResults,versions)} settings={tab=>showSettings(tab||'channels')} execute={beginQuick}
-          busy={busy||!!running} mode={mode} setMode={setMode} prompt={prompt} setPrompt={setPrompt} status={subscription} refresh={d=>{if(d.projectKey===docRef.current?.projectKey)updateDocument(d)}}/>}
+          busy={busy} generating={!!running||channelPending} mode={mode} setMode={setMode} prompt={prompt} setPrompt={setPrompt} status={subscription} refresh={d=>{if(d.projectKey===docRef.current?.projectKey)updateDocument(d)}}/>}
         {flowMode&&!graph.nodes.length&&<section className="recipe">
           <Icon name="flow" size={30}/><h2>把创作步骤连起来</h2>
           <p>选择模板插入可编辑的节点，或从上方添加节点。<br/>先模拟运行检查连接，确认生成后才会提交。</p>
@@ -1034,7 +1144,7 @@ function Studio({desktop}) {
           <button disabled={busy} onClick={()=>startRecipe('video')}><Icon name="video"/> 商品短片</button></div>
         </section>}
         <ReactFlow key={'flow-'+document.project.id} defaultViewport={viewport} onMoveEnd={(_,v)=>setView(v)} nodes={nodes} edges={edges} nodeTypes={nodeTypes} nodesDraggable={!busy} nodesConnectable={!busy&&flowMode}
-          onNodeDoubleClick={(_,n)=>{if(!flowMode){const v=n.data.file||n.data.results?.versions?.find(v=>v.sha256);if(v)showPreview(v);else{setInspectorView('project');setInspectorOpen(true)}}}}
+          onNodeClick={recall} onNodeDoubleClick={(_,n)=>{if(!flowMode){const v=n.data.file||n.data.results?.versions?.find(v=>v.sha256);if(v)showPreview(v);else{setInspectorView('project');setInspectorOpen(true)}}}}
           onNodesChange={updateDrag} onNodeDragStop={settleDrag} onSelectionDragStop={settleDrag}
           onEdgesChange={changes => applySelection(changes, 'edges')}
           onConnect={connect} onConnectEnd={finishConnect} isValidConnection={connection => !classifyConnection(connection)}
