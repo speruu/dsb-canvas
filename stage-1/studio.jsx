@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { ParameterControls, quote } from './creator.jsx'
-import { modelFor } from './model.mjs'
+import { modelFor, validFrames } from './model.mjs'
 
 const marks = {
   panel:'M3 4h18v16H3zM15 4v16M18 8v1M18 12v1',
@@ -33,6 +33,10 @@ export function Tool({name,label,children,...props}) {
 }
 export function ProjectMenu({project,busy,changeProject,exportLocalProject,importLocalProject}) {
   const [open,setOpen]=useState(false)
+  const [bin,setBin]=useState(false),[filter,search]=useState(''),[edit,modify]=useState(null)
+  const items=bin?(project.recycled||[]):project.projects
+  const visible=items.filter(p=>p.name.toLowerCase().includes(filter.trim().toLowerCase()))
+  useEffect(()=>{if(!open){modify(null);search('');setBin(false)}},[open])
   const root=useRef(null), trigger=useRef(null), list=useRef(null), file=useRef(null)
   function dismiss(){setOpen(false);trigger.current?.focus()}
   useEffect(()=>{
@@ -50,6 +54,7 @@ export function ProjectMenu({project,busy,changeProject,exportLocalProject,impor
   function handle(e){
     e.stopPropagation()
     if(e.key==='Escape'){e.preventDefault();dismiss();return}
+    if(e.target.tagName==='INPUT')return
     if(!['ArrowDown','ArrowUp','Home','End'].includes(e.key))return
     e.preventDefault()
     if(!open){setOpen(true);return}
@@ -67,13 +72,24 @@ export function ProjectMenu({project,busy,changeProject,exportLocalProject,impor
     <input hidden type="file" ref={file} accept=".tar,application/x-tar" aria-label="导入项目包"
       onChange={e=>{const selected=e.target.files[0];e.target.value='';if(selected)importLocalProject(selected)}}/>
     {open&&<section className="project-popup" id="project-picker" aria-label="切换项目">
-      <header>我的项目 <small>{project.projects.length}</small>
+      <header>{bin?'回收站':'我的项目'} <small>{items.length}</small>
         <Tool name="plus" label="新建空白项目" disabled={busy} onClick={()=>{dismiss();changeProject('new')}}>新建</Tool>
       </header>
-      <div ref={list}>{project.projects.map(item=><button key={item.key} aria-current={project.projectKey===item.key}
-        disabled={busy} onClick={()=>{dismiss();if(item.key!==project.projectKey)changeProject('select',item.key)}}>
-        <Icon name="folder"/><span>{item.name}</span>{project.projectKey===item.key&&<Icon name="check" size={16}/>}
-      </button>)}</div>
+      <section className="project-filter"><input aria-label="搜索项目" placeholder="搜索项目" value={filter} onChange={e=>search(e.target.value)}/>
+        <button onClick={()=>{setBin(!bin);search('');modify(null)}}>{bin?'返回项目':'回收站 '+(project.recycled?.length||0)}</button></section>
+      <div ref={list}>{visible.map(item=><section className="project-line" key={item.key}>
+        {edit?.key===item.key?<form onSubmit={e=>{e.preventDefault();dismiss();changeProject(edit.action,item.key,edit.name)}}>
+          {edit.action==='rename'?<input autoFocus maxLength={48} aria-label="项目名称" value={edit.name} onChange={e=>modify({...edit,name:e.target.value})}/>:<small>将「{item.name}」移至回收站？素材和记录将保留。</small>}
+          <button type="submit" disabled={!edit.name.trim()}>{edit.action==='rename'?'保存':'确认移入'}</button>
+          <button type="button" onClick={()=>modify(null)}>取消</button></form>:
+          bin?<><span>{item.name}</span><button onClick={()=>{dismiss();changeProject('restore',item.key)}}>恢复</button></>:
+          <><button aria-current={project.projectKey===item.key}
+          onClick={()=>{dismiss();if(item.key!==project.projectKey)changeProject('select',item.key)}}>
+          <Icon name="folder"/><span>{item.name}</span>{project.projectKey===item.key&&<Icon name="check" size={16}/>}</button>
+          <button aria-label={'重命名 '+item.name} title="重命名" onClick={()=>modify({...item,action:'rename'})}>改名</button>
+          <Tool name="trash" label={'移至回收站 '+item.name} disabled={project.projects.length<2}
+            title={project.projects.length<2?'至少保留一个项目':'移至回收站'} onClick={()=>modify({...item,action:'trash'})}/></>}
+        </section>)}{!visible.length&&<p>{filter?'没有匹配的项目':'回收站为空'}</p>}</div>
       <footer>
         <Tool name="upload" label="导入项目包" title="在空白项目中导入 TAR" disabled={busy} onClick={()=>{dismiss();file.current.click()}}>导入项目</Tool>
         <Tool name="download" label="导出项目包" disabled={busy} onClick={()=>{dismiss();exportLocalProject()}}>导出项目</Tool>
@@ -96,10 +112,42 @@ export function Start({onImport,onPrompt,onVideo}) {
 }
 
 const ratios=['1:1','3:2','2:3','4:5','16:9','9:16']
+const ideas={
+  image:[
+    ['白底主图','保留参考商品的真实结构、颜色、材质和标识。纯白背景，主体完整居中，约占画面 85%，柔和接触阴影，不添加道具、文字或水印。'],
+    ['场景留白','商品位于右侧三分线，左侧留出干净文案区，浅暖灰墙面和微水泥台面，侧窗自然光，边缘细节清晰，不生成文字。'],
+    ['材质特写','微距拍摄商品表面，展示纹理、拼缝与倒角。大面积柔光箱形成连续高光，保持真实粗糙度和尺度。'],
+    ['无缝贴图','正交俯视材质表面，均匀漫射光，四边可平铺，保留细微纹理，去除透视、投影、高光、方向性照明与接缝。'],
+    ['灰度高度图','按参考纹理输出灰度高度图，白色表示凸起，黑色表示凹陷，保留纹理位置与比例，去除光照和阴影，不添加文字。']
+  ],
+  video:[
+    ['环绕展示','固定商品，镜头平稳环绕约 30 度，保持轮廓和标识一致，让高光缓慢扫过材质表面，结束时停稳。'],
+    ['首尾转场','从首帧构图开始，平滑推近并沿主体边缘移动，保持产品几何形状和色彩一致，减速收束到尾帧构图。'],
+    ['细节拉远','由材质微距缓慢拉远到商品全景，焦点由表面纹理过渡到完整轮廓，背景稳定，避免忽明忽暗。']
+  ]
+}
+
 export function QuickDock({project,request,versions,url,label,settings,execute,mode,setMode,busy,prompt,setPrompt,status,refresh,selected}) {
+  const dock=useRef(null),[fold,collapse]=useState(false)
+  useEffect(()=>{
+    const el=dock.current, canvas=el.parentElement
+    const resize=new ResizeObserver(()=>canvas.style.setProperty('--dock-height',el.offsetHeight+'px'))
+    resize.observe(el)
+    return ()=>{resize.disconnect();canvas.style.removeProperty('--dock-height')}
+  },[])
   const [ratio,setRatio]=useState('1:1')
-  const [refs,setRefs]=useState([])
+  const [imageRefs,setImages]=useState([]),[videoRefs,setVideos]=useState([])
+  const [videoMode,changeVideoMode]=useState('text')
+  const [refs,setRefs]=mode==='video'?[videoRefs,setVideos]:[imageRefs,setImages]
   const [menu,pick]=useState(false)
+  const [inspire,toggleIdeas]=useState(false)
+  useEffect(()=>{if(prompt)collapse(false)},[prompt])
+  useEffect(()=>{
+    if(!menu&&!inspire)return
+    const outside=e=>{if(!e.composedPath().includes(dock.current)){pick(false);toggleIdeas(false)}}
+    document.addEventListener('pointerdown',outside,true)
+    return ()=>document.removeEventListener('pointerdown',outside,true)
+  },[menu,inspire])
   const [form,setForm]=useState({image:{size:'1024x1024',count:1},video:{aspectRatio:'16:9',resolution:'720p',duration:5}})
   const [warning,warn]=useState('')
   const [reading,setReading]=useState(false)
@@ -119,15 +167,19 @@ export function QuickDock({project,request,versions,url,label,settings,execute,m
   const channelReady=(kind==='video'||source==='channel')&&project.generation.available&&!!models[kind]?.length
   const ready=local||channelReady&&!!model
   const usable=versions.filter(v=>v.kind==='image' && !!v.sha256 && v.byteLength<=7*1024*1024)
-  const max=local?provider.maxRefs:kind==='image' && ready && project.generation.imageReferences?1:0
+  const videoInput=kind==='video'&&model?.native
+  const max=local?provider.maxRefs:!ready?0:kind==='video'?videoInput?({first:1,pair:2,multi:5}[videoMode]||0):0:
+    model.native?5:(project.generation.standardReferences??project.generation.imageReferences)?1:0
+  const frameLabel=i=>videoInput&&['first','pair'].includes(videoMode)?(i?'尾帧':'首帧'):'参考图 '+(i+1)
   const disabled=busy||reading
   const add=v=>{if(!refs.includes(v.id))setRefs([...refs,v.id]);pick(false);warn('')}
   const submit=()=>{
     if(disabled)return
     if(!ready){settings(kind);return}
     if(!prompt.trim()){text.current?.focus();return}
-    if(kind==='image'&&refs.length>max){warn('请先移除超出当前渠道限制的参考图');return}
-    execute({mode:local?'subscription':mode,provider:local?provider:null,kind,params:local?{size:'1024x1024',count:1}:form[kind],prompt:prompt.trim(),refs:kind==='image'?refs:[],ratio})
+    if(videoInput&&videoMode!=='text'&&!validFrames(videoMode,refs.length)){warn(videoMode==='pair'?'请依次添加首帧和尾帧':'请先添加参考图');return}
+    if(refs.length>max){warn('请先移除超出当前渠道限制的参考图');return}
+    execute({mode:local?'subscription':mode,provider:local?provider:null,kind,params:local?{size:'1024x1024',count:1}:form[kind],prompt:prompt.trim(),refs,referenceMode:videoInput&&videoMode!=='text'?videoMode:undefined,ratio})
   }
   async function upload(list){
     if(!list.length)return
@@ -145,12 +197,15 @@ export function QuickDock({project,request,versions,url,label,settings,execute,m
       pick(false)
     }catch(e){warn(e.message)}finally{setReading(false)}
   }
-  return <div className="quickdock" onKeyDown={e=>{e.stopPropagation();if(e.key==='Escape')pick(false)}}>
+  return <div ref={dock} className={"quickdock"+(fold?" folded":"")} onKeyDown={e=>{e.stopPropagation();if(e.key==='Escape'){pick(false);toggleIdeas(false)}}}>
+    {fold?<button className="unfold" onClick={()=>collapse(false)}><Icon name={kind}/>展开创作栏{prompt.trim()?' · 有草稿':''}</button>:<>
     <div className="q-tabs" role="group" aria-label="创作工具">
       {[['image','image','图片'],['video','video','视频']].map(([key,icon,caption])=>
-      <Tool name={icon} key={key} label={caption} disabled={disabled} aria-pressed={mode===key} onClick={()=>{setMode(key);warn('');pick(false)}}>{caption}</Tool>)}
+      <Tool name={icon} key={key} label={caption} disabled={disabled} aria-pressed={mode===key} onClick={()=>{setMode(key);warn('');pick(false);toggleIdeas(false)}}>{caption}</Tool>)}
       <Tool name="sound" label="语音合成" onClick={()=>settings('speech')} disabled={disabled}>语音</Tool>
-      {kind==='image'&&<div className="source-select">
+      <Tool name="star" label="提示词灵感" aria-expanded={inspire} disabled={disabled} onClick={()=>{pick(false);toggleIdeas(!inspire)}}>灵感</Tool>
+      <div className="source-select">
+        {kind==='image'&&<>
         {first?<select aria-label="图片来源" disabled={disabled||status.checking} value={source} onChange={e=>{
           if(e.target.value==='settings'){settings('image');return}
           choose(e.target.value);pick(false);warn('')
@@ -160,25 +215,35 @@ export function QuickDock({project,request,versions,url,label,settings,execute,m
           {channel&&<option value="channel">自定义渠道 · 按量计费</option>}
           <option value="settings">管理生成来源…</option>
         </select>:<button disabled={disabled||status.checking} onClick={()=>settings('image')}>{status.checking?'检测中…':'连接图片服务'}</button>}
-      </div>}
-
+      </>}
+        <Tool name="settings" label="管理生成来源" className="manage-source" onClick={()=>settings(kind)} disabled={disabled}>模型与接口</Tool>
+        <Tool name="down" label="收起创作栏" onClick={()=>{pick(false);toggleIdeas(false);collapse(true)}} disabled={disabled}/>
+      </div>
     </div>
-    <div className="q-fields">
-      {max>0&&<Tool name="plus" label="添加参考图" className="refbtn" onClick={()=>pick(!menu)} disabled={disabled||refs.length>=max}><small>参考图</small></Tool>}
+    {videoInput&&<div className="frame-switch">{[['text','文生视频'],['first','首帧'],['pair','首尾帧'],['multi','多图参考']].map(([id,title])=>
+      <button key={id} aria-pressed={videoMode===id} disabled={disabled} onClick={()=>{if(id!==videoMode){changeVideoMode(id);setVideos([]);pick(false);warn('')}}}>{title}</button>)}</div>}
+    <div className="q-fields" onDragOver={e=>{if(max&&e.dataTransfer.types.includes('Files')){e.preventDefault();e.stopPropagation()}}}
+      onDrop={e=>{if(max&&e.dataTransfer.files.length){e.preventDefault();e.stopPropagation();if(!disabled)void upload(Array.from(e.dataTransfer.files))}}}>
+      {max>0&&<Tool name="plus" label="添加参考图" className="refbtn" onClick={()=>{toggleIdeas(false);pick(!menu)}} disabled={disabled||refs.length>=max}><small>{videoInput&&['first','pair'].includes(videoMode)?frameLabel(Math.min(refs.length,max-1)):'参考图'}</small></Tool>}
       <textarea ref={text} aria-label="创意描述" rows="2" value={prompt} maxLength="4000" disabled={disabled}
         onKeyDown={e=>{if((e.ctrlKey||e.metaKey)&&e.key==='Enter'&&!e.nativeEvent.isComposing)submit()}}
         onPaste={e=>{if(max&&e.clipboardData.files.length){e.preventDefault();void upload(Array.from(e.clipboardData.files))}}}
         onChange={e=>setPrompt(e.target.value)}
         placeholder={kind==='video'?'描述主体动作、镜头运动和氛围…':max?'描述想要的画面，或添加参考图并说明修改区域…':'写下画面构想…'} />
     </div>
-    {kind==='image'&&refs.length>0&&<div className="q-refs">{refs.map((id,i)=><button key={id} disabled={disabled} onClick={()=>{setRefs(refs.filter(r=>r!==id));warn('')}} title={'移除参考图 '+(i+1)}>
-    <img src={url({id})} alt={'参考图 '+(i+1)}/><span>×</span></button>)}<small>{refs.length} / {max} 张参考图</small></div>}
+    {refs.length>0&&<div className="q-refs">{refs.map((id,i)=><button key={id} disabled={disabled} onClick={()=>{setRefs(refs.filter(r=>r!==id));warn('')}} title={'移除'+frameLabel(i)}>
+    <img src={url({id})} alt={frameLabel(i)}/><span>×</span></button>)}{refs.length>1&&<button type="button" className="swap-frames" disabled={disabled} onClick={()=>setRefs([...refs].reverse())}>{videoInput&&videoMode==='pair'?'互换首尾':'反转顺序'}</button>}<small>{refs.length} / {max} 张参考图</small></div>}
     {warning&&<small className="warn" role="alert">{warning}</small>}
+    {inspire&&<section className="ref-menu idea-box"><div><strong>{kind==='image'?'商品与材质':'运镜与转场'}</strong><Tool name="close" label="关闭灵感" onClick={()=>toggleIdeas(false)}/></div>
+      <small>点击追加到描述，可继续修改。不会自动生成。</small>
+      {ideas[kind].map(([name,body])=><button key={name} disabled={disabled||prompt.length+body.length+1>4000} onClick={()=>{
+        setPrompt([prompt.trim(),body].filter(Boolean).join('\n'));toggleIdeas(false);text.current?.focus()
+      }}><b>{name}</b><small>{body}</small></button>)}</section>}
     {menu&&max>0&&<div className="ref-menu"><div><strong>选择参考图 · 最多 {max} 张</strong><Tool name="close" label="关闭参考面板" onClick={()=>pick(false)}/></div>
       <button onClick={()=>files.current.click()} disabled={reading}>从电脑上传</button>
       {selected && usable.includes(selected)&&!refs.includes(selected.id)&&<button onClick={()=>add(selected)}>使用画布选中图片</button>}
       <section>{usable.slice().reverse().map(v=><button key={v.id} title={label(v)} disabled={refs.includes(v.id)||reading} onClick={()=>add(v)}><img src={url(v)} alt={label(v)}/></button>)}</section>
-      <small>支持粘贴图片，每张不超过 7 MiB</small>
+      <small>支持粘贴或拖入图片，每张不超过 7 MiB</small>
     </div>}
     <input ref={files} hidden type="file" multiple={max>1} accept="image/png,image/jpeg,image/webp" aria-label="选择多张参考图" onChange={e=>{void upload(Array.from(e.target.files));e.target.value=''}}/>
     <footer>
@@ -186,11 +251,14 @@ export function QuickDock({project,request,versions,url,label,settings,execute,m
         {ratios.map(r=><option key={r} value={r}>{r}</option>)}</select>
         <small className="source-caption"><i/>{provider.bridge?'费用以桥接服务为准':'使用订阅额度'}</small>
         <small className="resolution-info">原生尺寸随模型 · 可放大导出</small></>:channelReady?
-        <ParameterControls kind={kind} area="快捷" params={form[kind]} models={models[kind]} onParam={(k,v)=>setForm({...form,[kind]:{...form[kind],[k]:v}})} disabled={disabled}/>:
+        <ParameterControls kind={kind} area="快捷" params={form[kind]} models={models[kind]} onParam={(k,v)=>{
+          if(k==='modelId'){warn('');pick(false);if(kind==='video'){setVideos([]);changeVideoMode('text')}}
+          setForm({...form,[kind]:{...form[kind],[k]:v,...(kind==='image'&&k==='modelId'?{count:1}:{})}})
+        }} disabled={disabled}/>:
         <small>{kind==='video'?'连接视频服务后即可生成':status.checking?'正在检测图片来源':first?'请重新选择图片来源':'未连接 · 可导入素材并编辑'}</small>}
       <button type="button" disabled={disabled||(kind==='image'&&status.checking)||(ready&&!prompt.trim())} className="create-now" onClick={submit}>
       {!ready?'去设置':local?'生成图片':quote(kind,form[kind],model)}<Icon name="arrow" size={16}/></button>
-    </footer>
+    </footer></>}
   </div>
 }
 

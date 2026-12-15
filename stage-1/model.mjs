@@ -99,7 +99,11 @@ export function checkStructure(graph, versions) {
         !(node.parentId === null || uuid(node.parentId)) || !record(node.params)) return '节点字段无效或 ID 重复'
     if (node.creation !== undefined &&
         (!isCreative(node) || !record(node.creation) || typeof node.creation.prompt !== 'string' ||
-         node.creation.prompt.length > 4000 || !validReferenceShape(node.creation.reference))) return '创作条字段无效'
+         node.creation.prompt.length > 4000 || !validReferenceShape(node.creation.reference) ||
+         (node.creation.extraRefs!==undefined&&(!node.creation.reference||!Array.isArray(node.creation.extraRefs)||
+           node.creation.extraRefs.length>4||!node.creation.extraRefs.every(uuid))) ||
+         (node.creation.referenceMode!==undefined&&(node.kind!=='video'||!node.creation.reference||
+           !validFrames(node.creation.referenceMode,1+(node.creation.extraRefs?.length||0)))))) return '创作条字段无效'
     const expected = node.kind === 'group' ? ['width', 'height'] : Object.keys(contracts[node.kind].defaults)
     if (Object.keys(node.params).some(key => !(expected.includes(key) || ((isCreative(node) || node.kind === 'speech') && key === 'modelId'))) ||
         (Object.hasOwn(node.params, 'modelId') && node.params.modelId !== '' && !validModelId(node.params.modelId)) ||
@@ -144,14 +148,14 @@ export function canUseReference(version) {
     version.byteLength > 0 && version.byteLength <= 7 * 1024 * 1024
 }
 
-export function referenceIssue(reference, kind, graph, versions, ownerId) {
+export function referenceIssue(reference, kind, graph, versions, ownerId, mode) {
   if (!reference) return null
   if (reference.nodeId !== null) {
     const source = graph.nodes.find(node => node.id === reference.nodeId)
     if (!source) return '引用的节点已被删除'
     if (source.id === ownerId || !['image', 'import'].includes(source.kind)) return '该节点不能作为图片参考'
   }
-  if (kind === 'video') return '视频参考图上游未验证'
+  if (kind === 'video' && !mode) return '视频参考图上游未验证'
   if (!reference.assetVersionId) return '引用节点没有可用的图片版本'
   if (!canUseReference(versions.find(version => version.id === reference.assetVersionId)))
     return '参考图须为已落盘的 PNG、JPEG 或 WebP，且不超过 7 MiB'
@@ -163,7 +167,8 @@ export function nodeIssues(graph, versions, referenceGraph = graph) {
   return Object.fromEntries(graph.nodes.filter(node => node.kind !== 'group').map(node => {
     const missing = ports(node, versions).inputs.filter(port => port.required && !linked.has(`${node.id}/${port.id}`)).map(port => port.id)
     const invalid = (node.creation && (
-      referenceIssue(node.creation.reference, node.kind, referenceGraph, versions, node.id) ||
+      referenceIssue(node.creation.reference, node.kind, referenceGraph, versions, node.id,node.creation.referenceMode) ||
+      (node.creation.extraRefs?.some(id=>!canUseReference(versions.find(v=>v.id===id))) && '参考图版本无效') ||
       (!node.creation.prompt.trim() && '提示词必填')
     )) || contracts[node.kind].validate(node.params, versions)
     return [node.id, { missing, invalid }]
@@ -191,6 +196,10 @@ export function graphForRun(graph, targetNodeId = null) {
   }
   return { nodes: graph.nodes.filter(node => selected.has(node.id)),
     edges: graph.edges.filter(edge => selected.has(edge.target.nodeId) && selected.has(edge.source.nodeId)) }
+}
+
+export function validFrames(mode,n){
+  return mode==='first'?n===1:mode==='pair'?n===2:mode==='multi'&&n>=1&&n<=5
 }
 
 export function creationInputs(node) {

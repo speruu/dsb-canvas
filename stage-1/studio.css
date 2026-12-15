@@ -195,3 +195,52 @@
  .studio .quickdock .q-tabs{gap:1px}
  .studio .quickdock .q-tabs button{padding:5px}
 }
+
+.studio .project-popup{width:min(352px,calc(100cqw - 24px))}
+.project-filter,.project-line,.project-line form{display:flex;align-items:center;gap:4px;min-width:0}
+.project-filter{padding:0 4px 7px}.project-filter input,.project-line input,.project-line form,.project-line>span,.studio .project-line>button:first-child,.project-line small{flex:1;min-width:0;overflow-wrap:anywhere}
+.studio .project-popup .project-line button:not(:first-child),.studio .project-popup form button{width:auto;flex:none;font-size:12px;padding:6px;color:#686980}
+.studio .project-popup .project-line button[aria-label^="移至"]:hover{background:#fff2ef;color:#b83328}
+.studio .project-popup .project-line button[type=submit],.studio .project-filter button{color:var(--indigo)}
+.project-line form,.project-line>span,.project-popup p{padding:6px 8px}.project-line form{background:#f6f6ff;border-radius:9px}
+
+.simple .canvas{position:relative;min-width:0;container:dock / inline-size}
+.simple .quickdock{position:absolute;left:50%;transform:translateX(-50%);bottom:0;box-shadow:0 12px 40px #22244c13,0 2px 6px #22244c08}
+.simple .quickdock.folded{width:auto;padding:4px 12px;border-radius:24px}
+.studio .quickdock .unfold{color:var(--indigo)}
+.simple .launch{bottom:calc(var(--dock-height,170px) + 16px)}
+.simple .react-flow__controls{bottom:calc(var(--dock-height,170px) + 16px)}
+.simple .q-tabs{width:100%;flex-wrap:wrap}
+.studio .quickdock .source-select button.manage-source,.studio .topactions button[aria-label="生成设置"]{background:#efefff;color:#544acc;font-weight:600}
+.studio .quickdock .source-select button:last-child{padding:6px}
+.simple .source-select{flex-wrap:wrap;gap:4px}
+@container dock (max-width:630px){
+ .simple .quickdock{width:calc(100% - 18px);padding:9px}
+ .studio .quickdock .source-select select{max-width:43cqw}
+ .studio .quickdock .source-select button.manage-source{padding:6px}
+ .simple .source-select{margin-left:0}
+ .simple .resolution-info{display:none}
+}
+@container studio (max-width:1060px){.studio .topactions button[aria-label="生成设置"] span{display:none}}
+@container studio (max-width:550px){.simple .workspace[data-inspector-open=true] .quickdock{display:none}}
+.advanced .toolbar .brand+.action-row button,.advanced .toolbar .dry-run{background:#f2f1ff;color:#5147c1;border-color:transparent}
+.advanced .toolbar .status{font-size:12px;color:#636580}
+.advanced .canvas{position:relative}
+.recipe{position:absolute;top:47%;left:50%;transform:translate(-50%,-50%);width:min(420px,94%);text-align:center;z-index:4;pointer-events:none;color:#5750c9;max-height:90%;overflow:auto}
+.recipe h2{font-size:21px;color:#28273c;margin:8px 0}.recipe p{font-size:13px;color:#666881;line-height:1.8}
+.recipe div{display:flex;justify-content:center;flex-wrap:wrap;gap:8px}
+.studio .recipe button{pointer-events:auto;display:flex;align-items:center;gap:6px;padding:9px 13px;color:#5147c1;box-shadow:var(--lift)}
+
+.frame-switch,.candidates div{display:flex;flex-wrap:wrap;gap:5px;margin-top:7px}
+.studio .frame-switch button{font-size:12px;padding:5px 9px}
+.studio .frame-switch button[aria-pressed=true]{color:var(--indigo);background:var(--soft)}
+.studio .q-refs button.swap-frames{width:auto;height:auto;font-size:12px;color:var(--indigo)}
+.q-refs{flex-wrap:wrap}
+.candidates{margin:10px 0;padding:10px 12px;background:#f7f8fc;border-radius:12px;font-size:12px;color:#65677e}
+.studio .candidates button{font-size:12px;padding:5px 8px;overflow:hidden;text-overflow:ellipsis;max-width:100%;white-space:nowrap;color:var(--indigo)}
+.native-tag{color:#11775b;margin-left:6px;font-weight:600}
+
+.studio .idea-box>button{display:grid;text-align:left;width:100%;white-space:normal;gap:2px;background:#f7f8fc;padding:9px 12px}
+.idea-box>button small{margin:2px 0;line-height:1.6}
+.studio .q-tabs button[aria-expanded=true]{color:var(--indigo);background:var(--soft)}
+@container dock (max-width:590px){.studio .quickdock .q-tabs svg{display:none}.studio .quickdock .q-tabs button[aria-label="收起创作栏"] svg{display:block}}

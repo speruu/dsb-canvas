@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { Icon } from './studio.jsx'
-import { endpoints, kinds, labels, unit, sameConnection } from './capabilities.mjs'
+import { endpoints, native, kinds, labels, unit, sameConnection } from './capabilities.mjs'
 import { validModelId } from './model.mjs'
 
 const empty=()=>({image:[],video:[],speech:[]})
@@ -16,7 +16,8 @@ export function ChannelPanel({request,close,refresh,onAudio,initialTab,localStat
   const [config,edit]=useState(blank)
   const [screen,go]=useState(initialTab==='speech'?'speech':'models')
   const [kind,select]=useState(initialTab==='video'?'video':'image')
-  const [voice,setVoice]=useState('alloy')
+  const [voice,setVoice]=useState(''),[speed,setSpeed]=useState(1)
+  const [suggestions,suggest]=useState([])
   const [line,write]=useState('')
   const [notice,say]=useState('')
   const [busy,setBusy]=useState(false)
@@ -34,6 +35,9 @@ export function ChannelPanel({request,close,refresh,onAudio,initialTab,localStat
   const subscriptions=localStatus.sources||[]
   const speech=config.models.speech.filter(m=>m.endpoint===endpoints.speech)
   const active=model?speech.find(m=>m.id===model):speech[0]
+  const speechVoice=voice||(/^speech-/.test(active?.id)?'female-shaonv':'alloy')
+  const candidates=suggestions.filter(m=>m.outputs.includes(kind==='speech'?'audio':kind)&&!usedIds(m.id)&&m.id.toLowerCase().includes(search.trim().toLowerCase()))
+  function usedIds(id){return kinds.some(k=>config.models[k].some(m=>m.id===id))}
   const cost=active?.cnyPerUnit!=null?Math.ceil([...line].length*active.cnyPerUnit/10)/100:null
   const pending=kinds.flatMap(k=>config.models[k]).filter(r=>!r.endpoint).length
   const priced=kinds.every(k=>config.models[k].every(row=>row.cnyPerUnit!=null&&row.cnyPerUnit>=0))
@@ -58,14 +62,15 @@ export function ChannelPanel({request,close,refresh,onAudio,initialTab,localStat
   function defaultModel(i){models(kind,[rows[i],...rows.filter((_,n)=>n!==i)])}
   function add(id){
     if(used.has(id)||!catalog?.some(m=>m.id===id&&m.kinds.includes(kind)))return
-    models(kind,[...rows,{id,endpoint:endpoints[kind],cnyPerUnit:null}])
+    models(kind,[...rows,{id,endpoint:catalog.find(m=>m.id===id)?.native===native[kind]&&native[kind]?native[kind]:endpoints[kind],cnyPerUnit:null}])
     query('');say('请核对单价后保存。')
   }
   async function lookup(id,filter){
     if(busy||!canRead)return
     setBusy(true);say('')
     try{
-      const {records,hidden,unverified,skipped}=await request('/model-catalog',{revision:snapshot.revision,id,filter})
+      const {records,hidden,unverified,skipped,candidates}=await request('/model-catalog',{revision:snapshot.revision,id,filter})
+      suggest(candidates||[])
       if(!id)setUnverified(unverified)
       ask(false)
       const byId=new Map(records.map(m=>[m.id,m]))
@@ -75,7 +80,7 @@ export function ChannelPanel({request,close,refresh,onAudio,initialTab,localStat
         updated[k]=config.models[k].map(row=>{
           const record=byId.get(row.id)
           if(!record)return row
-          if(record.kinds.includes(k))return {...row,endpoint:endpoints[k]}
+          if(record.kinds.includes(k))return {...row,endpoint:record.native===native[k]&&native[k]?native[k]:endpoints[k]}
           if(row.endpoint)return {...row,endpoint:undefined}
           return row
         })
@@ -99,7 +104,7 @@ export function ChannelPanel({request,close,refresh,onAudio,initialTab,localStat
     setBusy(true)
     try{
       const r=await request('/save-settings',{revision:snapshot.revision,config})
-      setSnapshot(r);edit(r.config);index(null);setUnverified(0);query('');pick('');ask(false)
+      setSnapshot(r);edit(r.config);index(null);suggest([]);setUnverified(0);query('');pick('');ask(false)
       await refresh()
       if(r.ready)go('models')
       say(r.ready?'已保存。生成前请核对用量。':'已保存。请在宿主中配置专用环境变量后重启。')
@@ -109,7 +114,7 @@ export function ChannelPanel({request,close,refresh,onAudio,initialTab,localStat
     if(!verify||busy||changed||!active)return
     setBusy(true)
     try{
-      const result=await request('/speech',{text:line,voice,model:active.id,operationId:verify,confirmed:true,revision:snapshot.revision})
+      const result=await request('/speech',{text:line,voice:speechVoice,speed,model:active.id,operationId:verify,confirmed:true,revision:snapshot.revision})
       onAudio(result)
     }catch(e){say(e.message+' 本次操作已停止。')}finally{setBusy(false);setVerify(null)}
   }
@@ -151,7 +156,7 @@ export function ChannelPanel({request,close,refresh,onAudio,initialTab,localStat
           <div className="config-row list-head"><b>已添加 · {labels[kind]}</b><small>单价（{unit[kind]}）</small></div>
           {rows.length===0&&<div className="empty-rows">尚未添加{labels[kind]}模型{kind==='image'&&subscriptions.some(p=>p.available)?'，可直接使用本地订阅':''}</div>}
           {rows.map((row,i)=><div className="model-entry" key={row.id}>
-            <div><b title={row.id}>{row.id}</b>
+            <div><b title={row.id}>{row.id}</b>{row.endpoint&&row.endpoint===native[kind]&&<small className="native-tag">{kind==='video'?'支持首尾帧':'原生图片'}</small>}
               {!row.endpoint?<button className="check-id" disabled={!canRead} onClick={()=>lookup(row.id)}>待核验 · 检查接口</button>:
                 i===rows.findIndex(m=>m.endpoint)?<small className="is-default">默认</small>:
                 <button className="text-action" onClick={()=>defaultModel(i)}>设为默认</button>}</div>
@@ -164,6 +169,8 @@ export function ChannelPanel({request,close,refresh,onAudio,initialTab,localStat
             <button disabled={!canRead||!validModelId(search.trim())} onClick={()=>lookup(search.trim())}>核验 ID</button></div>
           {canRead&&unverified>0&&<button className="text-action batch-lookup" disabled={search.trim().length<2}
             onClick={()=>lookup(undefined,search.trim())}>按关键词核验未分类模型（每次至多 6 个）</button>}
+          {canRead&&catalog&&candidates.length>0&&<section className="candidates"><b>待核验 · {candidates.length}</b>　点击查询接口，不会生成
+            <div>{candidates.slice(0,8).map(row=><button key={row.id} title={row.id} onClick={()=>lookup(row.id)}>{row.id}</button>)}</div></section>}
           {canRead&&catalog&&<div className="choices">{options.slice(0,100).map(m=>
             <button key={m.id} aria-label={'添加 '+m.id} onClick={()=>add(m.id)}><span>{m.id}</span><Icon name="plus" size={15}/></button>)}
             {!options.length&&<small>没有符合当前分类的可添加模型</small>}
@@ -187,14 +194,15 @@ export function ChannelPanel({request,close,refresh,onAudio,initialTab,localStat
         <button onClick={()=>{select('speech');navigate('models')}}>管理语音模型</button></>:
         <><h3>语音合成</h3>
         <fieldset disabled={busy||!!verify} className="connection-form">
-          <label>语音模型<select value={active.id} onChange={e=>pick(e.target.value)}>{speech.map(m=><option key={m.id}>{m.id}</option>)}</select></label>
-          <label>音色 ID<input value={voice} onChange={e=>setVoice(e.target.value)}/></label>
+          <label>语音模型<select value={active.id} onChange={e=>{pick(e.target.value);setVoice('')}}>{speech.map(m=><option key={m.id}>{m.id}</option>)}</select></label>
+          <label>音色 ID<input value={speechVoice} onChange={e=>setVoice(e.target.value)} placeholder="输入服务商音色 ID"/></label>
+          <label>语速<select value={speed} onChange={e=>setSpeed(Number(e.target.value))}>{[0.8,0.9,1,1.1,1.2].map(n=><option key={n} value={n}>{n}×</option>)}</select></label>
           <label>配音文案<textarea rows="5" maxLength={3000} value={line} onChange={e=>write(e.target.value)}/></label>
         </fieldset>
-        <p>{[...line].length} 字符 · 预估 ¥{cost??'未知'} · MP3</p>
+        <p>{[...line].length} 字符 · 约 {Math.ceil([...line.trim()].length/(4*speed))} 秒（中文估算） · 预估 ¥{cost??'未知'} · MP3</p>
         {verify?<><p>将向 {config.baseUrl} 发送以上文本并计费，请确认允许外发。</p>
           <button disabled={busy} onClick={()=>setVerify(null)}>取消</button> <button className="primary" disabled={busy} onClick={create}>确认付费提交</button></>:
-          <button className="primary" disabled={busy||!line.trim()||cost===null||!voice.trim()} onClick={()=>{say('');setVerify(crypto.randomUUID())}}>合成语音</button>}</>}
+          <button className="primary" disabled={busy||!line.trim()||cost===null||!speechVoice.trim()} onClick={()=>{say('');setVerify(crypto.randomUUID())}}>合成语音</button>}</>}
       </div>
     </div>
     <footer className="config-foot">

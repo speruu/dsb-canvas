@@ -66,7 +66,8 @@ export async function createStudioRoutes({ dataRoot, configFile, adapter, local 
     const { key, projects, store } = project
     if (!generations.has(key)) generations.set(key, createGeneration(store, provider, submissions))
     const generation = generations.get(key)
-    const decorate = document => ({ ...jobs.decorate(document), projectKey: key, projects })
+    const decorate = document => ({ ...jobs.decorate(document), projectKey: key, projects, recycled:project.recycled,
+      project:{...document.project,name:projects.find(p=>p.key===key).name} })
     return { ...project, generation, decorate, view: document => decorate(generation.view(document)) }
   }
   const route = (method, suffix, handle) => ({

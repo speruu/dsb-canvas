@@ -260,7 +260,8 @@ export function Board({desktop=false}) {
 function canvasArea(canvas, inspector) {
   const rect = canvas.getBoundingClientRect()
   const width = inspector.inert ? rect.width : Math.min(rect.width, inspector.getBoundingClientRect().left - rect.left)
-  const visible = { x: 0, y: 0, width: Math.max(width, 1), height: Math.max(rect.height, 1) }
+  const dock=canvas.querySelector('.quickdock')?.getBoundingClientRect()
+  const visible = { x: 0, y: 0, width: Math.max(width, 1), height: Math.max(dock?.height ? dock.top-rect.top : rect.height, 1) }
   const left = Math.min(58, visible.width / 4)
   const right = Math.min(26, visible.width / 4)
   const top = Math.min(46, visible.height / 4)
@@ -515,11 +516,14 @@ function Studio({desktop}) {
       setMessage({ text: `已保存 · 版本 ${result.graph.draftSeq}` })
     })
   }
-  function changeProject(action, projectKey) {
+  function changeProject(action, projectKey, name) {
     void task(async () => {
       if (JSON.stringify(historyRef.current.present) !== JSON.stringify(docRef.current.graph.draft)) await save()
-      const result = await request('/project', { action, projectKey })
+      const result = await request('/project', { action, projectKey, name })
+      const same=result.projectKey===docRef.current.projectKey
       updateDocument(result)
+      const feedback={trash:'已移至回收站，可在项目菜单恢复',restore:'项目已恢复',rename:'项目名称已更新'}[action]
+      if(same && feedback){setMessage({text:feedback});return}
       remember(makeHistory(result.graph.draft))
       choose(emptySelection())
       dragRef.current = new Map()
@@ -527,7 +531,7 @@ function Studio({desktop}) {
       setAssetPreview(null)
       setDraftCreation(emptyCreation())
       void flow.setViewport({ x: 0, y: 0, zoom: 1 })
-      setMessage({ text: action === 'new' ? '已新建空白项目' : `已打开：${result.project.name}` })
+      setMessage({ text: feedback || (action === 'new' ? '已新建空白项目' : `已打开：${result.project.name}`) })
     })
   }
   function closeDialog() {
@@ -663,7 +667,9 @@ function Studio({desktop}) {
 
   const [flowMode,setFlowMode]=useState(()=>{try{return localStorage.getItem('canvas.view')==='flow'}catch{return false}})
   const [mode,setMode]=useState('image')
-  const [prompt,setPrompt]=useState('')
+  const [drafts,setDrafts]=useState({image:'',video:''})
+  const prompt=drafts[mode]||''
+  const setPrompt=(value,tab=mode)=>setDrafts(old=>({...old,[tab]:value}))
   const [settings,showSettings]=useState(null)
   const [preview,showPreview]=useState(null)
   const [subscription,setSubscription]=useState({checking:true})
@@ -692,7 +698,7 @@ function Studio({desktop}) {
     timer=setTimeout(poll,1400)
     return()=>{stopped=true;clearTimeout(timer)}
   },[running?.id,busy,request,updateDocument])
-  useEffect(()=>{setPrompt('');showPreview(null);setConfirmation(null)},[document?.projectKey])
+  useEffect(()=>{setDrafts({image:'',video:''});showPreview(null);setConfirmation(null)},[document?.projectKey])
   function openView(view){
     setInspectorView(view)
     if(!inspectorOpen||inspectorView===view)toggleInspector()
@@ -703,12 +709,28 @@ function Studio({desktop}) {
     setInspectorOpen(!flowMode)
     setInspectorView('project')
   }
+  function startRecipe(kind){
+    if(busy || graph.nodes.length)return
+    const photo=kind==='image'
+    const a=newNode('text',{x:40,y:58}), b=newNode(kind,{x:360,y:58}), c=newNode('output',{x:680,y:58})
+    a.title=photo?'场景描述':'镜头脚本'
+    a.params.text=photo?'浅米色背景，磨砂陶瓷杯位于画面右侧，左侧留白。柔和窗光，真实接触阴影，保留釉面细节。':'镜头从杯口缓慢拉远，热气轻轻上升，晨光照亮杯身，保持主体稳定。'
+    c.params.label=photo?'商品场景图':'商品短片'
+    const wire=(from,port,to,input)=>({id:globalThis.crypto.randomUUID(),source:{nodeId:from.id,portId:port},target:{nodeId:to.id,portId:input}})
+    if(!commit({nodes:[a,b,c],edges:[wire(a,'text',b,'prompt'),wire(b,kind,c,'media')]}))return
+    revealNodes.current=new Set([a.id,b.id,c.id])
+    choose({nodes:new Set([a.id]),edges:new Set()})
+    setInspectorView('project')
+    setMessage({text:'模板已插入 · 编辑文本节点后可先模拟运行，不会提交生成'})
+  }
   function beginQuick(q){
     if(busyRef.current || confirmation || approval)return
     const {position,ids}=planNode(q.kind)
     const ref=q.refs[0]
     const candidate={...newNode(q.kind,position),title:q.mode==='subscription'?q.provider.name+' 图片':q.kind==='video'?'视频':'图片',
-      params:q.params,creation:{prompt:q.prompt,reference:ref?{nodeId:null,assetVersionId:ref,label:'参考图'}:null}}
+      params:q.params,creation:{prompt:q.prompt,reference:ref?{nodeId:null,assetVersionId:ref,label:'参考图'}:null,
+        ...(q.mode!=='subscription'&&q.refs.length>1?{extraRefs:q.refs.slice(1)}:{}),
+        ...(q.referenceMode?{referenceMode:q.referenceMode}:{})}}
     const issue=contracts[q.kind].validate(q.params,docRef.current.assetVersions)
     if(issue){setMessage({text:issue,error:true});return}
     const before=historyRef.current.present
@@ -824,8 +846,8 @@ function Studio({desktop}) {
       label: legacyReference.title,
     } : null,
   } : draftCreation)
-  const imageReferences = !imageLive || document.generation.imageReferences
-  const refError = referenceIssue(creation.reference, kind, graph, versions, target?.id) ||
+  const imageReferences = !imageLive || !!modelFor(models,'image',params)?.native || (document.generation.standardReferences??document.generation.imageReferences)
+  const refError = referenceIssue(creation.reference, kind, graph, versions, target?.id,creation.referenceMode) ||
     (kind === 'image' && creation.reference && !imageReferences ? '当前图片协议未开放参考图，请移除参考' : null)
   const missingFields = selectionBlocked
     ? (selectionError ? [] : issues[active?.id]?.missing ?? []).map(port => names[port])
@@ -834,6 +856,7 @@ function Studio({desktop}) {
   const locateMissing = active && missingFields.length
     ? () => { void flow.fitView({ nodes: [{ id: active.id }], padding: 0.3, maxZoom: 1, duration: 180 }) } : null
   const updateCreation = value => {
+    if (!value.reference) value={prompt:value.prompt,reference:null}
     if (target) commit(writeCreation(historyRef.current.present, target.id, value))
     else setDraftCreation(value)
   }
@@ -906,7 +929,7 @@ function Studio({desktop}) {
         <Tool name="redo" label="重做操作" disabled={busy||!history.future.length} onClick={forward}/>
         {document.storagePercent>=80&&<button className="warn" title="项目记录接近上限，点击导出备份" disabled={busy} onClick={exportLocalProject}>已用 {document.storagePercent}% · 导出</button>}
         <Tool name="save" label="保存画布" onClick={saveOnly} disabled={busy}><span>{dirty?'保存':'已保存'}</span></Tool></>}
-        <Tool name="settings" label="生成设置" onClick={()=>showSettings('channels')} disabled={busy}/>
+        <Tool name="settings" label="生成设置" onClick={()=>showSettings('channels')} disabled={busy}><span>生成设置</span></Tool>
         {!flowMode&&<div className="side-actions">
           {['assets','runs','project'].map((view,i)=><Tool key={view} name={['assets','runs','panel'][i]}
             label={['素材库','运行记录','画布详情'][i]} aria-controls="studio-inspector"
@@ -931,7 +954,7 @@ function Studio({desktop}) {
       <div className="brand">
         <button type="button" className="project-trigger" aria-label="项目详情" aria-expanded={inspectorOpen}
           aria-controls="studio-inspector" onClick={toggleInspector}>
-          <span>设计模式</span>{!inspectorOpen && <span className="project-hint">项目 · 素材</span>}
+          <span>节点工作流</span>{!inspectorOpen && <span className="project-hint">项目 · 素材</span>}
           <span className="project-chevron" aria-hidden="true">⌄</span>
         </button>
         <small>{channelMessages[document.generation.state]}{!liveAvailable && ' · 仅模拟'}</small>
@@ -951,7 +974,7 @@ function Studio({desktop}) {
         <button onClick={remove} disabled={busy || !selection.nodes.size && !selection.edges.size}>删除选中</button>
         <button className="primary" onClick={saveOnly} disabled={busy}>保存</button>
         <button className="primary" onClick={prepareGeneration} disabled={busy}>确认生成</button>
-        <button className="primary" onClick={run} disabled={busy}>模拟运行</button>
+        <button className="dry-run" title="只检查节点和连接，不向渠道提交" onClick={run} disabled={busy}>模拟运行</button>
         <button disabled={busy} onClick={() => {
           if (dirty && !globalThis.confirm('从磁盘重载会丢弃当前未保存的编辑，继续吗？')) return
           void task(async () => { await load(); choose(emptySelection()) })
@@ -964,7 +987,17 @@ function Studio({desktop}) {
         onDragOver={e=>{if(e.dataTransfer.types.includes('Files'))e.preventDefault()}}
         onDrop={e=>{e.preventDefault();const list=Array.from(e.dataTransfer.files);if(list.length&&!busy)void(async()=>{for(const f of list)await upload(f,null)})()}}>
         {!flowMode&&!graph.nodes.length&&!inspectorOpen&&<Start onImport={()=>chooseImportFile()} onVideo={()=>{setMode('video');if(!videoLive)showSettings('video')}}
-          onPrompt={()=>{setMode('image');setPrompt('以参考图中的商品为主体，保持产品结构、比例与颜色不变。浅色石材台面，左侧柔和窗光，自然接触阴影，画面右侧留白，不添加文字。')}}/>}
+          onPrompt={()=>{setMode('image');setPrompt(drafts.image||'以参考图中的商品为主体，保持产品结构、比例与颜色不变。浅色石材台面，左侧柔和窗光，自然接触阴影，画面右侧留白，不添加文字。','image')}}/>}
+        {!flowMode&&<QuickDock key={document.projectKey} project={document} request={request} versions={versions}
+          url={v=>mediaUrl(v,document.projectKey)} label={v=>assetNames.get(v.assetId)}
+          selected={active&&imageVersionOf(active,cardResults,versions)} settings={tab=>showSettings(tab||'channels')} execute={beginQuick}
+          busy={busy||!!running} mode={mode} setMode={setMode} prompt={prompt} setPrompt={setPrompt} status={subscription} refresh={updateDocument}/>}
+        {flowMode&&!graph.nodes.length&&<section className="recipe">
+          <Icon name="flow" size={30}/><h2>把创作步骤连起来</h2>
+          <p>选择模板插入可编辑的节点，或从上方添加节点。<br/>先模拟运行检查连接，确认生成后才会提交。</p>
+          <div><button disabled={busy} onClick={()=>startRecipe('image')}><Icon name="image"/> 商品场景图</button>
+          <button disabled={busy} onClick={()=>startRecipe('video')}><Icon name="video"/> 商品短片</button></div>
+        </section>}
         <ReactFlow nodes={nodes} edges={edges} nodeTypes={nodeTypes} nodesDraggable={!busy} nodesConnectable={!busy&&flowMode}
           onNodeDoubleClick={(_,n)=>{if(!flowMode){const v=n.data.file||n.data.results?.versions?.find(v=>v.sha256);if(v)showPreview(v);else{setInspectorView('project');setInspectorOpen(true)}}}}
           onNodesChange={updateDrag} onNodeDragStop={settleDrag} onSelectionDragStop={settleDrag}
@@ -1067,11 +1100,7 @@ function Studio({desktop}) {
         setDraftParams(current => ({ ...current, [kind]: { ...current[kind], [key]: value } }))}
       nodes={nodeChoices} assets={assetChoices} uploadReference={uploadReference} onCreate={createFromBar} busy={busy} />
     </div>
-    {!flowMode&&<QuickDock key={document.projectKey} project={document} request={request} versions={versions}
-      url={v=>mediaUrl(v,document.projectKey)} label={v=>assetNames.get(v.assetId)}
-      selected={active&&imageVersionOf(active,cardResults,versions)} settings={tab=>showSettings(tab||'channels')} execute={beginQuick}
-      busy={busy||!!running} mode={mode} setMode={setMode} prompt={prompt} setPrompt={setPrompt} status={subscription} refresh={updateDocument}/>}
-    {preview&&<Preview desktop={desktop} request={request} version={preview} label={assetNames.get(preview.assetId)} url={v=>mediaUrl(v,document.projectKey)} close={()=>showPreview(null)}/>}
+        {preview&&<Preview desktop={desktop} request={request} version={preview} label={assetNames.get(preview.assetId)} url={v=>mediaUrl(v,document.projectKey)} close={()=>showPreview(null)}/>}
     {settings&&<ChannelPanel initialTab={settings} request={request} close={()=>showSettings(null)}
       localStatus={subscription} checkLocal={checkLocal}
       refresh={async()=>{updateDocument(await request());await checkLocal()}}
@@ -1102,8 +1131,9 @@ function Studio({desktop}) {
       <ul>{paidNodes.map(node => {
         const model = modelFor(models, node.kind, node.params)
         return <li key={node.id}>{liveTitle(node.title, node.kind, canSubmit)} · {model?.id ?? node.params.modelId ?? '未配置模型'} ·
-          {node.kind === 'video' ? ` ${node.params.duration} 秒 / ${node.params.resolution}` : ` 不适用秒数 / ${node.params.size}`} ·
-          {canSubmit ? ` ${quote(node.kind, node.params, model)}` : ' 模拟'}</li>
+          {node.kind === 'video' ? ` ${node.params.duration} 秒 / ${node.params.resolution}` : model?.native?' 原生单张 · 尺寸随模型':` 不适用秒数 / ${node.params.size}`} ·
+          {canSubmit ? ` ${quote(node.kind, node.params, model)}` : ' 模拟'}
+          {node.creation?.reference&&<strong> · {({pair:'首尾帧',first:'首帧',multi:'多图参考'})[node.creation.referenceMode]||'参考图'} × {1+(node.creation.extraRefs?.length||0)}</strong>}</li>
       })}</ul>
       {budget && <p>并发上限 {budget.concurrency} · 同时提交估算上界 {yuan(budget.waveCents)} · 整次点击估算上界 {yuan(budget.totalCents)}
         {budget.maxRunCny !== null && ` · 配置的整次预算上限 ¥${budget.maxRunCny.toFixed(2)}`}</p>}

@@ -81,6 +81,20 @@ try {
   }
   await move(cards.nth(1), 280, 60)
   const dragEdge = async (from, to, useOuterHitArea = false) => {
+    // The viewport is fitted on the next frame after adding a node. Wait for both handles
+    // to settle before sampling physical drag coordinates, including at fractional zoom.
+    for (const port of [from,to]) await port.evaluate(async el=>{
+      let previous, stable=0
+      for(let i=0;i<50;i++){
+        await new Promise(resolve=>requestAnimationFrame(resolve))
+        const box=el.getBoundingClientRect()
+        const current=[box.x,box.y,box.width,box.height].join(',')
+        stable=current===previous ? stable+1 : 0
+        if(stable>=3)return
+        previous=current
+      }
+      throw Error('Port layout did not settle')
+    })
     const begin = await from.boundingBox()
     const end = await to.boundingBox()
     const x = box => box.x + (useOuterHitArea ? 2 : box.width / 2)
@@ -410,10 +424,12 @@ try {
     assert.equal(await canHitCenter(mediaPort), true)
     assert.equal(await canHitCenter(referencePort('生图（模拟）')), true)
     await dragEdge(mediaPort, referencePort('生图（模拟）'))
+    await visibleEdges.first().waitFor({state:'attached'})
     assert.equal(await visibleEdges.count(), 1)
     assert.equal(await canHitCenter(mediaPort), true)
     assert.equal(await canHitCenter(referencePort('生视频（模拟）')), true)
     await dragEdge(mediaPort, referencePort('生视频（模拟）'))
+    await visibleEdges.nth(1).waitFor({state:'attached'})
     assert.equal(await visibleEdges.count(), 2)
   }
   await page.setViewportSize({ width: 740, height: 640 })

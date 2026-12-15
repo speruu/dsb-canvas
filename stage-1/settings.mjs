@@ -3,7 +3,7 @@ import { fileURLToPath } from 'node:url'
 import { dirname, join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { parseChannel, fingerprint, loadChannel } from './channel.mjs'
-import { endpoints, kinds, enabledModels, sameConnection, labels } from './capabilities.mjs'
+import { endpoints, native, allowedRoute, kinds, enabledModels, sameConnection, labels } from './capabilities.mjs'
 import { readCatalog } from './catalog.mjs'
 import { failure, sniff, uploadLimit } from './store.mjs'
 
@@ -41,9 +41,9 @@ export function settingsRoutes({route,projectRoute,readJson,json,dataRoot,config
         const requested=row.endpoint
         delete row.endpoint
         if(evidence && evidence.session===session && evidence.until>now){
-          if(evidence.kinds.includes(kind))row.endpoint=endpoints[kind]
+          if(evidence.kinds.includes(kind))row.endpoint=evidence.native===native[kind] && native[kind]?native[kind]:endpoints[kind]
           else if(!prior)throw failure(409,'该模型不支持'+labels[kind]+'生成接口')
-        }else if(prior?.endpoint===endpoints[kind]&&requested)row.endpoint=prior.endpoint
+        }else if(allowedRoute(kind,prior?.endpoint)&&requested===prior.endpoint)row.endpoint=prior.endpoint
         else if(!prior||requested)throw failure(409,'请先核验模型接口，再添加到相应分类')
         if(kind==='image'&&next.imagePath!==endpoints.image)throw failure(409,'当前图片路径未适配，请选择标准图片生成路径')
       }
@@ -79,7 +79,7 @@ export function settingsRoutes({route,projectRoute,readJson,json,dataRoot,config
           const batch=candidates.slice(0,6)
           for(let i=0;i<batch.length;i+=3)await Promise.all(batch.slice(i,i+3).map(async name=>{
             try{
-              const [row]=await readCatalog(channel.baseUrl,key,name)
+              const [row]=await readCatalog(channel.baseUrl,key,name,globalThis.fetch,directory.rows.get(name))
               proofs.set(row.id,{...row,session:revision,until:directory.until})
             }catch{skipped++}
           }))
@@ -87,7 +87,7 @@ export function settingsRoutes({route,projectRoute,readJson,json,dataRoot,config
         if(id!=null){
           if(!directory.rows.has(id))throw failure(409,'当前账号的模型目录中没有此 ID')
           const listed=directory.rows.get(id)
-          const row=listed.kinds.length?listed:(await readCatalog(channel.baseUrl,key,id))[0]
+          const row=listed.kinds.length?listed:(await readCatalog(channel.baseUrl,key,id,globalThis.fetch,listed))[0]
           proofs.set(id,{...row,session:revision,until:directory.until})
         }
         if(revision!==describe(await loadChannel(file)).revision)throw failure(409,'渠道已变化，请重新读取')
@@ -95,9 +95,10 @@ export function settingsRoutes({route,projectRoute,readJson,json,dataRoot,config
         const single=id!=null
         const records=ids.flatMap(id=>{
           const p=proofs.get(id)
-          return p&&(p.kinds.length||single)?[{id,kinds:p.kinds}]:[]
+          return p&&(p.kinds.length||single)?[{id,kinds:p.kinds,...(p.native?{native:p.native}:{})}]:[]
         })
-        return json({records,hidden:ids.length-records.length,skipped,unverified:ids.filter(id=>!proofs.has(id)).length})
+        const candidates=[...directory.rows.values()].filter(r=>r.outputs?.length&&!proofs.has(r.id)).map(({id,outputs})=>({id,outputs}))
+        return json({records,candidates,hidden:ids.length-records.length,skipped,unverified:ids.filter(id=>!proofs.has(id)).length})
       }finally{querying=false}
     }),
     route('POST','/save-settings',async req=>{
@@ -127,8 +128,8 @@ export function settingsRoutes({route,projectRoute,readJson,json,dataRoot,config
       }finally{saving=false}
     }),
     projectRoute('POST','/speech',async(req,{store,view,folder})=>{
-      const {text,model,voice,confirmed,operationId,revision}=await readJson(req)
-      if(confirmed!==true||typeof text!=='string'||!text.trim()||text.length>3000||
+      const {text,model,voice,speed=1,confirmed,operationId,revision}=await readJson(req)
+      if(![0.8,0.9,1,1.1,1.2].includes(speed)||confirmed!==true||typeof text!=='string'||!text.trim()||text.length>3000||
         !/^[\w.-]{1,50}$/.test(voice)||!/^[a-f0-9-]{36}$/.test(operationId))throw failure(400,'请检查文本、音色和确认状态')
       if(saving||speaking)throw failure(409,'已有任务正在处理')
       speaking=true
@@ -147,7 +148,7 @@ export function settingsRoutes({route,projectRoute,readJson,json,dataRoot,config
         try{
           const response=await fetch(c.baseUrl+'/audio/speech',{method:'POST',redirect:'error',signal:AbortSignal.timeout(90000),
             headers:{authorization:'Bearer '+process.env[c.credentialEnv].trim(),'content-type':'application/json'},
-            body:JSON.stringify({model,voice,input:text,response_format:'mp3'})})
+            body:JSON.stringify({model,voice,input:text,response_format:'mp3',...(speed===1?{}:{speed})})})
           if(!response.ok)throw Error()
           let size=0;const parts=[]
           for await(const block of response.body){size+=block.length;if(size>uploadLimit)throw Error();parts.push(block)}
