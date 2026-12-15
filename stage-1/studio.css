@@ -244,3 +244,15 @@
 .idea-box>button small{margin:2px 0;line-height:1.6}
 .studio .q-tabs button[aria-expanded=true]{color:var(--indigo);background:var(--soft)}
 @container dock (max-width:590px){.studio .quickdock .q-tabs svg{display:none}.studio .quickdock .q-tabs button[aria-label="收起创作栏"] svg{display:block}}
+
+.studio .node-job{margin:8px 0 4px;font-size:11px;line-height:1.5;color:#625e85}
+.studio .node-job>div:first-child{display:flex;align-items:center;justify-content:space-between;gap:5px}
+.studio .node-job.working{color:#5448cc}
+.studio .node-job.done{color:#167462}
+.studio .node-job.problem{color:#ad452e}
+.studio .node-job time{font-variant-numeric:tabular-nums}
+.studio .job-track{height:5px;margin-top:6px;border-radius:6px;background:#eae7fc;overflow:hidden}
+.studio .job-track i{display:block;width:43%;height:100%;border-radius:inherit;background:linear-gradient(90deg,#978bff,#6252df);animation:job-slide 1.35s ease-in-out infinite alternate}
+@keyframes job-slide{from{transform:translateX(0)}to{transform:translateX(133%)}}
+@media(prefers-reduced-motion:reduce){.studio .job-track i{animation:none;width:100%}}
+.simple .media-node .reuse-image{display:block;cursor:pointer;width:100%;margin-top:8px}

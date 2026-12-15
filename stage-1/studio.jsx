@@ -127,7 +127,7 @@ const ideas={
   ]
 }
 
-export function QuickDock({tools,field,project,request,versions,url,label,settings,execute,mode,setMode,busy,prompt,setPrompt,status,refresh,selected}) {
+export function QuickDock({generating,tools,field,project,request,versions,url,label,settings,execute,mode,setMode,busy,prompt,setPrompt,status,refresh,selected}) {
   const dock=useRef(null), {fold,ratio,imageRefs,videoRefs,videoMode,form,choice}=tools
   const set=k=>v=>field(k,v), collapse=set('fold'), setRatio=set('ratio'), setImages=set('imageRefs'), setVideos=set('videoRefs'), changeVideoMode=set('videoMode'), setForm=set('form'),choose=set('choice')
   useEffect(()=>{
@@ -179,7 +179,7 @@ export function QuickDock({tools,field,project,request,versions,url,label,settin
   const disabled=busy||reading
   const add=v=>{if(!refs.includes(v.id))setRefs([...refs,v.id]);pick(false);warn('')}
   const submit=()=>{
-    if(disabled)return
+    if(disabled||generating)return
     if(!ready){settings(kind);return}
     if(!prompt.trim()){text.current?.focus();return}
     if(videoInput&&videoMode!=='text'&&!validFrames(videoMode,refs.length)){warn(videoMode==='pair'?'请依次添加首帧和尾帧':'请先添加参考图');return}
@@ -266,8 +266,8 @@ export function QuickDock({tools,field,project,request,versions,url,label,settin
           setForm({...form,[kind]:{...form[kind],[k]:v,...(kind==='image'&&k==='modelId'?{count:1,size:models.image.find(m=>m.id===v)?.field?.sizes[0]||'1024x1024'}:{})}})
         }} disabled={disabled}/>:
         <small>{kind==='video'?'连接视频服务后即可生成':status.checking?'正在检测图片来源':first?'请重新选择图片来源':'未连接 · 可导入素材并编辑'}</small>}
-      <button type="button" disabled={disabled||(kind==='image'&&status.checking)||(ready&&!prompt.trim())} className="create-now" onClick={submit}>
-      {!ready?'去设置':local?'生成图片':quote(kind,form[kind],model)}<Icon name="arrow" size={16}/></button>
+      <button type="button" disabled={disabled||generating||(kind==='image'&&status.checking)||(ready&&!prompt.trim())} className="create-now" onClick={submit}>
+      {generating?'生成中…':!ready?'去设置':local?'生成图片':quote(kind,form[kind],model)}<Icon name="arrow" size={16}/></button>
     </footer></>}
   </div>
 }

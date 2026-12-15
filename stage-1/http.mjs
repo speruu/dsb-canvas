@@ -62,12 +62,13 @@ export async function createStudioRoutes({ dataRoot, configFile, adapter, local 
   let provider = adapter ?? createProvider({ channel: await loadChannel(configFile) })
   let submissions = createSubmissionQueue(provider.concurrency)
   const generations = new Map()
+  const pending=new Set()
   let active = 0, editing = false
   function attach(project) {
     const { key, projects, store } = project
     if (!generations.has(key)) generations.set(key, createGeneration(store, provider, submissions))
     const generation = generations.get(key)
-    const decorate = document => ({ ...jobs.decorate(document), projectKey: key, projects, recycled:project.recycled,
+    const decorate = document => ({ ...jobs.decorate(document), backgroundRuns:document.runs.filter(r=>pending.has(r.id)).map(r=>r.id), projectKey: key, projects, recycled:project.recycled,
       project:{...document.project,name:projects.find(p=>p.key===key).name} })
     return { ...project, generation, decorate, view: document => decorate(generation.view(document)) }
   }
@@ -117,9 +118,24 @@ export async function createStudioRoutes({ dataRoot, configFile, adapter, local 
       return json({ ...payload, document: view(payload.document) })
     }),
     projectRoute('POST', '/confirm', async (request, { generation, decorate }) => {
-      const { revisionId, operationId, targetNodeId, configurationId, allowSimulation } = await readJson(request)
+      const { revisionId, operationId, targetNodeId, configurationId, allowSimulation, background } = await readJson(request)
       generation.checkConfiguration(configurationId)
-      const payload = await generation.confirm(revisionId, operationId, targetNodeId, allowSimulation !== false, configurationId)
+      const args=[revisionId,operationId,targetNodeId,allowSimulation!==false,configurationId]
+      if(background===true&&targetNodeId&&allowSimulation===false){
+        // Acknowledge only after validation, preflight and durable creation of the run.
+        // Keep the original serialized job and settings lock alive until its final result.
+        let accept
+        const started=new Promise(resolve=>{accept=resolve})
+        const job=generation.confirm(...args,receipt=>{
+          active++
+          pending.add(operationId)
+          const finish=()=>{pending.delete(operationId);active--}
+          job.then(finish,finish)
+          accept(json({...receipt,document:decorate(receipt.document)},202))
+        })
+        return Promise.race([started,job.then(receipt=>json({...receipt,document:decorate(receipt.document)}))])
+      }
+      const payload=await generation.confirm(...args)
       return json({ ...payload, document: decorate(payload.document) })
     }),
     projectRoute('POST', '/action', async (request, { generation, decorate }) => {

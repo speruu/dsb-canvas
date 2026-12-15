@@ -311,7 +311,7 @@ export function createGeneration(store, adapter, withSubmitSlot = createSubmissi
     }
   }
 
-  async function confirm(revisionId, operationId, targetNodeId = null, allowSimulation = true, expected = adapter.configurationId()) {
+  async function confirm(revisionId, operationId, targetNodeId = null, allowSimulation = true, expected = adapter.configurationId(), accepted = null) {
     if (!uuid(operationId) || (targetNodeId !== null && !uuid(targetNodeId))) throw failure(400, '确认标识无效')
     return serialize(operationId, async () => {
       const reserved = await store.transact(document => {
@@ -398,6 +398,7 @@ export function createGeneration(store, adapter, withSubmitSlot = createSubmissi
       } finally {
         preflights.delete(operationId)
       }
+      if(accepted)accepted(await result(operationId))
       await advance(operationId, true)
       return result(operationId)
     })
