@@ -1,3 +1,4 @@
+import { cleanVisualPrompt } from './output-policy.mjs'
 import { isAbsolute, resolve } from 'node:path'
 import { createHash } from 'node:crypto'
 import { homedir } from 'node:os'
@@ -58,7 +59,7 @@ export function subscriptionSources(env=process.env,transport=globalThis.fetch) 
         const response=await transport(base+'/images/generations',{
           method:'POST',redirect:'error',signal:AbortSignal.timeout(180000),
           headers:{authorization:'Bearer '+credential,'content-type':'application/json'},
-          body:JSON.stringify({model:modelId,prompt:prompt+'\nAspect ratio: '+ratio,n:1,response_format:'b64_json'}),
+          body:JSON.stringify({model:modelId,prompt:cleanVisualPrompt(prompt)+'\nAspect ratio: '+ratio,n:1,response_format:'b64_json'}),
         })
         if(!response.ok)throw Error('Image bridge unavailable')
         const {data}=JSON.parse((await boundedBytes(response,30*1024*1024)).toString('utf8'))

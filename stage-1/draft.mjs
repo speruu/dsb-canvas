@@ -42,6 +42,16 @@ export function restore(doc,d){
 
 const keyFor=doc=>'dsb-canvas.pending.v1.'+doc.projectKey+'.'+doc.project.id
 const latest=new Map()
+export function forgetRemoved(keys){
+  const belongs=key=>keys.some(id=>key?.startsWith('dsb-canvas.pending.v1.'+id+'.'))
+  for(const key of latest.keys())if(belongs(key))latest.delete(key)
+  try{
+    for(let i=localStorage.length-1;i>=0;i--){
+      const key=localStorage.key(i)
+      if(belongs(key))localStorage.removeItem(key)
+    }
+  }catch{}
+}
 export async function recover(doc,send){
   const key=keyFor(doc)
   const {draft,damaged}=await send('/draft-read',undefined,{},doc.projectKey)
@@ -56,7 +66,7 @@ export function journal(doc,previous,send,onError){
   const key=keyFor(doc)
   let stamp=previous?.stamp||0,timer,queued,writing=false,closed=false
   function emergency(){
-    if(!queued)return
+    if(!queued||latest.get(key)!==queued)return
     try{
       const data=JSON.stringify(queued)
       if(data.length<=1024*1024)localStorage.setItem(key,data)

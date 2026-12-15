@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { mkdir, open, readFile, rename, rm } from 'node:fs/promises'
+import { lstat, realpath, readdir, rmdir, unlink, mkdir, open, readFile, rename, rm } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { fingerprint } from './channel.mjs'
 import { checkStructure, contracts, creationInputs, emptyGraph, graphForRun, nodeIssues, orderGraph, uuid } from './model.mjs'
@@ -83,6 +83,50 @@ function checkedDocument(document) {
   return document
 }
 
+// The first project shares its directory with settings, exports and all other projects.
+// Never remove a directory tree. Enumerate only project-owned files, and reject links.
+async function deletionPlan(root,key,retry){
+  const conflict=()=>failure(409,'项目目录或文件异常，已停止清理')
+  const check=async(path,dir)=>{
+    try{
+      const stat=await lstat(path)
+      if(stat.isSymbolicLink()||!(dir?stat.isDirectory():stat.isFile())||await realpath(path)!==path)throw conflict()
+      return true
+    }catch(e){if(e.code==='ENOENT')return false;throw e}
+  }
+  if(key!=='default'&&!uuid(key))throw conflict()
+  const base=await realpath(root)
+  const folder=key==='default'?base:join(base,'projects',key)
+  if(key!=='default'&&(!await check(join(base,'projects'),true)||!await check(folder,true))){
+    if(retry)return async()=>{}
+    throw conflict()
+  }
+  const files=[]
+  const doc=join(folder,'document.json')
+  if(await check(doc,false)){
+    const state=JSON.parse(await readFile(doc,'utf8'))
+    if(!uuid(state?.project?.id)||!Array.isArray(state.runs))throw conflict()
+    if(state.runs.some(r=>['running','queued','preflight','pending'].includes(r.status)))
+      throw failure(409,'项目有未结束的任务，请先恢复项目并核对运行记录')
+  }else if(!retry)throw conflict()
+  const blobs=join(folder,'blobs')
+  const hasBlobs=await check(blobs,true)
+  if(hasBlobs)for(const entry of await readdir(blobs)){
+    if(!/^[0-9a-f]{64}$/.test(entry))throw conflict()
+    const file=join(blobs,entry)
+    if(await check(file,false))files.push(file)
+  }
+  for(const name of ['studio-draft.json','studio-draft.json.bak','document.previous.json','document.json']){
+    const file=join(folder,name)
+    if(await check(file,false))files.push(file)
+  }
+  return async()=>{
+    for(const file of files)await unlink(file)
+    if(hasBlobs)await rmdir(blobs)
+    if(key!=='default'&&!(await readdir(folder)).length)await rmdir(folder)
+  }
+}
+
 export function createProjectCatalog(dataRoot) {
   const root = resolve(dataRoot)
   const indexPath = join(root, 'projects.json')
@@ -100,7 +144,8 @@ export function createProjectCatalog(dataRoot) {
     try {
       const saved = JSON.parse(await readFile(indexPath, 'utf8'))
       const { keys, active } = saved
-      if (!Array.isArray(keys) || keys[0] !== defaultKey || keys.slice(1).some(key => !uuid(key)) ||
+      if (!Array.isArray(keys) || !keys.length || keys.some(k=>k!==defaultKey&&!uuid(k)) ||
+          (saved.trash!==undefined&&(!Array.isArray(saved.trash)||saved.trash.some(k=>!keys.includes(k)||k===active))) ||
           new Set(keys).size !== keys.length || !keys.includes(active)) throw new Error('项目索引损坏')
       index = saved
     } catch (error) {
@@ -112,7 +157,7 @@ export function createProjectCatalog(dataRoot) {
   function projectAt(keys, key, trash = [], names = {}) {
     if (trash.includes(key)) throw failure(409, '项目已在回收站，请先恢复')
     if (!keys.includes(key)) throw failure(404, '找不到该项目')
-    const projects = keys.map((id, i) => ({ key: id, name: names[id] || (i === 0 ? '本地设计项目' : `项目 ${i + 1}`) }))
+    const projects = keys.map((id, i) => ({ key: id, name: names[id] || (id === defaultKey ? '本地设计项目' : `项目 ${i + 1}`) }))
     const folder = key === defaultKey ? root : join(root, 'projects', key)
     if (!stores.has(key)) stores.set(key, createStore(folder, projects.find(project => project.key === key).name))
     return { key, projects: projects.filter(p=>!trash.includes(p.key)),
@@ -123,14 +168,50 @@ export function createProjectCatalog(dataRoot) {
       const current = await loadIndex()
       return projectAt(current.keys, key ?? current.active, current.trash, current.names)
     }),
-    change: ({ action, projectKey, name }) => schedule(async () => {
+    change: ({ action, projectKey, name, targets, confirmed }) => schedule(async () => {
       const current = await loadIndex()
+      const retrying=new Set(current.purging||[])
+      if(action==='purge'||action==='emptyTrash'){
+        const trash=new Set(current.trash||[])
+        if(confirmed!==true||!Array.isArray(targets)||!targets.length||targets.length!==new Set(targets).size||
+          (action==='purge'?targets.length!==1:targets.length!==trash.size)||
+          targets.some(k=>k===current.active||!current.keys.includes(k)||!trash.has(k)))
+          throw failure(409,'回收站内容已变化，请刷新后重新确认')
+        const plans=[]
+        for(const id of targets)plans.push(await deletionPlan(root,id,retrying.has(id)))
+        const persist=async next=>{
+          await replaceFile(indexPath,Buffer.from(JSON.stringify(next)+'\n'))
+          index=next
+        }
+        // A partial purge can only be resumed by explicit confirmation. Never auto-delete on open.
+        await persist({...current,purging:[...new Set([...retrying,...targets])]})
+        try{
+          for(const erase of plans)await erase()
+          const removed=new Set(targets)
+          const names={...current.names}
+          current.keys.forEach((id,i)=>{
+            if(removed.has(id)){delete names[id];stores.delete(id)}
+            else if(!names[id])names[id]=id===defaultKey?'本地设计项目':'项目 '+(i+1)
+          })
+          const keep=k=>!removed.has(k)
+          await persist({...current,names,keys:current.keys.filter(keep),trash:[...trash].filter(keep),purging:[...retrying].filter(keep)})
+        }catch{throw failure(409,'清理未完成，关闭占用文件后请再次确认彻底删除')}
+        const project=projectAt(index.keys,index.active,index.trash,index.names)
+        return {project,document:await project.store.read(),removed:targets}
+      }
+      if(retrying.has(projectKey))throw failure(409,'项目删除中断，请再次彻底删除')
       if (!['new','select','trash','restore','rename'].includes(action)) throw failure(400,'未知的项目操作')
       if (action !== 'new' && !current.keys.includes(projectKey)) throw failure(404,'项目不存在')
       const trash = new Set(current.trash || [])
       const names = { ...current.names }
       let key = current.active
-      if (action === 'new') key = randomUUID()
+      if (action === 'new'){
+        key=randomUUID()
+        const used=new Set(current.keys.map((id,i)=>names[id]||(id===defaultKey?'本地设计项目':'项目 '+(i+1))))
+        let number=current.keys.length+1
+        while(used.has('项目 '+number))number++
+        names[key]='项目 '+number
+      }
       if (action === 'select') key = projectKey
       if (action === 'rename') {
         if (typeof name!=='string' || !name.trim() || name.length>48 || /[\x00-\x1f]/.test(name)) throw failure(400,'项目名称须为 1–48 个字符')

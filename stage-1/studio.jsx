@@ -34,9 +34,10 @@ export function Tool({name,label,children,...props}) {
 export function ProjectMenu({project,busy,changeProject,exportLocalProject,importLocalProject}) {
   const [open,setOpen]=useState(false)
   const [bin,setBin]=useState(false),[filter,search]=useState(''),[edit,modify]=useState(null)
+  const [deletion,askDelete]=useState(null)
   const items=bin?(project.recycled||[]):project.projects
   const visible=items.filter(p=>p.name.toLowerCase().includes(filter.trim().toLowerCase()))
-  useEffect(()=>{if(!open){modify(null);search('');setBin(false)}},[open])
+  useEffect(()=>{if(!open){modify(null);search('');setBin(false);askDelete(null)}},[open])
   const root=useRef(null), trigger=useRef(null), list=useRef(null), file=useRef(null)
   function dismiss(){setOpen(false);trigger.current?.focus()}
   useEffect(()=>{
@@ -53,7 +54,7 @@ export function ProjectMenu({project,busy,changeProject,exportLocalProject,impor
   },[open])
   function handle(e){
     e.stopPropagation()
-    if(e.key==='Escape'){e.preventDefault();dismiss();return}
+    if(e.key==='Escape'){e.preventDefault();if(deletion)askDelete(null);else dismiss();return}
     if(e.target.tagName==='INPUT')return
     if(!['ArrowDown','ArrowUp','Home','End'].includes(e.key))return
     e.preventDefault()
@@ -72,8 +73,17 @@ export function ProjectMenu({project,busy,changeProject,exportLocalProject,impor
     <input hidden type="file" ref={file} accept=".tar,application/x-tar" aria-label="导入项目包"
       onChange={e=>{const selected=e.target.files[0];e.target.value='';if(selected)importLocalProject(selected)}}/>
     {open&&<section className="project-popup" id="project-picker" aria-label="切换项目">
+      {deletion?<section className="purge-confirm" role="alertdialog" aria-label="确认彻底删除">
+        <strong>{deletion.all?'清空回收站中的全部 '+deletion.ids.length+' 个项目？':'彻底删除「'+deletion.name+'」？'}</strong>
+        <p>项目、草稿、素材和运行记录将永久删除，无法恢复。已导出的文件不受影响。</p>
+        <footer><button autoFocus onClick={()=>askDelete(null)}>取消</button>
+          <button className="danger" disabled={busy} onClick={()=>{
+            dismiss()
+            changeProject(deletion.all?'emptyTrash':'purge',undefined,undefined,deletion.ids)
+          }}>{deletion.all?'确认清空':'确认彻底删除'}</button></footer>
+      </section>:<>
       <header>{bin?'回收站':'我的项目'} <small>{items.length}</small>
-        <Tool name="plus" label="新建空白项目" disabled={busy} onClick={()=>{dismiss();changeProject('new')}}>新建</Tool>
+        {bin?<button className="danger" disabled={busy||!items.length} onClick={()=>askDelete({all:true,ids:items.map(i=>i.key)})}>清空回收站</button>:<Tool name="plus" label="新建空白项目" disabled={busy} onClick={()=>{dismiss();changeProject('new')}}>新建</Tool>}
       </header>
       <section className="project-filter"><input aria-label="搜索项目" placeholder="搜索项目" value={filter} onChange={e=>search(e.target.value)}/>
         <button onClick={()=>{setBin(!bin);search('');modify(null)}}>{bin?'返回项目':'回收站 '+(project.recycled?.length||0)}</button></section>
@@ -82,7 +92,7 @@ export function ProjectMenu({project,busy,changeProject,exportLocalProject,impor
           {edit.action==='rename'?<input autoFocus maxLength={48} aria-label="项目名称" value={edit.name} onChange={e=>modify({...edit,name:e.target.value})}/>:<small>将「{item.name}」移至回收站？素材和记录将保留。</small>}
           <button type="submit" disabled={!edit.name.trim()}>{edit.action==='rename'?'保存':'确认移入'}</button>
           <button type="button" onClick={()=>modify(null)}>取消</button></form>:
-          bin?<><span>{item.name}</span><button onClick={()=>{dismiss();changeProject('restore',item.key)}}>恢复</button></>:
+          bin?<><span>{item.name}</span><button onClick={()=>{dismiss();changeProject('restore',item.key)}}>恢复</button><button className="danger" aria-label={'彻底删除 '+item.name} disabled={busy} onClick={()=>askDelete({name:item.name,ids:[item.key]})}>彻底删除</button></>:
           <><button aria-current={project.projectKey===item.key}
           onClick={()=>{dismiss();if(item.key!==project.projectKey)changeProject('select',item.key)}}>
           <Icon name="folder"/><span>{item.name}</span>{project.projectKey===item.key&&<Icon name="check" size={16}/>}</button>
@@ -93,7 +103,7 @@ export function ProjectMenu({project,busy,changeProject,exportLocalProject,impor
       <footer>
         <Tool name="upload" label="导入项目包" title="在空白项目中导入 TAR" disabled={busy} onClick={()=>{dismiss();file.current.click()}}>导入项目</Tool>
         <Tool name="download" label="导出项目包" disabled={busy} onClick={()=>{dismiss();exportLocalProject()}}>导出项目</Tool>
-      </footer>
+      </footer></>}
     </section>}
   </div>
 }
@@ -177,6 +187,15 @@ export function QuickDock({generating,tools,field,project,request,versions,url,l
     model.field?model.field.maxRefs:model.native?5:(project.generation.standardReferences??project.generation.imageReferences)?1:0
   const frameLabel=i=>videoInput&&['first','pair'].includes(videoMode)?(i?'尾帧':'首帧'):'参考图 '+(i+1)
   const disabled=busy||reading
+  const [cleared,rememberClear]=useState(null)
+  useEffect(()=>{
+    if(!cleared)return
+    if(prompt||refs.length||cleared.kind!==kind||cleared.source!==source||cleared.model!==model?.id||cleared.videoMode!==videoMode){
+      rememberClear(null);return
+    }
+    const timer=setTimeout(()=>rememberClear(null),8000)
+    return ()=>clearTimeout(timer)
+  },[cleared,kind,prompt,refs,source,model?.id,videoMode])
   const add=v=>{if(!refs.includes(v.id))setRefs([...refs,v.id]);pick(false);warn('')}
   const submit=()=>{
     if(disabled||generating)return
@@ -238,6 +257,12 @@ export function QuickDock({generating,tools,field,project,request,versions,url,l
         onPaste={e=>{if(max&&e.clipboardData.files.length){e.preventDefault();void upload(Array.from(e.clipboardData.files))}}}
         onChange={e=>setPrompt(e.target.value)}
         placeholder={kind==='video'?'描述主体动作、镜头运动和氛围…':max?'描述想要的画面，或添加参考图并说明修改区域…':'写下画面构想…'} />
+      {prompt||refs.length?<button type="button" className="dock-reset" aria-label="清空文案和参考图" title="仅清空当前文案与参考图，保留节点和素材" disabled={disabled} onClick={()=>{
+        rememberClear({prompt,refs,kind,source,model:model?.id,videoMode})
+        setPrompt('');setRefs([]);warn('');pick(false);toggleIdeas(false);text.current?.focus()
+      }}><Icon name="trash" size={14}/>清空</button>:cleared&&<button type="button" className="dock-reset" aria-label="撤销清空" disabled={disabled} onClick={()=>{
+        setPrompt(cleared.prompt);setRefs(cleared.refs);rememberClear(null);text.current?.focus()
+      }}>撤销清空</button>}
     </div>
     {refs.length>0&&<div className="q-refs">{refs.map((id,i)=><button key={id} disabled={disabled} onClick={()=>{setRefs(refs.filter(r=>r!==id));warn('')}} title={'移除'+frameLabel(i)}>
     <img src={url({id})} alt={frameLabel(i)}/><span>×</span></button>)}{refs.length>1&&<button type="button" className="swap-frames" disabled={disabled} onClick={()=>setRefs([...refs].reverse())}>{videoInput&&videoMode==='pair'?'互换首尾':'反转顺序'}</button>}<small>{refs.length} / {max} 张参考图</small></div>}

@@ -251,8 +251,17 @@
 .studio .node-job.done{color:#167462}
 .studio .node-job.problem{color:#ad452e}
 .studio .node-job time{font-variant-numeric:tabular-nums}
-.studio .job-track{height:5px;margin-top:6px;border-radius:6px;background:#eae7fc;overflow:hidden}
+.studio .media-node .job-track{display:block;width:100%;min-width:90px;min-height:5px;height:5px;margin-top:6px;border-radius:6px;background:#eae7fc;overflow:hidden}
 .studio .job-track i{display:block;width:43%;height:100%;border-radius:inherit;background:linear-gradient(90deg,#978bff,#6252df);animation:job-slide 1.35s ease-in-out infinite alternate}
 @keyframes job-slide{from{transform:translateX(0)}to{transform:translateX(133%)}}
 @media(prefers-reduced-motion:reduce){.studio .job-track i{animation:none;width:100%}}
 .simple .media-node .reuse-image{display:block;cursor:pointer;width:100%;margin-top:8px}
+
+.studio .q-fields .dock-reset{align-self:center;gap:4px;font-size:12px;padding:6px 8px;color:#686783;background:#f5f5fa;border-radius:8px}
+.studio .q-fields .dock-reset:hover{background:#eeedff;color:var(--indigo)}
+.studio .project-popup :is(header,.project-line) button.danger{color:#ad352c;background:#fff4f1}
+.studio .project-popup .danger:hover{background:#ffe5de}
+.purge-confirm{padding:10px;white-space:normal;overflow-wrap:anywhere}
+.purge-confirm strong{font-size:14px;color:#942f27}
+.purge-confirm p{line-height:1.6;margin:6px 0;color:#68687c;font-size:13px}
+.studio .project-popup .purge-confirm footer button.danger{background:#b33b30;color:white;border-radius:8px}
