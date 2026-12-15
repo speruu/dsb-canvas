@@ -1,3 +1,4 @@
+import { cleanVisualPrompt, unmarkedOutput } from './output-policy.mjs'
 import { validFrames } from './model.mjs'
 import { enabledModels, imageProblem } from './capabilities.mjs'
 import { failure, sniff } from './store.mjs'
@@ -168,7 +169,7 @@ export function createProvider({
           r.bytes.length>7*1024*1024||!['image/png','image/jpeg','image/webp'].includes(r.mediaType)||
           sniff(r.bytes)[1]!==r.mediaType))throw failure(400,'请检查提示词或参考图格式')
         const images=references.map(r=>'data:'+r.mediaType+';base64,'+r.bytes.toString('base64'))
-        const body={model,prompt,size,response_format:'b64_json'}
+        const body={model,prompt,size,response_format:'b64_json',...unmarkedOutput}
         if(images.length)body.image=images.length===1?images[0]:images
         if(Buffer.byteLength(JSON.stringify(body))>32*1024*1024)throw failure(413,'参考图编码后超过请求上限')
         const result=await data(await request('images/generations',{body,timeout:180000}),imageJsonLimit)
@@ -196,7 +197,7 @@ export function createProvider({
         const aspectRatio={'1024x1024':'1:1','1536x1024':'3:2','1024x1536':'2:3'}[size]
         if(!aspectRatio||count!==1||references.length>5||!/^[a-zA-Z0-9._-]+$/.test(model)||new URL(channel.baseUrl).pathname!=='/v1')
           throw failure(400,'原生图片请求参数无效')
-        const parts=[{text:prompt},...references.map(r=>({inlineData:{mimeType:r.mediaType,data:r.bytes.toString('base64')}}))]
+        const parts=[{text:cleanVisualPrompt(prompt)},...references.map(r=>({inlineData:{mimeType:r.mediaType,data:r.bytes.toString('base64')}}))]
         const body={contents:[{role:'user',parts}],generationConfig:{responseModalities:['IMAGE'],imageConfig:{aspectRatio}}}
         const result=await data(await request('/v1beta/models/'+encodeURIComponent(model)+':generateContent',{body,timeout:180_000}),imageJsonLimit)
         const images=result.candidates?.[0]?.content?.parts?.filter(p=>p.inlineData&&!p.thought)
@@ -213,7 +214,7 @@ export function createProvider({
       if(references.length>1)throw failure(400,'当前图片协议不支持多张参考图')
       const taskContent = channel.imageFormat === 'task-content'
       if (reference && !taskContent) throw failure(400, '当前图片协议未开放参考图')
-      const body = { model, prompt, size, n: count }
+      const body = { model, prompt:cleanVisualPrompt(prompt), size, n: count }
       if (taskContent) Object.assign(body, { output_format: 'png', response_format: 'url' })
       if (reference) body.input_references = [{ type: 'image_url',
         image_url: { url: `data:${reference.mediaType};base64,${reference.bytes.toString('base64')}` } }]
@@ -260,10 +261,10 @@ export function createProvider({
           type:'image_url',image_url:{url:'data:'+r.mediaType+';base64,'+r.bytes.toString('base64')},
           role:referenceMode==='multi'?'reference_image':i===0?'first_frame':'last_frame'
         }))]
-        const response=await data(await request('content_generation/tasks',{body:{model,content,duration,resolution,ratio:aspectRatio},timeout:60_000}))
+        const response=await data(await request('content_generation/tasks',{body:{model,content,duration,resolution,ratio:aspectRatio,...unmarkedOutput},timeout:60_000}))
         return checkId(response.id??response.task_id)
       }
-      const body = { model, prompt, duration, resolution, aspect_ratio: aspectRatio }
+      const body = { model, prompt:cleanVisualPrompt(prompt), duration, resolution, aspect_ratio: aspectRatio }
       const response = await data(await request('video/generations', { body, timeout: 30_000 }))
       return checkId(response.id ?? response.task_id)
     },

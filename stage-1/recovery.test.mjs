@@ -32,6 +32,7 @@ for(const base of ['https://one.example.test/v1','https://two.example.test/edge/
       const body=JSON.parse(init.body)
       calls.push(body)
       assert.equal(body.response_format,'b64_json')
+      assert.equal(body.watermark,false)
       for(const k of ['n','input_references','contents','referenceMode','mask'])assert.ok(!(k in body))
       return Response.json({data:[{b64_json:bytes.toString('base64')}]})
     }})

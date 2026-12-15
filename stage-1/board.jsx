@@ -1,5 +1,5 @@
 import { imageProblem } from './capabilities.mjs'
-import { initialTools, journal, recover, neutral } from './draft.mjs'
+import { forgetRemoved, initialTools, journal, recover, neutral } from './draft.mjs'
 import { Icon, Tool, Preview, Start, QuickDock, ProjectMenu } from './studio.jsx'
 import { ChannelPanel } from './settings.jsx'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
@@ -559,13 +559,14 @@ function Studio({desktop}) {
       setMessage({ text: `已保存 · 版本 ${result.graph.draftSeq}` })
     })
   }
-  function changeProject(action, projectKey, name) {
+  function changeProject(action, projectKey, name, targets) {
     void task(async () => {
       if (JSON.stringify(historyRef.current.present) !== JSON.stringify(docRef.current.graph.draft)) await save()
       writer.current?.hide()
-      const result = await request('/project', { action, projectKey, name })
+      const result = await request('/project', { action, projectKey, name, ...(targets?{targets,confirmed:true}:{}) })
+      if(targets)forgetRemoved(targets)
       const same=result.projectKey===docRef.current.projectKey
-      const feedback={trash:'已移至回收站，可在项目菜单恢复',restore:'项目已恢复',rename:'项目名称已更新'}[action]
+      const feedback={purge:'项目已彻底删除',emptyTrash:'回收站已清空',trash:'已移至回收站，可在项目菜单恢复',restore:'项目已恢复',rename:'项目名称已更新'}[action]
       if(same){updateDocument(result);if(feedback)setMessage({text:feedback});return}
       hydrate(result,await recover(result,studioRequest))
       choose(emptySelection())

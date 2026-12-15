@@ -159,7 +159,8 @@ export async function createStudioRoutes({ dataRoot, configFile, adapter, local 
       return json(view(await importProject(store, folder, request)), 201)
     }),
     route('POST', '/project', async request => {
-      const { project, document } = await catalog.change(await readJson(request))
+      const { project, document, removed=[] } = await catalog.change(await readJson(request))
+      for(const id of removed)generations.delete(id)
       return json(attach(project).view(document))
     }),
   ]
