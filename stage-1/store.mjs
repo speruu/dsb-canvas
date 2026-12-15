@@ -109,28 +109,48 @@ export function createProjectCatalog(dataRoot) {
     }
     return index
   }
-  function projectAt(keys, key) {
+  function projectAt(keys, key, trash = [], names = {}) {
+    if (trash.includes(key)) throw failure(409, '项目已在回收站，请先恢复')
     if (!keys.includes(key)) throw failure(404, '找不到该项目')
-    const projects = keys.map((id, i) => ({ key: id, name: i === 0 ? '本地设计项目' : `项目 ${i + 1}` }))
+    const projects = keys.map((id, i) => ({ key: id, name: names[id] || (i === 0 ? '本地设计项目' : `项目 ${i + 1}`) }))
     const folder = key === defaultKey ? root : join(root, 'projects', key)
     if (!stores.has(key)) stores.set(key, createStore(folder, projects.find(project => project.key === key).name))
-    return { key, projects, folder, store: stores.get(key) }
+    return { key, projects: projects.filter(p=>!trash.includes(p.key)),
+      recycled: projects.filter(p=>trash.includes(p.key)), folder, store: stores.get(key) }
   }
   return {
     open: key => schedule(async () => {
       const current = await loadIndex()
-      return projectAt(current.keys, key ?? current.active)
+      return projectAt(current.keys, key ?? current.active, current.trash, current.names)
     }),
-    change: ({ action, projectKey }) => schedule(async () => {
+    change: ({ action, projectKey, name }) => schedule(async () => {
       const current = await loadIndex()
-      if (action !== 'new' && action !== 'select') throw failure(400, '未知的项目操作')
-      const key = action === 'new' ? randomUUID() : projectKey
+      if (!['new','select','trash','restore','rename'].includes(action)) throw failure(400,'未知的项目操作')
+      if (action !== 'new' && !current.keys.includes(projectKey)) throw failure(404,'项目不存在')
+      const trash = new Set(current.trash || [])
+      const names = { ...current.names }
+      let key = current.active
+      if (action === 'new') key = randomUUID()
+      if (action === 'select') key = projectKey
+      if (action === 'rename') {
+        if (typeof name!=='string' || !name.trim() || name.length>48 || /[\x00-\x1f]/.test(name)) throw failure(400,'项目名称须为 1–48 个字符')
+        names[projectKey] = name.trim()
+      }
+      if (action === 'trash') {
+        const target=projectAt(current.keys,projectKey,[...trash],names)
+        if ((await target.store.read()).runs.some(run=>['running','queued','preflight','pending'].includes(run.status)))
+          throw failure(409,'请先等待项目任务结束')
+        trash.add(projectKey)
+        if (key===projectKey) key=current.keys.find(id=>!trash.has(id))
+        if (!key) throw failure(409,'至少保留一个项目，请先新建项目')
+      }
+      if (action === 'restore') trash.delete(projectKey)
       const keys = action === 'new' ? [...current.keys, key] : current.keys
-      const project = projectAt(keys, key)
+      const project = projectAt(keys, key, [...trash], names)
       // Materialize the target before making it active. The old project stays in place.
       const document = await project.store.read()
-      if (key !== current.active) {
-        const next = { keys, active: key }
+      if (key !== current.active || action!=='select') {
+        const next = { ...current, keys, active: key, trash:[...trash], names }
         await replaceFile(indexPath, Buffer.from(JSON.stringify(next) + '\n'))
         index = next
       }

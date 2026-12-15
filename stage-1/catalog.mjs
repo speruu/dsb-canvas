@@ -1,8 +1,8 @@
-import { endpointKinds } from './capabilities.mjs'
+import { endpointKinds, native } from './capabilities.mjs'
 import { validModelId } from './model.mjs'
 import { failure } from './store.mjs'
 
-export async function readCatalog(baseUrl, credential, id, transport=globalThis.fetch) {
+export async function readCatalog(baseUrl, credential, id, transport=globalThis.fetch, listed=null) {
   if (id!=null && (!validModelId(id) || id.split('/').some(s=>!s||s==='.'||s==='..')))
     throw failure(400,'模型 ID 格式无效')
   const path = id==null ? 'models' : id.includes('/') ? 'models/endpoints?model='+encodeURIComponent(id)
@@ -36,7 +36,20 @@ export async function readCatalog(baseUrl, credential, id, transport=globalThis.
           (typeof record?.model==='string' && record.model!==id) ||
           (record?.model_id && record.model_id!==id))throw failure(409,'接口说明与目标模型不一致')
     }
-    return [{id,kinds:endpointKinds(info)}]
+    const kinds=endpointKinds(info)
+    const row={id,kinds}
+    if(data?.model===id && listed?.id===id && Array.isArray(info) && /^[a-zA-Z0-9._-]+$/.test(id)){
+      const supports=path=>info.some(item=>item?.method==='POST' && item.endpoint===path)
+      if(listed.outputs?.includes('image') && supports('/v1beta/models/{model}:generateContent') &&
+          new URL(baseUrl).pathname==='/v1' && !kinds.includes('image')){
+        kinds.push('image')
+        row.native=native.image
+      }
+      if(listed.outputs?.includes('video') && supports('/v1/content_generation/tasks') &&
+          kinds.includes('video') && info.some(item=>item.method==='POST'&&item.endpoint==='/v1/content_generation/tasks'&&
+            item.wire_endpoint==='content_generation.create_task'))row.native=native.video
+    }
+    return [row]
   }
   const entries=Array.isArray(data)?data:data?.data??data?.models
   if(!Array.isArray(entries))throw failure(502,'无法识别模型列表，请改用单个 ID 核验')
@@ -45,8 +58,11 @@ export async function readCatalog(baseUrl, credential, id, transport=globalThis.
     const key=typeof entry==='string'?entry:entry?.id
     if(!validModelId(key))continue
     const kinds=endpointKinds(typeof entry==='object'?entry:null)
-    if(records.has(key))records.set(key,records.get(key).filter(k=>kinds.includes(k)))
-    else records.set(key,kinds)
+    const outputs=['image','video','audio'].filter(k=>Array.isArray(entry?.output_modalities)&&entry.output_modalities.includes(k))
+    const prior=records.get(key)
+    records.set(key,{id:key,kinds:prior?prior.kinds.filter(k=>kinds.includes(k)):kinds,
+      outputs:prior?prior.outputs.filter(k=>outputs.includes(k)):outputs})
   }
-  return [...records].map(([id,kinds])=>({id,kinds}))
+  return [...records.values()].map(({id,kinds,outputs})=>({id,kinds,...(outputs.length?{outputs}:{})}))
+
 }

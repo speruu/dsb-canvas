@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
-import { endpoints } from './capabilities.mjs'
+import { allowedRoute } from './capabilities.mjs'
 import { validModelId } from './model.mjs'
 
 const emptyModels = Object.freeze({ image: Object.freeze([]), video: Object.freeze([]), speech: Object.freeze([]) })
@@ -39,7 +39,7 @@ export function parseChannel(value) {
       return disabled('config_invalid')
     if (new Set(entries.map(entry => entry.id)).size !== entries.length) return disabled('config_invalid')
     models[kind] = entries.map(({ id, cnyPerUnit, endpoint }) => ({ id, cnyPerUnit: cnyPerUnit ?? null,
-      ...(endpoint===endpoints[kind]?{endpoint}:{}) }))
+      ...(allowedRoute(kind,endpoint)?{endpoint}:{}) }))
   }
   // A new connection can be saved before the first read-only model lookup.
   const baseUrl = base.origin + pathname

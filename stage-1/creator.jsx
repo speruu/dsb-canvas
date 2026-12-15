@@ -14,6 +14,7 @@ export function ParameterControls({ kind, params, models, onParam, area, disable
       {entries.map(([label, option]) => <option key={option} value={option}>{label}</option>)}
     </select>
   const image = kind === 'image'
+  const native=image&&modelFor({image:models},kind,params)?.native
   const resolutions = image ? imageRatios.map(([, size]) => [size.replace('x', ' × '), size])
     : contracts.video.fields.find(field => field.id === 'resolution').options.map(item => [item, item])
   const ratios = image ? imageRatios
@@ -26,8 +27,8 @@ export function ParameterControls({ kind, params, models, onParam, area, disable
   return <div className="creator-params">
     <label>模型{select('模型', params.modelId || (quick && models[0]?.id) || '', modelChoices, models.length ? value => onParam('modelId', value) : null)}</label>
     {quick && image ? <>
-      <label>尺寸{select('尺寸', params.size, imageRatios.map(([ratio,size])=>[ratio+' · '+size.replace('x',' × '),size]), value=>onParam('size',value))}</label>
-      <label>张数{select('张数', params.count, [1,2,3,4].map(n=>[n,n]), value=>onParam('count',Number(value)))}</label>
+      {native?<label>画幅{select('比例',params.size,imageRatios,value=>onParam('size',value))}</label>:<label>尺寸{select('尺寸', params.size, imageRatios.map(([ratio,size])=>[ratio+' · '+size.replace('x',' × '),size]), value=>onParam('size',value))}</label>}
+      {native?<small>原生 · 单张</small>:<label>张数{select('张数', params.count, [1,2,3,4].map(n=>[n,n]), value=>onParam('count',Number(value)))}</label>}
     </> : <>
     <label>比例{select('比例', image ? params.size : params.aspectRatio, ratios, value => onParam(image ? 'size' : 'aspectRatio', value))}</label>
     <label>分辨率{select('分辨率', image ? params.size : params.resolution, resolutions, value => onParam(image ? 'size' : 'resolution', value))}</label>

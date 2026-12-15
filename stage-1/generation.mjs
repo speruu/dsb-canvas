@@ -93,7 +93,7 @@ export function createGeneration(store, adapter, withSubmitSlot = createSubmissi
       ...document,
       storagePercent: Math.ceil(Buffer.byteLength(JSON.stringify(document)) * 100 / documentLimit),
       generation: { state: adapter.state(), available: adapter.available(), models: adapter.models,
-        imageReferences: adapter.imageReferences, configurationId: adapter.configurationId(), speechState, ...limits },
+        imageReferences: adapter.imageReferences, standardReferences:adapter.standardReferences, configurationId: adapter.configurationId(), speechState, ...limits },
       runs: document.runs.map(({ channelId, configurationId, ...run }) => {
         if (run.mode === 'live') {
           run.canResume = !run.archived && !!channelId && channelId === adapter.channelId
@@ -198,14 +198,16 @@ export function createGeneration(store, adapter, withSubmitSlot = createSubmissi
   }
 
   async function submit(runId, node, step, inputs) {
-    let reference
-    if (node.kind === 'image' && inputs.reference) {
+    const references=[]
+    if (inputs.reference) {
       try {
-        const { version, filePath } = await store.getMedia(inputs.reference.assetVersionId)
+        for(const id of [inputs.reference.assetVersionId,...(node.creation?.extraRefs||[])]){
+        const { version, filePath } = await store.getMedia(id)
         if (version.kind !== 'image' || version.byteLength > maxImageReferenceBytes) throw failure(400, '参考图超过传输限制')
         const bytes = await readFile(filePath)
         if (!bytes.length || bytes.length > maxImageReferenceBytes) throw failure(400, '参考图超过传输限制')
-        reference = { mediaType: version.mediaType, bytes }
+        references.push({ mediaType: version.mediaType, bytes })
+        }
       } catch {
         await patchStep(runId, step.id, next => {
           next.status = 'failed'
@@ -240,8 +242,8 @@ export function createGeneration(store, adapter, withSubmitSlot = createSubmissi
       try {
         receipt = node.kind === 'image'
           ? await adapter.submitImage({ model: step.execution.model, prompt: inputs.prompt.text,
-            size: node.params.size, count: node.params.count ?? 1, reference })
-          : { taskId: await adapter.submitVideo({ ...node.params, model: step.execution.model, prompt: inputs.prompt.text }), indexes: [0] }
+            size: node.params.size, count: node.params.count ?? 1, reference:references[0],references })
+          : { taskId: await adapter.submitVideo({ ...node.params, references, referenceMode:node.creation?.referenceMode, model: step.execution.model, prompt: inputs.prompt.text }), indexes: [0] }
       } catch {
         await patchStep(runId, step.id, next => { next.execution.phase = 'submission_unknown' })
         return
@@ -333,6 +335,15 @@ export function createGeneration(store, adapter, withSubmitSlot = createSubmissi
         if (issue) throw failure(400, issue)
         if (wantLive && Buffer.byteLength(JSON.stringify(document)) > documentLimit - 256000)
           throw failure(413, '项目即将达到存储上限，请先导出并新建项目')
+        if(wantLive)for(const node of paidNodes){
+          const model=modelFor(adapter.models,node.kind,node.params)
+          if(node.kind==='image'&&model?.native&&(node.params.count??1)!==1)throw failure(400,'原生图片每次一张')
+          if(!model?.native && (node.creation?.extraRefs?.length||node.creation?.referenceMode))
+            throw failure(400,'模型不支持当前参考模式，请重新选择')
+          if(!model?.native && node.kind==='image' && adapter.standardReferences===false &&
+             (node.creation?.reference||graph.edges.some(e=>e.target.nodeId===node.id&&e.target.portId==='reference')))
+            throw failure(400,'当前图片协议未开放参考图，请移除参考或更换渠道配置')
+        }
         if (wantLive && graph.edges.some(edge => edge.target.portId === 'reference' &&
             graph.nodes.some(node => node.id === edge.target.nodeId && node.kind === 'video')))
           throw failure(400, '真实视频仅支持文生视频，请先移除视频参考图连线')

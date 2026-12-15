@@ -34,7 +34,8 @@ function graphCopy(graph) {
       ...flat(node, 'id kind version title parentId'), position: flat(node.position, 'x y'),
       params: flat(node.params, 'text assetVersionId size count duration resolution aspectRatio voice format label modelId width height'),
       ...(node.creation === undefined ? {} : { creation: {
-        ...flat(node.creation, 'prompt'),
+        ...flat(node.creation, 'prompt referenceMode'),
+        ...(node.creation.extraRefs===undefined?{}:{extraRefs:list(node.creation.extraRefs,id=>{require(uuid(id),'参考图编号无效');return id})}),
         reference: node.creation.reference === null ? null : flat(node.creation.reference, 'nodeId assetVersionId label'),
       } }),
     })),

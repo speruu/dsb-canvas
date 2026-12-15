@@ -1,3 +1,4 @@
+import { validFrames } from './model.mjs'
 import { enabledModels } from './capabilities.mjs'
 import { failure } from './store.mjs'
 import { fingerprint, parseChannel } from './channel.mjs'
@@ -148,7 +149,8 @@ export function createProvider({
     concurrency: channel.concurrency, maxRunCny: channel.maxRunCny,
     configurationId: () => fingerprint(JSON.stringify({ channel, state: state(), account: account() })),
     available: () => state() === 'ready',
-    imageReferences: channel.imageFormat === 'task-content' || channel.state !== 'configured',
+    standardReferences:channel.imageFormat==='task-content'||channel.state!=='configured',
+    imageReferences: models.image.some(m=>m.native) || channel.imageFormat === 'task-content' || channel.state !== 'configured',
     async reachable() {
       try {
         const response = await request('models', { authenticate: false, timeout: 6000 })
@@ -156,8 +158,26 @@ export function createProvider({
         return true
       } catch { return false }
     },
-    async submitImage({ model, prompt, size, reference, count }) {
+    async submitImage({ model, prompt, size, reference, references=reference?[reference]:[], count=1 }) {
       requireModel('image',model)
+      if(models.image.find(m=>m.id===model)?.native){
+        const aspectRatio={'1024x1024':'1:1','1536x1024':'3:2','1024x1536':'2:3'}[size]
+        if(!aspectRatio||count!==1||references.length>5||!/^[a-zA-Z0-9._-]+$/.test(model)||new URL(channel.baseUrl).pathname!=='/v1')
+          throw failure(400,'原生图片请求参数无效')
+        const parts=[{text:prompt},...references.map(r=>({inlineData:{mimeType:r.mediaType,data:r.bytes.toString('base64')}}))]
+        const body={contents:[{role:'user',parts}],generationConfig:{responseModalities:['IMAGE'],imageConfig:{aspectRatio}}}
+        const result=await data(await request('/v1beta/models/'+encodeURIComponent(model)+':generateContent',{body,timeout:180_000}),imageJsonLimit)
+        const images=result.candidates?.[0]?.content?.parts?.filter(p=>p.inlineData&&!p.thought)
+        const part=images?.[0]?.inlineData
+        if(images?.length!==1||typeof part?.data!=='string')throw failure(502,'没有取得单张图片')
+        const bytes=Buffer.from(part.data,'base64')
+        if(!bytes.length||bytes.toString('base64')!==part.data)throw failure(502,'图片编码无效')
+        if(part.mimeType==='image/jpeg'&&bytes.length>32&&bytes.readUInt16BE()===0xffd8&&bytes.readUInt16BE(bytes.length-2)===0xffd9)
+          return {media:[{bytes,mediaType:part.mimeType}]}
+        if(part.mimeType!=='image/png')throw failure(502,'图片格式不匹配')
+        return {media:[media(bytes,'image')]}
+      }
+      if(references.length>1)throw failure(400,'当前图片协议不支持多张参考图')
       const taskContent = channel.imageFormat === 'task-content'
       if (reference && !taskContent) throw failure(400, '当前图片协议未开放参考图')
       const body = { model, prompt, size, n: count }
@@ -198,8 +218,18 @@ export function createProvider({
       if (new Set(indexes).size !== indexes.length) throw failure(502, '图片返回重复产物编号')
       return { taskId, indexes: indexes.sort((left, right) => left - right) }
     },
-    async submitVideo({ model, prompt, duration, resolution, aspectRatio }) {
+    async submitVideo({ model, prompt, duration, resolution, aspectRatio, references=[], referenceMode }) {
       requireModel('video',model)
+      if(references.length || referenceMode){
+        if(!models.video.find(m=>m.id===model)?.native||!validFrames(referenceMode,references.length))
+          throw failure(400,'当前视频模型或参考图组合不支持此模式')
+        const content=[{type:'text',text:prompt},...references.map((r,i)=>({
+          type:'image_url',image_url:{url:'data:'+r.mediaType+';base64,'+r.bytes.toString('base64')},
+          role:referenceMode==='multi'?'reference_image':i===0?'first_frame':'last_frame'
+        }))]
+        const response=await data(await request('content_generation/tasks',{body:{model,content,duration,resolution,ratio:aspectRatio},timeout:60_000}))
+        return checkId(response.id??response.task_id)
+      }
       const body = { model, prompt, duration, resolution, aspect_ratio: aspectRatio }
       const response = await data(await request('video/generations', { body, timeout: 30_000 }))
       return checkId(response.id ?? response.task_id)

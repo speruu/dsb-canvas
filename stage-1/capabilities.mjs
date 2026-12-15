@@ -31,11 +31,14 @@ export function endpointKinds(record) {
   return [...found]
 }
 
+// Native routes require independent evidence from both the account directory and a model-bound POST.
+export const native = {image:'generateContent',video:'content_generation/tasks'}
+export const allowedRoute=(kind,value)=>value===endpoints[kind] || (!!native[kind] && value===native[kind])
 export function enabledModels(channel) {
   return Object.fromEntries(kinds.map(kind=>[kind,channel.models[kind].filter(row=>
-    validModelId(row.id) && row.endpoint===endpoints[kind] &&
+    validModelId(row.id) && allowedRoute(kind,row.endpoint) &&
     (kind!=='image'||channel.imagePath===endpoints.image)
-  ).map(({id,cnyPerUnit})=>({id,cnyPerUnit}))]))
+  ).map(({id,cnyPerUnit,endpoint})=>({id,cnyPerUnit,...(endpoint===native[kind]?{native:true}:{})}))]))
 }
 
 export function sameConnection(a,b) {
