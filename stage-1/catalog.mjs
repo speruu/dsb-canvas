@@ -1,4 +1,5 @@
-import { endpointKinds, native } from './capabilities.mjs'
+import {revisionTier} from './image-revisions.mjs'
+import { endpointKinds, imageField, native } from './capabilities.mjs'
 import { validModelId } from './model.mjs'
 import { failure } from './store.mjs'
 
@@ -39,6 +40,8 @@ export async function readCatalog(baseUrl, credential, id, transport=globalThis.
     const kinds=endpointKinds(info)
     const row={id,kinds}
     if(data?.model===id && listed?.id===id && Array.isArray(info) && /^[a-zA-Z0-9._-]+$/.test(id)){
+      if(revisionTier(id)&&listed.imageInput&&listed.outputs?.includes('image')&&kinds.includes('image')&&
+          info.some(e=>e?.method==='POST'&&e.endpoint==='/v1/images/generations'&&e.wire_endpoint?.endsWith?.('.images_generations')&&e.code?.endsWith?.('_images')))row.native=imageField
       const supports=path=>info.some(item=>item?.method==='POST' && item.endpoint===path)
       if(listed.outputs?.includes('image') && supports('/v1beta/models/{model}:generateContent') &&
           new URL(baseUrl).pathname==='/v1' && !kinds.includes('image')){
@@ -60,9 +63,10 @@ export async function readCatalog(baseUrl, credential, id, transport=globalThis.
     const kinds=endpointKinds(typeof entry==='object'?entry:null)
     const outputs=['image','video','audio'].filter(k=>Array.isArray(entry?.output_modalities)&&entry.output_modalities.includes(k))
     const prior=records.get(key)
-    records.set(key,{id:key,kinds:prior?prior.kinds.filter(k=>kinds.includes(k)):kinds,
+    const imageInput=revisionTier(key)&&Array.isArray(entry?.input_modalities)&&['text','image'].every(x=>entry.input_modalities.includes(x))&&(!prior||prior.imageInput)
+    records.set(key,{id:key,imageInput,kinds:prior?prior.kinds.filter(k=>kinds.includes(k)):kinds,
       outputs:prior?prior.outputs.filter(k=>outputs.includes(k)):outputs})
   }
-  return [...records.values()].map(({id,kinds,outputs})=>({id,kinds,...(outputs.length?{outputs}:{})}))
+  return [...records.values()].map(({id,kinds,outputs,imageInput})=>({id,kinds,...(imageInput?{imageInput:true}:{}),...(outputs.length?{outputs}:{})}))
 
 }

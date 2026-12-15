@@ -127,33 +127,30 @@ const ideas={
   ]
 }
 
-export function QuickDock({project,request,versions,url,label,settings,execute,mode,setMode,busy,prompt,setPrompt,status,refresh,selected}) {
-  const dock=useRef(null),[fold,collapse]=useState(false)
+export function QuickDock({tools,field,project,request,versions,url,label,settings,execute,mode,setMode,busy,prompt,setPrompt,status,refresh,selected}) {
+  const dock=useRef(null), {fold,ratio,imageRefs,videoRefs,videoMode,form,choice}=tools
+  const set=k=>v=>field(k,v), collapse=set('fold'), setRatio=set('ratio'), setImages=set('imageRefs'), setVideos=set('videoRefs'), changeVideoMode=set('videoMode'), setForm=set('form'),choose=set('choice')
   useEffect(()=>{
     const el=dock.current, canvas=el.parentElement
     const resize=new ResizeObserver(()=>canvas.style.setProperty('--dock-height',el.offsetHeight+'px'))
     resize.observe(el)
     return ()=>{resize.disconnect();canvas.style.removeProperty('--dock-height')}
   },[])
-  const [ratio,setRatio]=useState('1:1')
-  const [imageRefs,setImages]=useState([]),[videoRefs,setVideos]=useState([])
-  const [videoMode,changeVideoMode]=useState('text')
   const [refs,setRefs]=mode==='video'?[videoRefs,setVideos]:[imageRefs,setImages]
   const [menu,pick]=useState(false)
   const [inspire,toggleIdeas]=useState(false)
-  useEffect(()=>{if(prompt)collapse(false)},[prompt])
+  const priorPrompt=useRef(prompt)
+  useEffect(()=>{if(prompt&&priorPrompt.current!==prompt)collapse(false);priorPrompt.current=prompt},[prompt])
   useEffect(()=>{
     if(!menu&&!inspire)return
     const outside=e=>{if(!e.composedPath().includes(dock.current)){pick(false);toggleIdeas(false)}}
     document.addEventListener('pointerdown',outside,true)
     return ()=>document.removeEventListener('pointerdown',outside,true)
   },[menu,inspire])
-  const [form,setForm]=useState({image:{size:'1024x1024',count:1},video:{aspectRatio:'16:9',resolution:'720p',duration:5}})
   const [warning,warn]=useState('')
   const [reading,setReading]=useState(false)
   const text=useRef(null), files=useRef(null)
   const models=project.generation.models
-  const [choice,choose]=useState('')
   const sources=(status.sources||[]).filter(p=>p.available)
   const channel=project.generation.available && !!models.image?.length
   const kind=mode==='video'?'video':'image'
@@ -166,10 +163,18 @@ export function QuickDock({project,request,versions,url,label,settings,execute,m
   const model=!local && modelFor(models,kind,form[kind])
   const channelReady=(kind==='video'||source==='channel')&&project.generation.available&&!!models[kind]?.length
   const ready=local||channelReady&&!!model
+  useEffect(()=>{
+    if(!channelReady||!model)return
+    const current=form[kind]
+    const reset=kind==='image'&&(model.field?!model.field.sizes.includes(current.size):!current.size.includes('x'))
+    if(!current.modelId||reset||((model.native||model.field)&&current.count>1))
+      setForm(old=>({...old,[kind]:{...old[kind],modelId:model.id,...(kind==='image'&&reset?{size:model.field?.sizes[0]||'1024x1024',count:1}:{}),
+        ...(kind==='image'&&(model.native||model.field)?{count:1}:{})}}))
+  },[channelReady,model,kind,form])
   const usable=versions.filter(v=>v.kind==='image' && !!v.sha256 && v.byteLength<=7*1024*1024)
   const videoInput=kind==='video'&&model?.native
   const max=local?provider.maxRefs:!ready?0:kind==='video'?videoInput?({first:1,pair:2,multi:5}[videoMode]||0):0:
-    model.native?5:(project.generation.standardReferences??project.generation.imageReferences)?1:0
+    model.field?model.field.maxRefs:model.native?5:(project.generation.standardReferences??project.generation.imageReferences)?1:0
   const frameLabel=i=>videoInput&&['first','pair'].includes(videoMode)?(i?'尾帧':'首帧'):'参考图 '+(i+1)
   const disabled=busy||reading
   const add=v=>{if(!refs.includes(v.id))setRefs([...refs,v.id]);pick(false);warn('')}
@@ -178,6 +183,8 @@ export function QuickDock({project,request,versions,url,label,settings,execute,m
     if(!ready){settings(kind);return}
     if(!prompt.trim()){text.current?.focus();return}
     if(videoInput&&videoMode!=='text'&&!validFrames(videoMode,refs.length)){warn(videoMode==='pair'?'请依次添加首帧和尾帧':'请先添加参考图');return}
+    if(model?.field&&refs.reduce((s,id)=>s+4*Math.ceil((usable.find(v=>v.id===id)?.byteLength||0)/3),0)>32*1024*1024-32768){warn('参考图编码后超过 32 MiB，请减少图片或压缩后重试');return}
+    if(refs.some(id=>!usable.some(v=>v.id===id))){warn('参考图不可用，请重新选择');return}
     if(refs.length>max){warn('请先移除超出当前渠道限制的参考图');return}
     execute({mode:local?'subscription':mode,provider:local?provider:null,kind,params:local?{size:'1024x1024',count:1}:form[kind],prompt:prompt.trim(),refs,referenceMode:videoInput&&videoMode!=='text'?videoMode:undefined,ratio})
   }
@@ -189,6 +196,7 @@ export function QuickDock({project,request,versions,url,label,settings,execute,m
     try{
       for(const f of list){
         if(!['image/png','image/jpeg','image/webp'].includes(f.type)||f.size>7*1024*1024)throw Error('请使用 7 MiB 以内的 PNG、JPEG 或 WebP')
+        if(!dock.current)break
         const payload=await request('/upload?name='+encodeURIComponent(f.name),undefined,{method:'POST',headers:{'content-type':'application/octet-stream'},body:f})
         refresh(payload.document)
         if(payload.document.assetVersions.find(v=>v.id===payload.versionId)?.kind!=='image') throw Error('文件内容不是图片')
@@ -233,6 +241,8 @@ export function QuickDock({project,request,versions,url,label,settings,execute,m
     </div>
     {refs.length>0&&<div className="q-refs">{refs.map((id,i)=><button key={id} disabled={disabled} onClick={()=>{setRefs(refs.filter(r=>r!==id));warn('')}} title={'移除'+frameLabel(i)}>
     <img src={url({id})} alt={frameLabel(i)}/><span>×</span></button>)}{refs.length>1&&<button type="button" className="swap-frames" disabled={disabled} onClick={()=>setRefs([...refs].reverse())}>{videoInput&&videoMode==='pair'?'互换首尾':'反转顺序'}</button>}<small>{refs.length} / {max} 张参考图</small></div>}
+    {kind==='image'&&ready&&!max&&!local&&<small className="source-caption">未核验参考图协议，仅可文生图。可在「模型与接口」中重新核验。</small>}
+    {model?.field&&<small className="source-caption">可拖入或粘贴参考图 · 按添加顺序发送 · 在描述中指定画幅</small>}
     {warning&&<small className="warn" role="alert">{warning}</small>}
     {inspire&&<section className="ref-menu idea-box"><div><strong>{kind==='image'?'商品与材质':'运镜与转场'}</strong><Tool name="close" label="关闭灵感" onClick={()=>toggleIdeas(false)}/></div>
       <small>点击追加到描述，可继续修改。不会自动生成。</small>
@@ -253,7 +263,7 @@ export function QuickDock({project,request,versions,url,label,settings,execute,m
         <small className="resolution-info">原生尺寸随模型 · 可放大导出</small></>:channelReady?
         <ParameterControls kind={kind} area="快捷" params={form[kind]} models={models[kind]} onParam={(k,v)=>{
           if(k==='modelId'){warn('');pick(false);if(kind==='video'){setVideos([]);changeVideoMode('text')}}
-          setForm({...form,[kind]:{...form[kind],[k]:v,...(kind==='image'&&k==='modelId'?{count:1}:{})}})
+          setForm({...form,[kind]:{...form[kind],[k]:v,...(kind==='image'&&k==='modelId'?{count:1,size:models.image.find(m=>m.id===v)?.field?.sizes[0]||'1024x1024'}:{})}})
         }} disabled={disabled}/>:
         <small>{kind==='video'?'连接视频服务后即可生成':status.checking?'正在检测图片来源':first?'请重新选择图片来源':'未连接 · 可导入素材并编辑'}</small>}
       <button type="button" disabled={disabled||(kind==='image'&&status.checking)||(ready&&!prompt.trim())} className="create-now" onClick={submit}>

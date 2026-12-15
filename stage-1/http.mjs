@@ -1,3 +1,4 @@
+import { draftRoutes } from './draft-store.mjs'
 import { exportRoutes } from './exports.mjs'
 import { localRoutes } from './local-jobs.mjs'
 import { settingsRoutes } from './settings.mjs'
@@ -104,6 +105,7 @@ export async function createStudioRoutes({ dataRoot, configFile, adapter, local 
   }
   return [
     ...jobs.routes,
+    ...draftRoutes({projectRoute,json,readJson}),
     ...exportRoutes({ projectRoute, dataRoot, boundedRead, json }),
     ...settingsRoutes({ route, projectRoute, readJson, json, dataRoot, configFile, updateProvider }),
     projectRoute('GET', '', async (_request, { store, view }) => json(view(await store.read()))),

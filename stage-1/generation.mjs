@@ -1,3 +1,4 @@
+import { imageProblem } from './capabilities.mjs'
 import { randomUUID } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import { checkStructure, creationInputs, graphForRun, isCreative, modelFor, nodeIssues, orderGraph, uuid } from './model.mjs'
@@ -337,10 +338,16 @@ export function createGeneration(store, adapter, withSubmitSlot = createSubmissi
           throw failure(413, '项目即将达到存储上限，请先导出并新建项目')
         if(wantLive)for(const node of paidNodes){
           const model=modelFor(adapter.models,node.kind,node.params)
-          if(node.kind==='image'&&model?.native&&(node.params.count??1)!==1)throw failure(400,'原生图片每次一张')
-          if(!model?.native && (node.creation?.extraRefs?.length||node.creation?.referenceMode))
+          if(node.kind==='image'){
+            const ids=node.creation?.reference?[node.creation.reference.assetVersionId,...(node.creation.extraRefs||[])]:[]
+            const issue=imageProblem(model,node.params,ids.length)
+            if(issue)throw failure(400,issue)
+            if(model?.field&&ids.reduce((n,id)=>n+4*Math.ceil((document.assetVersions.find(v=>v.id===id)?.byteLength||0)/3),0)>32*1024*1024-32768)
+              throw failure(413,'参考图编码后超过请求上限，请减少图片或压缩后重试')
+          }
+          if(!model?.field&&!model?.native && (node.creation?.extraRefs?.length||node.creation?.referenceMode))
             throw failure(400,'模型不支持当前参考模式，请重新选择')
-          if(!model?.native && node.kind==='image' && adapter.standardReferences===false &&
+          if(!model?.field&&!model?.native && node.kind==='image' && adapter.standardReferences===false &&
              (node.creation?.reference||graph.edges.some(e=>e.target.nodeId===node.id&&e.target.portId==='reference')))
             throw failure(400,'当前图片协议未开放参考图，请移除参考或更换渠道配置')
         }

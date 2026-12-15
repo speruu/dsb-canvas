@@ -26,7 +26,7 @@ function initialDocument(name) {
   }
 }
 
-async function replaceFile(filePath, bytes) {
+export async function replaceFile(filePath, bytes) {
   const temporary = `${filePath}.${randomUUID()}.tmp`
   try {
     const file = await open(temporary, 'wx')

@@ -24,7 +24,7 @@ export const contracts = {
     title: '生图（模拟）', defaults: { size: imageSizes[0], count: 1 },
     inputs: [input('prompt', ['text']), input('reference', ['image'], false)], outputs: [output('image', 'image')],
     fields: [option('size', '尺寸', imageSizes), { id: 'count', label: '张数', min: 1, max: 4 }],
-    validate: ({ size, count = 1 }) => imageSizes.includes(size) && Number.isInteger(count) && count >= 1 && count <= 4 ? null : '请选择有效尺寸，张数为 1–4',
+    validate: ({ size, count = 1 }) => (imageSizes.includes(size)||(['1K','1.5K','2K'].includes(size)&&count===1)) && Number.isInteger(count) && count >= 1 && count <= 4 ? null : '请选择有效尺寸，张数为 1–4',
   },
   video: {
     title: '生视频（模拟）', defaults: { duration: 5, resolution: '720p', aspectRatio: '16:9' },
@@ -101,7 +101,7 @@ export function checkStructure(graph, versions) {
         (!isCreative(node) || !record(node.creation) || typeof node.creation.prompt !== 'string' ||
          node.creation.prompt.length > 4000 || !validReferenceShape(node.creation.reference) ||
          (node.creation.extraRefs!==undefined&&(!node.creation.reference||!Array.isArray(node.creation.extraRefs)||
-           node.creation.extraRefs.length>4||!node.creation.extraRefs.every(uuid))) ||
+           node.creation.extraRefs.length>(node.kind==='image'&&['1K','1.5K','2K'].includes(node.params.size)?9:4)||!node.creation.extraRefs.every(uuid))) ||
          (node.creation.referenceMode!==undefined&&(node.kind!=='video'||!node.creation.reference||
            !validFrames(node.creation.referenceMode,1+(node.creation.extraRefs?.length||0)))))) return '创作条字段无效'
     const expected = node.kind === 'group' ? ['width', 'height'] : Object.keys(contracts[node.kind].defaults)
