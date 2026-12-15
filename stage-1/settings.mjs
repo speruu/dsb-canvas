@@ -3,7 +3,8 @@ import { fileURLToPath } from 'node:url'
 import { dirname, join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { parseChannel, fingerprint, loadChannel } from './channel.mjs'
-import { endpoints, native, allowedRoute, kinds, enabledModels, sameConnection, labels } from './capabilities.mjs'
+import {revisionTier} from './image-revisions.mjs'
+import { endpoints, verifiedEndpoint, imageField, allowedRoute, kinds, enabledModels, sameConnection, labels } from './capabilities.mjs'
 import { readCatalog } from './catalog.mjs'
 import { failure, sniff, uploadLimit } from './store.mjs'
 
@@ -41,10 +42,11 @@ export function settingsRoutes({route,projectRoute,readJson,json,dataRoot,config
         const requested=row.endpoint
         delete row.endpoint
         if(evidence && evidence.session===session && evidence.until>now){
-          if(evidence.kinds.includes(kind))row.endpoint=evidence.native===native[kind] && native[kind]?native[kind]:endpoints[kind]
+          if(evidence.kinds.includes(kind))row.endpoint=verifiedEndpoint(evidence,kind)
           else if(!prior)throw failure(409,'该模型不支持'+labels[kind]+'生成接口')
         }else if(allowedRoute(kind,prior?.endpoint)&&requested===prior.endpoint)row.endpoint=prior.endpoint
         else if(!prior||requested)throw failure(409,'请先核验模型接口，再添加到相应分类')
+        if(row.endpoint===imageField&&(!same||!revisionTier(row.id)))throw failure(409,'图片协议未核验')
         if(kind==='image'&&next.imagePath!==endpoints.image)throw failure(409,'当前图片路径未适配，请选择标准图片生成路径')
       }
     }
@@ -69,7 +71,7 @@ export function settingsRoutes({route,projectRoute,readJson,json,dataRoot,config
           if(!current())proofs.clear()
           directory={session:revision,until:Date.now()+15*60*1000,rows:new Map(list.map(m=>[m.id,m]))}
           for(const [key,proof] of proofs)if(!directory.rows.has(key)||proof.until<=Date.now())proofs.delete(key)
-          for(const row of list)if(row.kinds.length)
+          for(const row of list)if(row.kinds.length&&!revisionTier(row.id))
             proofs.set(row.id,{...row,session:revision,until:directory.until})
         }
         // For name-only catalogs, probe a small user-selected batch. Never infer capabilities from the search.
@@ -87,7 +89,7 @@ export function settingsRoutes({route,projectRoute,readJson,json,dataRoot,config
         if(id!=null){
           if(!directory.rows.has(id))throw failure(409,'当前账号的模型目录中没有此 ID')
           const listed=directory.rows.get(id)
-          const row=listed.kinds.length?listed:(await readCatalog(channel.baseUrl,key,id,globalThis.fetch,listed))[0]
+          const row=listed.kinds.length&&!revisionTier(id)?listed:(await readCatalog(channel.baseUrl,key,id,globalThis.fetch,listed))[0]
           proofs.set(id,{...row,session:revision,until:directory.until})
         }
         if(revision!==describe(await loadChannel(file)).revision)throw failure(409,'渠道已变化，请重新读取')

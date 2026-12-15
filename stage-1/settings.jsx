@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { Icon } from './studio.jsx'
-import { endpoints, native, kinds, labels, unit, sameConnection } from './capabilities.mjs'
+import { endpoints, native, verifiedEndpoint, imageField, imageProfile, kinds, labels, unit, sameConnection } from './capabilities.mjs'
 import { validModelId } from './model.mjs'
 
 const empty=()=>({image:[],video:[],speech:[]})
@@ -10,19 +10,18 @@ const icons={image:'image',video:'video',speech:'sound'}
 const views=[['models','assets','模型管理'],['connect','settings','服务连接'],['speech','sound','语音合成']]
 const amount=e=>e.target.value===''?null:Number(e.target.value)
 
-export function ChannelPanel({request,close,refresh,onAudio,initialTab,localStatus,checkLocal}){
+export function ChannelPanel({tools,field:writeDraft,request,close,refresh,onAudio,initialTab,localStatus,checkLocal}){
   const dialog=useRef(null)
   const [snapshot,setSnapshot]=useState(null)
   const [config,edit]=useState(blank)
   const [screen,go]=useState(initialTab==='speech'?'speech':'models')
   const [kind,select]=useState(initialTab==='video'?'video':'image')
-  const [voice,setVoice]=useState(''),[speed,setSpeed]=useState(1)
+  const {voice,speed,line,model}=tools
+  const setVoice=v=>writeDraft('voice',v), setSpeed=v=>writeDraft('speed',v), write=v=>writeDraft('line',v), pick=v=>writeDraft('model',v)
   const [suggestions,suggest]=useState([])
-  const [line,write]=useState('')
   const [notice,say]=useState('')
   const [busy,setBusy]=useState(false)
   const [verify,setVerify]=useState(null)
-  const [model,pick]=useState('')
   const [catalog,index]=useState(null)
   const [unverified,setUnverified]=useState(0)
   const [search,query]=useState('')
@@ -54,6 +53,7 @@ export function ChannelPanel({request,close,refresh,onAudio,initialTab,localStat
   function dismiss(){
     if(busy)return
     if(changed&&!confirmClose){ask(true);return}
+    dialog.current?.close()
     close()
   }
   function navigate(target){go(target);say('');ask(false);setVerify(null)}
@@ -62,7 +62,7 @@ export function ChannelPanel({request,close,refresh,onAudio,initialTab,localStat
   function defaultModel(i){models(kind,[rows[i],...rows.filter((_,n)=>n!==i)])}
   function add(id){
     if(used.has(id)||!catalog?.some(m=>m.id===id&&m.kinds.includes(kind)))return
-    models(kind,[...rows,{id,endpoint:catalog.find(m=>m.id===id)?.native===native[kind]&&native[kind]?native[kind]:endpoints[kind],cnyPerUnit:null}])
+    models(kind,[...rows,{id,endpoint:verifiedEndpoint(catalog.find(m=>m.id===id),kind),cnyPerUnit:null}])
     query('');say('请核对单价后保存。')
   }
   async function lookup(id,filter){
@@ -80,7 +80,7 @@ export function ChannelPanel({request,close,refresh,onAudio,initialTab,localStat
         updated[k]=config.models[k].map(row=>{
           const record=byId.get(row.id)
           if(!record)return row
-          if(record.kinds.includes(k))return {...row,endpoint:record.native===native[k]&&native[k]?native[k]:endpoints[k]}
+          if(record.kinds.includes(k))return {...row,endpoint:verifiedEndpoint(record,k)}
           if(row.endpoint)return {...row,endpoint:undefined}
           return row
         })
@@ -157,6 +157,8 @@ export function ChannelPanel({request,close,refresh,onAudio,initialTab,localStat
           {rows.length===0&&<div className="empty-rows">尚未添加{labels[kind]}模型{kind==='image'&&subscriptions.some(p=>p.available)?'，可直接使用本地订阅':''}</div>}
           {rows.map((row,i)=><div className="model-entry" key={row.id}>
             <div><b title={row.id}>{row.id}</b>{row.endpoint&&row.endpoint===native[kind]&&<small className="native-tag">{kind==='video'?'支持首尾帧':'原生图片'}</small>}
+              {kind==='image'&&row.endpoint===imageField&&<small className="native-tag">参考图 ≤ {imageProfile(row.id)?.maxRefs} · 单张输出</small>}
+              {kind==='image'&&row.endpoint===endpoints.image&&<button className="check-id" disabled={!canRead} onClick={()=>lookup(row.id)}>核验参考图</button>}
               {!row.endpoint?<button className="check-id" disabled={!canRead} onClick={()=>lookup(row.id)}>待核验 · 检查接口</button>:
                 i===rows.findIndex(m=>m.endpoint)?<small className="is-default">默认</small>:
                 <button className="text-action" onClick={()=>defaultModel(i)}>设为默认</button>}</div>

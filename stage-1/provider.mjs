@@ -1,6 +1,6 @@
 import { validFrames } from './model.mjs'
-import { enabledModels } from './capabilities.mjs'
-import { failure } from './store.mjs'
+import { enabledModels, imageProblem } from './capabilities.mjs'
+import { failure, sniff } from './store.mjs'
 import { fingerprint, parseChannel } from './channel.mjs'
 
 const mediaLimit = 64 * 1024 * 1024
@@ -150,7 +150,7 @@ export function createProvider({
     configurationId: () => fingerprint(JSON.stringify({ channel, state: state(), account: account() })),
     available: () => state() === 'ready',
     standardReferences:channel.imageFormat==='task-content'||channel.state!=='configured',
-    imageReferences: models.image.some(m=>m.native) || channel.imageFormat === 'task-content' || channel.state !== 'configured',
+    imageReferences: models.image.some(m=>m.native||m.field) || channel.imageFormat === 'task-content' || channel.state !== 'configured',
     async reachable() {
       try {
         const response = await request('models', { authenticate: false, timeout: 6000 })
@@ -160,7 +160,39 @@ export function createProvider({
     },
     async submitImage({ model, prompt, size, reference, references=reference?[reference]:[], count=1 }) {
       requireModel('image',model)
-      if(models.image.find(m=>m.id===model)?.native){
+      const chosen=models.image.find(m=>m.id===model)
+      const invalid=imageProblem(chosen,{size,count},references.length)
+      if(invalid)throw failure(400,invalid)
+      if(chosen.field){
+        if(!prompt?.trim()||references.some(r=>!Buffer.isBuffer(r.bytes)||!r.bytes.length||
+          r.bytes.length>7*1024*1024||!['image/png','image/jpeg','image/webp'].includes(r.mediaType)||
+          sniff(r.bytes)[1]!==r.mediaType))throw failure(400,'请检查提示词或参考图格式')
+        const images=references.map(r=>'data:'+r.mediaType+';base64,'+r.bytes.toString('base64'))
+        const body={model,prompt,size,response_format:'b64_json'}
+        if(images.length)body.image=images.length===1?images[0]:images
+        if(Buffer.byteLength(JSON.stringify(body))>32*1024*1024)throw failure(413,'参考图编码后超过请求上限')
+        const result=await data(await request('images/generations',{body,timeout:180000}),imageJsonLimit)
+        if(!Array.isArray(result.data)||result.data.length!==1||result.data[0]?.error)throw failure(502,'未取得单张图片')
+        const item=result.data[0]
+        let bytes
+        if(typeof item?.b64_json==='string'){
+          bytes=Buffer.from(item.b64_json,'base64')
+          if(!bytes.length||bytes.toString('base64')!==item.b64_json)throw failure(502,'图片编码无效')
+        }else if(typeof item?.url==='string'){
+          const response=await request(item.url,{authenticate:false,timeout:60000})
+          const mime=response.headers.get('content-type')?.split(';')[0]
+          if(!response.ok||!['image/png','image/jpeg'].includes(mime)){
+            await response.body?.cancel().catch(()=>{})
+            throw failure(502,'取件格式无效')
+          }
+          bytes=await boundedBytes(response,mediaLimit)
+          if(sniff(bytes)[1]!==mime)throw failure(502,'图片格式不匹配')
+        }else throw failure(502,'缺少图片')
+        if(bytes.length>32&&bytes.readUInt16BE()===0xffd8&&bytes.readUInt16BE(bytes.length-2)===0xffd9)
+          return {media:[{bytes,mediaType:'image/jpeg'}]}
+        return {media:[media(bytes,'image')]}
+      }
+      if(chosen.native){
         const aspectRatio={'1024x1024':'1:1','1536x1024':'3:2','1024x1536':'2:3'}[size]
         if(!aspectRatio||count!==1||references.length>5||!/^[a-zA-Z0-9._-]+$/.test(model)||new URL(channel.baseUrl).pathname!=='/v1')
           throw failure(400,'原生图片请求参数无效')
@@ -177,6 +209,7 @@ export function createProvider({
         if(part.mimeType!=='image/png')throw failure(502,'图片格式不匹配')
         return {media:[media(bytes,'image')]}
       }
+      reference=references[0]
       if(references.length>1)throw failure(400,'当前图片协议不支持多张参考图')
       const taskContent = channel.imageFormat === 'task-content'
       if (reference && !taskContent) throw failure(400, '当前图片协议未开放参考图')

@@ -1,3 +1,5 @@
+import { imageProblem } from './capabilities.mjs'
+import { initialTools, journal, recover, neutral } from './draft.mjs'
 import { Icon, Tool, Preview, Start, QuickDock, ProjectMenu } from './studio.jsx'
 import { ChannelPanel } from './settings.jsx'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
@@ -366,10 +368,9 @@ function Studio({desktop}) {
   }, [remember, updateDocument, request])
   useEffect(() => {
     let active = true
-    void studioRequest().then(result => {
+    void studioRequest().then(async result=>[result,await recover(result,studioRequest)]).then(([result,saved]) => {
       if (!active) return
-      updateDocument(result)
-      remember(makeHistory(result.graph.draft))
+      hydrate(result,saved)
       setMessage({ text: '本地项目已打开' })
     }, error => { if (active) setMessage({ text: error.message, error: true }) })
     return () => { active = false }
@@ -384,7 +385,7 @@ function Studio({desktop}) {
   function edit(nodeId, key, value) {
     if (busyRef.current) return
     const graph = historyRef.current.present
-    commit({ ...graph, nodes: graph.nodes.map(node => node.id === nodeId ? { ...node, params: { ...node.params, [key]: value } } : node) })
+    commit({ ...graph, nodes: graph.nodes.map(node => node.id === nodeId ? { ...node, params: { ...node.params, [key]: value,...(key==='modelId'&&node.kind==='image'?{size:modelFor(docRef.current.generation.models,'image',{modelId:value})?.field?.sizes[0]||'1024x1024',count:1}:{}) } } : node) })
   }
   function planNode(kind) {
     const canvas = boundsRef.current
@@ -519,18 +520,16 @@ function Studio({desktop}) {
   function changeProject(action, projectKey, name) {
     void task(async () => {
       if (JSON.stringify(historyRef.current.present) !== JSON.stringify(docRef.current.graph.draft)) await save()
+      writer.current?.hide()
       const result = await request('/project', { action, projectKey, name })
       const same=result.projectKey===docRef.current.projectKey
-      updateDocument(result)
       const feedback={trash:'已移至回收站，可在项目菜单恢复',restore:'项目已恢复',rename:'项目名称已更新'}[action]
-      if(same && feedback){setMessage({text:feedback});return}
-      remember(makeHistory(result.graph.draft))
+      if(same){updateDocument(result);if(feedback)setMessage({text:feedback});return}
+      hydrate(result,await recover(result,studioRequest))
       choose(emptySelection())
       dragRef.current = new Map()
       setDrag(dragRef.current)
       setAssetPreview(null)
-      setDraftCreation(emptyCreation())
-      void flow.setViewport({ x: 0, y: 0, zoom: 1 })
       setMessage({ text: feedback || (action === 'new' ? '已新建空白项目' : `已打开：${result.project.name}`) })
     })
   }
@@ -589,8 +588,7 @@ function Studio({desktop}) {
       const result = await request('/import-project', undefined, {
         method: 'POST', headers: { 'content-type': 'application/x-tar' }, body: file,
       })
-      updateDocument(result)
-      remember(makeHistory(result.graph.draft))
+      hydrate(result,null)
       choose(emptySelection())
       setAssetPreview(null)
       setDraftCreation(emptyCreation())
@@ -698,7 +696,44 @@ function Studio({desktop}) {
     timer=setTimeout(poll,1400)
     return()=>{stopped=true;clearTimeout(timer)}
   },[running?.id,busy,request,updateDocument])
-  useEffect(()=>{setDrafts({image:'',video:''});showPreview(null);setConfirmation(null)},[document?.projectKey])
+  const [tools,setTools]=useState(initialTools)
+  const [viewport,setView]=useState(neutral)
+  const [opened,setOpened]=useState(null)
+  const writer=useRef(null)
+  const patchTool=useCallback((key,value,owner)=>{
+    if(docRef.current?.projectKey!==owner)return
+    setTools(old=>({...old,[key]:typeof value==='function'?value(old[key]):value}))
+  },[])
+  function hydrate(result,saved){
+    writer.current?.hide()
+    setTools(saved?.tools||initialTools())
+    setDrafts(saved?.prompts||{image:'',video:''})
+    setMode(saved?.mode||'image')
+    setDraftKind(saved?.kind||'image')
+    setDraftParams(saved?.params||initialTools().form)
+    setDraftCreation(saved?.creation||emptyCreation())
+    const view=saved?.viewport||neutral
+    setView(view)
+    revealNodes.current=null
+    if(docRef.current)void flow.setViewport(view)
+    if(saved){setFlowMode(saved.flow);setInspectorOpen(saved.flow&&readInspectorOpen())}
+    setApproval(null);setConfirmation(null);showPreview(null);showSettings(null)
+    setOpened({id:result.project.id,saved})
+    updateDocument(result)
+    remember(makeHistory(saved?.graph||result.graph.draft))
+  }
+  useLayoutEffect(()=>{
+    if(!opened||opened.id!==docRef.current?.project.id)return
+    const w=journal(docRef.current,opened.saved,studioRequest,()=>setMessage({text:'草稿尚未写入磁盘，请检查本地存储空间',error:true}))
+    writer.current=w
+    return ()=>{w.close();writer.current=null}
+  },[opened])
+  useLayoutEffect(()=>{
+    if(!document||opened?.id!==document.project.id||!history)return
+    writer.current?.update({tools,viewport,flow:flowMode,mode,prompts:drafts,kind:draftKind,
+      params:draftParams,creation:draftCreation,connection:document.generation.configurationId,
+      seq:document.graph.draftSeq,graph:JSON.stringify(history.present)===JSON.stringify(document.graph.draft)?null:history.present})
+  },[opened,tools,viewport,flowMode,mode,drafts,draftKind,draftParams,draftCreation,document,history])
   function openView(view){
     setInspectorView(view)
     if(!inspectorOpen||inspectorView===view)toggleInspector()
@@ -846,7 +881,7 @@ function Studio({desktop}) {
       label: legacyReference.title,
     } : null,
   } : draftCreation)
-  const imageReferences = !imageLive || !!modelFor(models,'image',params)?.native || (document.generation.standardReferences??document.generation.imageReferences)
+  const imageReferences = !imageLive || !!modelFor(models,'image',params)?.field || !!modelFor(models,'image',params)?.native || (document.generation.standardReferences??document.generation.imageReferences)
   const refError = referenceIssue(creation.reference, kind, graph, versions, target?.id,creation.referenceMode) ||
     (kind === 'image' && creation.reference && !imageReferences ? '当前图片协议未开放参考图，请移除参考' : null)
   const missingFields = selectionBlocked
@@ -874,7 +909,7 @@ function Studio({desktop}) {
   }
   function createFromBar(trigger) {
     if (busyRef.current || selectionBlocked || approval) return
-    const issue = refError || (!creation.prompt.trim() && '请填写提示词') || contracts[kind].validate(params, versions)
+    const issue = refError || (kind==='image'&&imageLive&&imageProblem(modelFor(models,kind,params),params,creation.reference?1+(creation.extraRefs?.length||0):0)) || (!creation.prompt.trim() && '请填写提示词') || contracts[kind].validate(params, versions)
     if (issue) { setMessage({ text: issue, error: true }); return }
     let node = target
     let next = historyRef.current.present
@@ -922,8 +957,8 @@ function Studio({desktop}) {
   return <div className={'studio '+(flowMode?'advanced':'simple')} onKeyDown={keys}>
     <nav className="topbar" aria-label="设计工作台">
       <ProjectMenu project={document} busy={busy} changeProject={changeProject} exportLocalProject={exportLocalProject} importLocalProject={importLocalProject}/>
-      <div className="switcher"><button aria-pressed={!flowMode} onClick={()=>flowMode&&switchView()}>画布</button>
-        <button aria-pressed={flowMode} onClick={()=>!flowMode&&switchView()}>工作流</button></div>
+      <div className="switcher"><button disabled={busy} aria-pressed={!flowMode} onClick={()=>flowMode&&switchView()}>画布</button>
+        <button disabled={busy} aria-pressed={flowMode} onClick={()=>!flowMode&&switchView()}>工作流</button></div>
       <div className="topactions">
         {!flowMode&&<><Tool name="undo" label="撤销操作" disabled={busy||!history.past.length} onClick={back}/>
         <Tool name="redo" label="重做操作" disabled={busy||!history.future.length} onClick={forward}/>
@@ -988,17 +1023,17 @@ function Studio({desktop}) {
         onDrop={e=>{e.preventDefault();const list=Array.from(e.dataTransfer.files);if(list.length&&!busy)void(async()=>{for(const f of list)await upload(f,null)})()}}>
         {!flowMode&&!graph.nodes.length&&!inspectorOpen&&<Start onImport={()=>chooseImportFile()} onVideo={()=>{setMode('video');if(!videoLive)showSettings('video')}}
           onPrompt={()=>{setMode('image');setPrompt(drafts.image||'以参考图中的商品为主体，保持产品结构、比例与颜色不变。浅色石材台面，左侧柔和窗光，自然接触阴影，画面右侧留白，不添加文字。','image')}}/>}
-        {!flowMode&&<QuickDock key={document.projectKey} project={document} request={request} versions={versions}
+        {!flowMode&&<QuickDock tools={tools} field={(k,v)=>patchTool(k,v,document.projectKey)} key={document.project.id} project={document} request={request} versions={versions}
           url={v=>mediaUrl(v,document.projectKey)} label={v=>assetNames.get(v.assetId)}
           selected={active&&imageVersionOf(active,cardResults,versions)} settings={tab=>showSettings(tab||'channels')} execute={beginQuick}
-          busy={busy||!!running} mode={mode} setMode={setMode} prompt={prompt} setPrompt={setPrompt} status={subscription} refresh={updateDocument}/>}
+          busy={busy||!!running} mode={mode} setMode={setMode} prompt={prompt} setPrompt={setPrompt} status={subscription} refresh={d=>{if(d.projectKey===docRef.current?.projectKey)updateDocument(d)}}/>}
         {flowMode&&!graph.nodes.length&&<section className="recipe">
           <Icon name="flow" size={30}/><h2>把创作步骤连起来</h2>
           <p>选择模板插入可编辑的节点，或从上方添加节点。<br/>先模拟运行检查连接，确认生成后才会提交。</p>
           <div><button disabled={busy} onClick={()=>startRecipe('image')}><Icon name="image"/> 商品场景图</button>
           <button disabled={busy} onClick={()=>startRecipe('video')}><Icon name="video"/> 商品短片</button></div>
         </section>}
-        <ReactFlow nodes={nodes} edges={edges} nodeTypes={nodeTypes} nodesDraggable={!busy} nodesConnectable={!busy&&flowMode}
+        <ReactFlow key={'flow-'+document.project.id} defaultViewport={viewport} onMoveEnd={(_,v)=>setView(v)} nodes={nodes} edges={edges} nodeTypes={nodeTypes} nodesDraggable={!busy} nodesConnectable={!busy&&flowMode}
           onNodeDoubleClick={(_,n)=>{if(!flowMode){const v=n.data.file||n.data.results?.versions?.find(v=>v.sha256);if(v)showPreview(v);else{setInspectorView('project');setInspectorOpen(true)}}}}
           onNodesChange={updateDrag} onNodeDragStop={settleDrag} onSelectionDragStop={settleDrag}
           onEdgesChange={changes => applySelection(changes, 'edges')}
@@ -1097,11 +1132,11 @@ function Studio({desktop}) {
       missingFields={missingFields} locateMissing={locateMissing}
       creation={creation} changeCreation={updateCreation} changeKind={setDraftKind} referenceError={selectionBlocked ? null : refError}
       changeParam={(key, value) => target ? edit(target.id, key, value) :
-        setDraftParams(current => ({ ...current, [kind]: { ...current[kind], [key]: value } }))}
+        setDraftParams(current => ({ ...current, [kind]: { ...current[kind], [key]: value,...(key==='modelId'&&kind==='image'?{size:modelFor(models,kind,{modelId:value})?.field?.sizes[0]||'1024x1024',count:1}:{}) } }))}
       nodes={nodeChoices} assets={assetChoices} uploadReference={uploadReference} onCreate={createFromBar} busy={busy} />
     </div>
         {preview&&<Preview desktop={desktop} request={request} version={preview} label={assetNames.get(preview.assetId)} url={v=>mediaUrl(v,document.projectKey)} close={()=>showPreview(null)}/>}
-    {settings&&<ChannelPanel initialTab={settings} request={request} close={()=>showSettings(null)}
+    {settings&&<ChannelPanel tools={tools} field={(k,v)=>patchTool(k,v,document.projectKey)} initialTab={settings} request={request} close={()=>showSettings(null)}
       localStatus={subscription} checkLocal={checkLocal}
       refresh={async()=>{updateDocument(await request());await checkLocal()}}
       onAudio={value=>{updateDocument(value.document);add('import',value.versionId);showSettings(null);setMessage({text:'语音已加入画布，请保存项目'})}}/>}
@@ -1131,7 +1166,7 @@ function Studio({desktop}) {
       <ul>{paidNodes.map(node => {
         const model = modelFor(models, node.kind, node.params)
         return <li key={node.id}>{liveTitle(node.title, node.kind, canSubmit)} · {model?.id ?? node.params.modelId ?? '未配置模型'} ·
-          {node.kind === 'video' ? ` ${node.params.duration} 秒 / ${node.params.resolution}` : model?.native?' 原生单张 · 尺寸随模型':` 不适用秒数 / ${node.params.size}`} ·
+          {node.kind === 'video' ? ` ${node.params.duration} 秒 / ${node.params.resolution}` : model?.field?' 原生单张 · '+node.params.size:model?.native?' 原生单张 · 尺寸随模型':` 不适用秒数 / ${node.params.size}`} ·
           {canSubmit ? ` ${quote(node.kind, node.params, model)}` : ' 模拟'}
           {node.creation?.reference&&<strong> · {({pair:'首尾帧',first:'首帧',multi:'多图参考'})[node.creation.referenceMode]||'参考图'} × {1+(node.creation.extraRefs?.length||0)}</strong>}</li>
       })}</ul>

@@ -74,6 +74,7 @@ try{
   await panel.getByText(/已保存。/).waitFor()
   assert.equal(await panel.evaluate(el=>el.innerText.includes('reasoning')),false)
   await button('关闭设置').click()
+  await panel.waitFor({state:'detached'})
   const saved=await readFile(configFile,'utf8')
   assert.ok(!saved.includes(credential))
   assert.deepEqual(JSON.parse(saved).models.image.map(m=>[m.id,m.cnyPerUnit]),[['render-pro',2],['studio-photo',1]])
