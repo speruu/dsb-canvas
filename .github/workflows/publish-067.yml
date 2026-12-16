@@ -1,0 +1,71 @@
+name: Publish dsb-canvas v0.6.7
+on:
+  push:
+    branches: ['publish/v0.6.7']
+permissions:
+  contents: read
+env:
+  TARGET: '8c2e9f776dd6dc081f5c5351619f09d8dd016304'
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TARGET }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: |
+          test "$(git rev-parse HEAD)" = "$TARGET"
+          test "$(node -p "require('./package.json').version")" = 0.6.7
+          npm ci --ignore-scripts --no-audit --no-fund
+          npm run check:privacy
+          npm run build
+          npm pack --ignore-scripts --offline --pack-destination dist
+          cd dist
+          tar -tzf dsb-canvas-0.6.7.tgz
+          sha256sum dsb-canvas-0.6.7.tgz > SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dsb-canvas-release
+          path: |
+            dist/dsb-canvas-0.6.7.tgz
+            dist/SHA256SUMS
+          if-no-files-found: error
+          retention-days: 1
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: dsb-canvas-release
+      - run: sha256sum -c SHA256SUMS
+      - name: Create release with verified files
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          cat > release.md <<'NOTES'
+          ## DS Bot 无限画布 0.6.7
+          
+          在 DS Bot 里导入商品图、裁切副本、整理方案，或把文案和参考图连进工作流。不连接生成服务也能使用画布编辑和导出。
+          
+          - 拖动节点自动对齐、等距提示，按住 Alt 临时取消吸附。
+          - 按住 Shift 多选，使用一键整理、自定义列数与间距、编组及聚焦选区。
+          - 裁切、旋转、翻转另存为 PNG，保留原图。
+          - 支持多渠道独立配置与模型参数核验。工作流可先模拟运行，真实生成需单独确认。
+          
+          ## 安装
+          
+          下载本页的 **dsb-canvas-0.6.7.tgz**，保持压缩包原样。打开 DS Bot 的「设置 → 插件 → 添加插件」，填写 `file:` 加本地文件的绝对路径，安装后按宿主提示批准，再打开「设计模式」。升级前先导出重要项目。SHA256SUMS 是安装包校验文件。
+          
+          建议使用 DS Bot 0.4.12 和 Node.js 24。完整界面依赖 DS Bot。视频参考方式取决于所选模型，工作流中的语音节点仍为模拟。第三方付费渠道的实际交付和计费请先小量核验。
+          
+          [使用说明和界面截图](https://github.com/speruu/dsb-canvas#readme) · [生成设置](https://github.com/speruu/dsb-canvas/blob/main/docs/phase-b.md)
+          NOTES
+          gh release create v0.6.7 dsb-canvas-0.6.7.tgz SHA256SUMS --target "$TARGET" --title "DS Bot 无限画布 0.6.7" --notes-file release.md
