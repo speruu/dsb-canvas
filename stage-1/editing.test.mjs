@@ -7,7 +7,7 @@ import { parseChannel } from './channel.mjs'
 import { readCatalog } from './catalog.mjs'
 import { createProvider } from './provider.mjs'
 import { controlsFor, native, fitParams, videoProblem, imageProblem } from './capabilities.mjs'
-import { resizeCrop, preset, transformEdit, snapPositions } from './geometry.mjs'
+import { layoutRoots, arrangeBoxes, resizeCrop, preset, transformEdit, snapPositions } from './geometry.mjs'
 import { funding } from './budget.mjs'
 import { newNode, withEdge } from './model.mjs'
 
@@ -56,6 +56,33 @@ const snap=zoom=>snapPositions(nodes,positions,{zoom,x:0,y:0},screen)
 assert.deepEqual(snap(1).positions.get(1),{x:5,y:43})
 assert.equal(snap(3),null)
 console.log('PASS model-specific schemas, aspect ratio transport, workflow first frame, crop and zoom-aware guides')
+
+const shape=(id,x,y,width=100,height=60)=>({id,x,y,width,height})
+const set=[shape('a',0,0),shape('b',135,20,50,80),shape('c',300,10,120,40)]
+assert.deepEqual(arrangeBoxes(set,'spaceX').get('b'),{x:175,y:20})
+for(const [action,x,y] of [['left',0,20],['right',370,20],['centerX',185,20],['top',135,0],['centerY',135,10],['bottom',135,20]]){
+  assert.deepEqual(arrangeBoxes(set,action).get('b'),{x,y})
+}
+const grid=arrangeBoxes(set,'grid',{columns:2,gap:12})
+assert.deepEqual([...grid.values()],[{x:0,y:0},{x:132,y:0},{x:0,y:92}])
+assert.deepEqual(arrangeBoxes(set.map(n=>({...n,...grid.get(n.id)})),'grid',{columns:2,gap:12}),grid)
+assert.equal(arrangeBoxes(set,'grid',{columns:0}),null)
+assert.equal(arrangeBoxes(set.slice(0,2),'spaceX'),null)
+const stack=[shape('a',0,0),shape('b',0,2),shape('c',0,16)]
+assert.equal(arrangeBoxes(stack,'spaceY').get('c').y,168)
+const groupNodes=[...set,{id:'inside',parentId:'a'}]
+assert.deepEqual(layoutRoots(groupNodes,new Set(['a','inside','b'])),set.slice(0,2))
+const spaced=[shape('a',0,0),shape('b',140,0),shape('c',280,0)]
+for(const [id,x] of [['a',0],['b',140],['c',280]]){
+  const result=snapPositions(spaced,new Map([[id,{x:x+2,y:1}]]),{x:10,y:10,zoom:2},screen)
+  assert.deepEqual(result.positions.get(id),{x,y:0})
+  assert.equal(result.guides.find(g=>g.axis==='x').gap,40)
+}
+const rotated=spaced.map(n=>shape(n.id,n.y,n.x,n.height,n.width))
+const vertical=y=>snapPositions(rotated,new Map([['b',{x:12,y}]]),{x:0,y:0,zoom:1},{...screen,height:500})
+assert.equal(vertical(137).positions.get('b').y,140)
+assert.equal(vertical(147),null)
+console.log('PASS alignment, layout order, equal margins, group boundaries and scaled snap distance')
 
 // Synthetic field capabilities exercise the controls without a vendor catalog.
 adapter.models.image.push({id:'single',field:{sizes:['2K','1K'],maxRefs:10,maxCount:1},cnyPerUnit:1})
@@ -122,6 +149,17 @@ try{
   await page.mouse.down()
   await page.mouse.move(sx+64,firstCard.y+21,{steps:8})
   await page.locator('.snap-guide.axis-y').waitFor()
+  const hint=page.locator('.snap-hint')
+  await hint.waitFor()
+  assert.match(await hint.textContent(),/按住 Alt 临时取消吸附/)
+  assert.equal(await hint.evaluate(e=>getComputedStyle(e).pointerEvents),'none')
+  await page.keyboard.down('Alt')
+  await hint.waitFor({state:'detached'})
+  assert.equal(await page.locator('.snap-guide').count(),0)
+  assert.ok(Math.abs((await cards.nth(1).boundingBox()).y-firstCard.y)>1)
+  await page.keyboard.up('Alt')
+  await hint.waitFor()
+  assert.ok(Math.abs((await cards.nth(1).boundingBox()).y-firstCard.y)<1)
   await page.mouse.up()
   assert.ok(Math.abs((await cards.nth(1).boundingBox()).y-firstCard.y)<1)
   assert.equal(await page.locator('.snap-guide').count(),0)
@@ -133,6 +171,57 @@ try{
   await page.mouse.up()
   await page.keyboard.up('Alt')
   assert.ok(Math.abs((await cards.nth(1).boundingBox()).y-firstCard.y)>1)
+  assert.equal(await hint.count(),0)
+  const selectPair=async()=>{
+    await cards.first().locator('header').click()
+    await cards.nth(1).locator('header').click({modifiers:['Shift']})
+    await button('排版').waitFor()
+  }
+  await selectPair()
+  await button('排版').click()
+  await button('顶对齐').click()
+  const yDiff=async()=>Math.abs((await cards.nth(1).boundingBox()).y-(await cards.first().boundingBox()).y)
+  assert.ok(await yDiff()<1)
+  await button('撤销操作').click()
+  assert.ok(await yDiff()>1)
+  await selectPair()
+  await button('一键整理').click()
+  assert.ok(await yDiff()<1)
+  await button('排版').click()
+  await page.getByLabel('列数',{exact:true}).fill('1')
+  await page.getByLabel('间距',{exact:true}).fill('36')
+  await button('应用网格').click()
+  const gridState=await cards.evaluateAll(elements=>{
+    const [a,b]=elements.map(el=>el.getBoundingClientRect())
+    const scale=a.width/elements[0].offsetWidth
+    return [Math.abs(a.x-b.x), (b.top-a.bottom)/scale]
+  })
+  assert.ok(gridState[0]<1&&Math.abs(gridState[1]-36)<1,JSON.stringify(gridState))
+  await page.setViewportSize({width:440,height:740})
+  await button('排版').click()
+  const panel=page.locator('.arrange-panel')
+  const panelRect=await panel.boundingBox()
+  assert.ok(panelRect.x>=0&&panelRect.x+panelRect.width<=440&&panelRect.y>=56,JSON.stringify(panelRect))
+  await page.keyboard.press('Escape')
+  await panel.waitFor({state:'detached'})
+  await page.setViewportSize({width:1260,height:860})
+  const viewportTransform=()=>page.locator('.react-flow__viewport').evaluate(el=>el.style.transform)
+  await button('显示全部节点').click()
+  const fitted=await viewportTransform()
+  await button('聚焦选区').click()
+  await button('编组').click()
+  await page.locator('.group-box').waitFor()
+  await button('解组').click()
+  await page.locator('.group-box').waitFor({state:'detached'})
+  assert.equal(await page.locator('.arrange-bar').count(),0)
+  await button('显示全部节点').click()
+  await cards.first().locator('header').click()
+  await button('聚焦选区').focus()
+  await page.keyboard.press('Shift+Digit2')
+  assert.notEqual(await viewportTransform(),fitted)
+  await page.keyboard.press('Shift+Digit1')
+  assert.equal(await viewportTransform(),fitted)
+  console.log('PASS Alt during stationary drag, selection layout, undo, grid and grouping')
   await prompt.fill('保留这段文案')
   const field=await prompt.boundingBox()
   await page.mouse.move(680,285)
