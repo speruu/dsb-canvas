@@ -30,6 +30,7 @@ try {
   const approve = () => button('确认提交').click()
   await page.addInitScript(() => localStorage.setItem('canvas.view','flow'))
   await page.goto(server.url)
+  await button('展开创作输入条').click()
 
   await button('+ 参考').click()
   await page.getByLabel('上传参考图片').setInputFiles({

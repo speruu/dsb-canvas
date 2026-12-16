@@ -109,15 +109,23 @@
 .viewer header button{margin-left:auto}
 .viewer>div{background:#f2f3f8;border-radius:12px;display:grid;place-items:center;margin:14px 0;min-height:170px}
 .viewer :is(img,video){max-height:65vh;max-width:100%;object-fit:contain}
-.studio .toolbar{padding:9px 12px;gap:7px;max-height:29%;overflow:auto}
-.advanced .toolbar .brand,.advanced .toolbar .status{font-size:12px;min-height:0}
-.advanced .toolbar button{padding:5px 9px}
-@container studio (min-width:1170px){
- .advanced .toolbar{display:flex;flex-wrap:wrap;align-items:center;gap:4px 12px;padding:4px 12px}
- .advanced .toolbar .brand{width:100%}
- .advanced .toolbar .action-row{gap:4px}
- .advanced .toolbar .action-row button{padding:4px 7px}
- .advanced .toolbar .status{width:100%}
+.studio .toolbar{padding:6px 14px;gap:5px;max-height:32%;overflow:auto}
+.flow-actions,.node-library,.flow-info{display:flex;align-items:center;gap:5px;flex-wrap:wrap}
+.flow-space{flex:1}
+.flow-info{font-size:12px;color:#696984;justify-content:space-between;overflow-wrap:anywhere}
+.flow-info small{font-size:inherit}
+.studio .toolbar button{display:inline-flex;align-items:center;gap:6px;padding:6px 10px;border-color:transparent;min-height:32px}
+.studio .toolbar button[aria-expanded=true],.studio .toolbar .dry-run{background:var(--soft);color:var(--indigo)}
+.node-library{padding-block:4px;border-top:1px solid var(--line)}
+.node-library svg{color:var(--indigo)}
+.studio .node-library button{background:#f7f7fb}
+.inspector summary{cursor:pointer;font-weight:600}
+.inspector details[open]>summary{margin-bottom:8px}
+@container studio (max-width:700px){
+ .flow-actions span,.flow-actions button:first-child svg{display:none}
+ .studio .toolbar button{font-size:12px;padding:5px}
+ .studio .toolbar{padding:5px 7px}
+ .flow-actions,.node-library{gap:2px}
 }
 .advanced .creator{border-color:var(--line)}
 .advanced .creator button,.advanced .creator :is(select,input,textarea){border-radius:9px}
@@ -223,10 +231,9 @@
 }
 @container studio (max-width:1060px){.studio .topactions button[aria-label="生成设置"] span{display:none}}
 @container studio (max-width:550px){.simple .workspace[data-inspector-open=true] .quickdock{display:none}}
-.advanced .toolbar .brand+.action-row button,.advanced .toolbar .dry-run{background:#f2f1ff;color:#5147c1;border-color:transparent}
 .advanced .toolbar .status{font-size:12px;color:#636580}
 .advanced .canvas{position:relative}
-.recipe{position:absolute;top:47%;left:50%;transform:translate(-50%,-50%);width:min(420px,94%);text-align:center;z-index:4;pointer-events:none;color:#5750c9;max-height:90%;overflow:auto}
+.recipe{position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);width:min(420px,94%);text-align:center;z-index:4;color:#5750c9;max-height:90%;overflow:auto}
 .recipe h2{font-size:21px;color:#28273c;margin:8px 0}.recipe p{font-size:13px;color:#666881;line-height:1.8}
 .recipe div{display:flex;justify-content:center;flex-wrap:wrap;gap:8px}
 .studio .recipe button{pointer-events:auto;display:flex;align-items:center;gap:6px;padding:9px 13px;color:#5147c1;box-shadow:var(--lift)}
@@ -257,6 +264,21 @@
 @media(prefers-reduced-motion:reduce){.studio .job-track i{animation:none;width:100%}}
 .simple .media-node .reuse-image{display:block;cursor:pointer;width:100%;margin-top:8px}
 
+.simple .quickdock{max-height:calc(100% - 22px);overflow:auto;overscroll-behavior:contain}
+.simple .ref-menu{top:6px;bottom:auto;max-height:calc(100% - 12px);z-index:2}
+.studio .q-fields{align-items:flex-start}
+.studio .q-fields textarea{height:calc(6lh + 6px);max-height:31vh;overflow:auto;overscroll-behavior:contain}
+.studio .writing .q-fields textarea{height:calc(14lh + 6px);max-height:52vh}
+.studio .writing{width:min(960px,calc(100% - 24px))}
+.writing-actions{display:grid;justify-items:center;gap:5px;align-self:stretch;align-content:start}
+.studio .writing-actions button{padding:5px 8px;font-size:12px;background:#f5f5fa;color:#544acc}
+.writing-actions small{font-size:11px;white-space:nowrap;font-variant-numeric:tabular-nums}
+.studio .q-fields .refbtn{flex:none}
+@container dock (max-width:500px){
+ .studio .q-fields{gap:6px;flex-wrap:wrap}
+ .studio .q-fields textarea{flex-basis:calc(100% - 65px)}
+ .writing-actions{width:100%;display:flex;justify-content:flex-end;align-items:center}
+}
 .studio .q-fields .dock-reset{align-self:center;gap:4px;font-size:12px;padding:6px 8px;color:#686783;background:#f5f5fa;border-radius:8px}
 .studio .q-fields .dock-reset:hover{background:#eeedff;color:var(--indigo)}
 .studio .project-popup :is(header,.project-line) button.danger{color:#ad352c;background:#fff4f1}

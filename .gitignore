@@ -3,6 +3,7 @@
 .env.*
 *.local
 config.local.json
+config.local.json.*
 secrets/
 
 # DS Bot profile 数据（绝不能进仓库）

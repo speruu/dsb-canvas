@@ -100,13 +100,13 @@ export function Creator({
   }
 
   if (collapsed) return <section className="creator creator-collapsed" aria-label="创作输入条">
-    <button type="button" className="creator-collapsed-trigger" aria-expanded={false} onClick={() => {
+    <button type="button" className="creator-collapsed-trigger" aria-label="创作输入条 · 已折叠" aria-expanded={false} onClick={() => {
       onCollapse(false)
       requestAnimationFrame(() => input.current?.focus())
-    }}>创作输入条 · 已折叠</button>
+    }}>{lockedKind ? '编辑当前节点的文案与参数' : blockedBySelection ? '选中节点后可在右侧编辑属性' : '展开创作栏 · 新建图片或视频节点'}</button>
   </section>
   return <section className={`creator ${referenceError ? 'creator-error' : ''}`} aria-label="创作输入条">
-    <header><span>{lockedKind ? '编辑选中节点' : '新建节点'}</span></header>
+    <header><span>{lockedKind ? '编辑选中节点' : '新建节点'} · Shift + Enter 换行</span><small>{creation.prompt.length} / 4000</small></header>
     {blockedBySelection && <small id="creator-selection-reason" className={selectionError ? 'warn' : undefined}>
       {selectionError || selectionNotice} 当前选区暂不能用 @ 引用。
     </small>}
@@ -124,7 +124,7 @@ export function Creator({
       <div className="creator-editor">
         <textarea ref={input} aria-label="创作提示词" aria-invalid={Boolean(referenceError)} maxLength={4000}
           aria-describedby={blockedBySelection ? 'creator-selection-reason' : hasPromptConnection ? 'creator-prompt-connection' : undefined}
-          rows={2} placeholder={blockedBySelection ? '当前选区下暂不可输入'
+          rows={6} placeholder={blockedBySelection ? '当前选区下暂不可输入'
             : photo ? '描述画面，输入 @ 引用图片节点' : '描述镜头（当前仅文生视频）'}
           value={creation.prompt} disabled={disabled}
           onChange={event => {

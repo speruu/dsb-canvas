@@ -1,35 +1,23 @@
-import { writeFile, mkdir, rename, readFile } from 'node:fs/promises'
-import { fileURLToPath } from 'node:url'
-import { dirname, join } from 'node:path'
-import { randomUUID } from 'node:crypto'
-import { parseChannel, fingerprint, loadChannel } from './channel.mjs'
+import { writeFile, mkdir } from 'node:fs/promises'
+import { join } from 'node:path'
+import { parseChannel } from './channel.mjs'
+import { profiles } from './profiles.mjs'
 import {revisionTier} from './image-revisions.mjs'
 import { endpoints, verifiedEndpoint, imageField, allowedRoute, kinds, enabledModels, sameConnection, labels } from './capabilities.mjs'
 import { readCatalog } from './catalog.mjs'
 import { failure, sniff, uploadLimit } from './store.mjs'
 
 const prefix = /^DSB_CANVAS_[A-Z0-9_]{1,55}$/
-function clean(c) {
-  if(c.state !== 'configured')return null
-  const { baseUrl, credentialEnv, concurrency, maxRunCny, models, imagePath, imageFormat }=c
-  return {protocol:'compatible-v1',baseUrl,credentialEnv,concurrency,maxRunCny,models,imagePath,imageFormat}
-}
-function describe(c) {
-  const config=clean(c), key=config&&process.env[c.credentialEnv]?.trim()
-  return {config,ready:!!key,invalid:c.state==='config_invalid',
-    revision:fingerprint(JSON.stringify([c,key?fingerprint(key):null]))}
-}
 export function settingsRoutes({route,projectRoute,readJson,json,dataRoot,configFile,updateProvider}){
   if(!configFile)return []
-  const file=configFile instanceof URL?fileURLToPath(configFile):configFile
+  const load=()=>profiles(configFile)
   let saving=false, speaking=false, querying=false
   const proofs=new Map()
   let directory
   const credential=c=>process.env[c.credentialEnv]?.trim()
-  function checkedConfig(old,next){
+  function checkedConfig(old,next,session){
     const same=sameConnection(old,next)
     const now=Date.now()
-    const session=describe(old).revision
     const used=new Set()
     for(const kind of kinds){
       const oldRows=old.models[kind]
@@ -53,15 +41,17 @@ export function settingsRoutes({route,projectRoute,readJson,json,dataRoot,config
     return next
   }
   return [
-    route('GET','/settings',async()=>json(describe(await loadChannel(file)))),
+    route('GET','/settings',async req=>json((await load()).describe(new URL(req.url).searchParams.get('profile')??undefined))),
     route('POST','/model-catalog',async req=>{
-      const {revision,id,filter}=await readJson(req)
+      const {revision,id,filter,profile}=await readJson(req)
       if(filter!=null&&(typeof filter!=='string'||filter.length>200||filter.trim().length<2||id!=null))throw failure(400,'请输入至少两个字符的搜索词')
       if(saving||querying)throw failure(409,'正在处理渠道配置，请稍后再试')
       querying=true
       try{
-        const channel=await loadChannel(file)
-        if(channel.state!=='configured'||revision!==describe(channel).revision)
+        const book=await load()
+        if(book.describe(profile).invalid)throw failure(409,'渠道配置异常')
+        const {channel}=book.select(profile)
+        if(channel.state!=='configured'||revision!==book.describe(profile).revision)
           throw failure(409,'请先保存渠道连接，或刷新设置')
         const key=credential(channel)
         if(!key||!/^[!-~]+$/.test(key))throw failure(409,'未检测到有效的渠道凭据')
@@ -92,7 +82,7 @@ export function settingsRoutes({route,projectRoute,readJson,json,dataRoot,config
           const row=listed.kinds.length&&!revisionTier(id)?listed:(await readCatalog(channel.baseUrl,key,id,globalThis.fetch,listed))[0]
           proofs.set(id,{...row,session:revision,until:directory.until})
         }
-        if(revision!==describe(await loadChannel(file)).revision)throw failure(409,'渠道已变化，请重新读取')
+        if(revision!==(await load()).describe(profile).revision)throw failure(409,'渠道已变化，请重新读取')
         const ids=id==null?[...directory.rows.keys()]:[id]
         const single=id!=null
         const records=ids.flatMap(id=>{
@@ -104,29 +94,34 @@ export function settingsRoutes({route,projectRoute,readJson,json,dataRoot,config
       }finally{querying=false}
     }),
     route('POST','/save-settings',async req=>{
-      const {revision,config}=await readJson(req)
+      const input=await readJson(req)
+      const {revision,config,id,action}=input
       if(saving||speaking||querying)throw failure(409,'渠道正在使用，请稍后保存')
       saving=true
       try{
-        const old=await loadChannel(file)
-        if(revision!==describe(old).revision||old.state==='config_invalid')throw failure(409,'配置已更改或文件无效，未覆盖原文件')
+        const book=await load()
+        const before=book.describe(id)
+        if(before.invalid||revision!==before.revision)throw failure(409,'配置已更改或文件无效，未覆盖原文件')
+        const {channel:old}=book.select(id)
+        const finish=async next=>{
+          const selected=await book.save(input,next)
+          const saved=await load()
+          proofs.clear();directory=null
+          if(action==='activate'||before.id===before.active||saved.describe().invalid)updateProvider(saved.active)
+          if(saved.describe().invalid)throw failure(409,'无法读取已保存的渠道，请检查本地配置')
+          return json(saved.describe(selected))
+        }
+        if(action==='activate'||action==='remove')return await finish()
         const next=parseChannel(config)
         if(next.state!=='configured'||next.maxRunCny==null)throw failure(400,'请核对 HTTPS 基址、模型、价格与预算，地址须以 /v1 结尾')
         if(!prefix.test(next.credentialEnv)&&!(next.credentialEnv===old.credentialEnv && next.baseUrl===old.baseUrl))
           throw failure(400,'请使用 DSB_CANVAS_ 开头的专用环境变量名')
         if(next.models.image.concat(next.models.video,next.models.speech).some(x=>x.cnyPerUnit==null))
           throw failure(400,'所有模型须手动填写单价')
-        if(old.baseUrl && old.baseUrl!==next.baseUrl && old.credentialEnv===next.credentialEnv)
+        if(old.baseUrl && old.baseUrl!==next.baseUrl && old.credentialEnv.toUpperCase()===next.credentialEnv.toUpperCase())
           throw failure(400,'切换渠道地址请使用新的专用凭据变量')
-        checkedConfig(old,next)
-        await mkdir(dirname(file),{recursive:true})
-        if(old.state==='configured')await writeFile(file+'.'+randomUUID()+'.bak',await readFile(file),{flag:'wx',mode:0o600})
-        const temp=file+'.'+randomUUID()+'.tmp'
-        await writeFile(temp,JSON.stringify(clean(next),null,2)+'\n',{flag:'wx',mode:0o600})
-        await rename(temp,file)
-        proofs.clear();directory=null
-        updateProvider(next)
-        return json(describe(next))
+        checkedConfig(old,next,revision)
+        return await finish(next)
       }finally{saving=false}
     }),
     projectRoute('POST','/speech',async(req,{store,view,folder})=>{
@@ -136,9 +131,10 @@ export function settingsRoutes({route,projectRoute,readJson,json,dataRoot,config
       if(saving||speaking)throw failure(409,'已有任务正在处理')
       speaking=true
       try{
-        const c=await loadChannel(file)
+        const book=await load()
+        const c=book.active.channel
         const choice=enabledModels(c).speech.find(m=>m.id===model)
-        if(!choice||choice.cnyPerUnit==null||!describe(c).ready||revision!==describe(c).revision)throw failure(409,'语音模型未就绪或配置已变化')
+        if(!choice||choice.cnyPerUnit==null||!book.describe().ready||revision!==book.describe().revision)throw failure(409,'语音模型未就绪或配置已变化')
         const cents=Math.ceil([...text].length*choice.cnyPerUnit/10)
         if(c.maxRunCny!=null&&cents>Math.round(c.maxRunCny*100))throw failure(409,'语音估算超过单次预算')
         const dir=join(folder||dataRoot,'speech-receipts')
