@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import { revisionTier } from './image-revisions.mjs'
-import { allowedRoute, imageField } from './capabilities.mjs'
+import { allowedRoute, imageField, cleanLimits } from './capabilities.mjs'
 import { validModelId } from './model.mjs'
 
 const emptyModels = Object.freeze({ image: Object.freeze([]), video: Object.freeze([]), speech: Object.freeze([]) })
@@ -39,8 +39,11 @@ export function parseChannel(value) {
         (entry.cnyPerUnit != null && (!Number.isFinite(entry.cnyPerUnit) || entry.cnyPerUnit < 0 || entry.cnyPerUnit > Number.MAX_SAFE_INTEGER / 15))))
       return disabled('config_invalid')
     if (new Set(entries.map(entry => entry.id)).size !== entries.length) return disabled('config_invalid')
-    models[kind] = entries.map(({ id, cnyPerUnit, endpoint }) => ({ id, cnyPerUnit: cnyPerUnit ?? null,
-      ...(allowedRoute(kind,endpoint)&&(endpoint!==imageField||revisionTier(id))?{endpoint}:{}) }))
+    models[kind] = entries.map(({ id, cnyPerUnit, endpoint, limits }) => {
+      const bounds=cleanLimits(kind,limits)
+      return { id, cnyPerUnit:cnyPerUnit??null, ...(bounds?{limits:bounds}:{}),
+        ...(allowedRoute(kind,endpoint)&&(endpoint!==imageField||revisionTier(id))?{endpoint}:{}) }
+    })
   }
   // A new connection can be saved before the first read-only model lookup.
   const baseUrl = base.origin + pathname

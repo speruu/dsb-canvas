@@ -1,4 +1,4 @@
-import { validModelId } from './model.mjs'
+import { validModelId, nativeRatios, validFrames } from './model.mjs'
 
 // Only the generation routes actually implemented by this host. Input modalities,
 // model names, text completion support and successful login are not output evidence.
@@ -38,7 +38,7 @@ export function enabledModels(channel) {
   return Object.fromEntries(kinds.map(kind=>[kind,channel.models[kind].filter(row=>
     validModelId(row.id) && allowedRoute(kind,row.endpoint) &&
     (kind!=='image'||channel.imagePath===endpoints.image)
-  ).map(({id,cnyPerUnit,endpoint})=>({id,cnyPerUnit,...(endpoint===imageField?{field:imageProfile(id)}:endpoint===native[kind]?{native:true}:{})}))]))
+  ).map(({id,cnyPerUnit,endpoint,limits})=>({id,cnyPerUnit,...(limits&&endpoint===endpoints[kind]?{limits}:{}),...(endpoint===imageField?{field:imageProfile(id)}:endpoint===native[kind]?{native:true}:{})}))]))
 }
 
 export function sameConnection(a,b) {
@@ -56,8 +56,56 @@ export function imageProblem(model,params,n){
   if(model?.field){
     if(!model.field.sizes.includes(params.size))return '请重新选择当前模型支持的原生尺寸'
     if(n>model.field.maxRefs)return '参考图数量超过模型上限'
-  }else if(!['1024x1024','1536x1024','1024x1536'].includes(params.size))return '当前协议不支持此尺寸档位'
+  }else if(!controlsFor('image',model).size.includes(params.size))return '当前协议不支持此尺寸档位'
   if((model?.field||model?.native)&&(params.count??1)!==1)return '原生图片每次一张'
+  if(!controlsFor('image',model).count.includes(params.count??1))return '请重新选择此模型支持的输出张数'
   if(model?.native&&n>5)return '参考图数量超过模型上限'
   return null
 }
+
+// Bounds describe the adapter, not a guarantee of account access. A matching
+// POST schema may only narrow these lists. Never accept extra request keys.
+const supported={
+  image:{size:['1024x1024','1536x1024','1024x1536'],count:[1,2,3,4]},
+  video:{aspectRatio:['16:9','9:16','1:1'],resolution:['480p','720p','1080p'],duration:Array.from({length:12},(_,i)=>i+4)}
+}
+const names={count:'n',aspectRatio:'aspect_ratio'}
+export function schemaLimits(kind,records){
+  const limits={}
+  for(const r of records){
+    if(r?.method!=='POST'||typeof (r.endpoint??r.path)!=='string'||(r.endpoint??r.path).replace(/^\/?(?:v1\/)?/,'')!==endpoints[kind])continue
+    const schema=r.requestBody?.content?.['application/json']?.schema??r.request_schema
+    for(const [key,values] of Object.entries(supported[kind]||{})){
+      const spec=schema?.properties?.[names[key]||key]
+      if(!spec||(!Array.isArray(spec.enum)&&!Number.isFinite(spec.minimum)&&!Number.isFinite(spec.maximum)))continue
+      limits[key]=(limits[key]||values).filter(v=>
+        (!Array.isArray(spec.enum)||spec.enum.includes(v))&&
+        (typeof v!=='number'||(!Number.isFinite(spec.minimum)||v>=spec.minimum)&&(!Number.isFinite(spec.maximum)||v<=spec.maximum)))
+    }
+  }
+  return Object.keys(limits).length?limits:undefined
+}
+export function cleanLimits(kind,limits){
+  const entries=Object.entries(supported[kind]||{}).filter(([key])=>Array.isArray(limits?.[key]))
+  return entries.length?Object.fromEntries(entries.map(([key,values])=>[key,values.filter(v=>limits[key].includes(v))])):undefined
+}
+export function controlsFor(kind,model){
+  if(kind==='image'&&model?.field)return {size:model.field.sizes,count:[1]}
+  if(kind==='image'&&model?.native)return {size:nativeRatios.map(([,v])=>v),count:[1]}
+  return {...supported[kind],...model?.limits}
+}
+export function fitParams(kind,model,params){
+  const next={...params}
+  for(const [key,list] of Object.entries(controlsFor(kind,model))){
+    if(!list.includes(params[key])&&list.length)next[key]=list[0]
+  }
+  return next
+}
+export function videoProblem(model,params,n,mode){
+  const options=controlsFor('video',model)
+  if(!options.duration.includes(params.duration)||!options.resolution.includes(params.resolution)||!options.aspectRatio.includes(params.aspectRatio))
+    return '请检查此模型支持的时长、分辨率和画幅'
+  if((n||mode)&&(!model?.native||!validFrames(mode,n)))return '当前视频模型或参考图组合不支持此模式'
+  return null
+}
+export const ratioForSize=size=>nativeRatios.find(([,v])=>v===size)?.[0]

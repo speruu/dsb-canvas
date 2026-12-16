@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { fitParams, imageProblem, videoProblem } from './capabilities.mjs'
 import { ParameterControls, quote } from './creator.jsx'
 import { modelFor, validFrames } from './model.mjs'
 
@@ -175,13 +176,13 @@ export function QuickDock({generating,tools,field,project,request,versions,url,l
   const model=!local && modelFor(models,kind,form[kind])
   const channelReady=(kind==='video'||source==='channel')&&project.generation.available&&!!models[kind]?.length
   const ready=local||channelReady&&!!model
-  useEffect(()=>{
+  useLayoutEffect(()=>{
     if(!channelReady||!model)return
     const current=form[kind]
-    const reset=kind==='image'&&(model.field?!model.field.sizes.includes(current.size):!current.size.includes('x'))
-    if(!current.modelId||reset||((model.native||model.field)&&current.count>1))
-      setForm(old=>({...old,[kind]:{...old[kind],modelId:model.id,...(kind==='image'&&reset?{size:model.field?.sizes[0]||'1024x1024',count:1}:{}),
-        ...(kind==='image'&&(model.native||model.field)?{count:1}:{})}}))
+    if(!current.modelId){
+      const next=fitParams(kind,model,{...current,modelId:model.id})
+      setForm(old=>({...old,[kind]:next}))
+    }
   },[channelReady,model,kind,form])
   const usable=versions.filter(v=>v.kind==='image' && !!v.sha256 && v.byteLength<=7*1024*1024)
   const videoInput=kind==='video'&&model?.native
@@ -202,11 +203,15 @@ export function QuickDock({generating,tools,field,project,request,versions,url,l
   const submit=()=>{
     if(disabled||generating)return
     if(!ready){settings(kind);return}
+    if(kind==='video'&&!videoInput&&refs.length){warn('当前模型不支持参考图，请先移除参考图或切换模型');return}
     if(!prompt.trim()){text.current?.focus();return}
     if(videoInput&&videoMode!=='text'&&!validFrames(videoMode,refs.length)){warn(videoMode==='pair'?'请依次添加首帧和尾帧':'请先添加参考图');return}
     if(model?.field&&refs.reduce((s,id)=>s+4*Math.ceil((usable.find(v=>v.id===id)?.byteLength||0)/3),0)>32*1024*1024-32768){warn('参考图编码后超过 32 MiB，请减少图片或压缩后重试');return}
     if(refs.some(id=>!usable.some(v=>v.id===id))){warn('参考图不可用，请重新选择');return}
     if(refs.length>max){warn('请先移除超出当前渠道限制的参考图');return}
+    const issue=!local&&(kind==='image'?imageProblem(model,form.image,refs.length):
+      videoProblem(model,form.video,refs.length,videoMode==='text'?undefined:videoMode))
+    if(issue){warn(issue);return}
     execute({mode:local?'subscription':mode,provider:local?provider:null,kind,params:local?{size:'1024x1024',count:1}:form[kind],prompt:prompt.trim(),refs,referenceMode:videoInput&&videoMode!=='text'?videoMode:undefined,ratio})
   }
   async function upload(list){
@@ -235,21 +240,22 @@ export function QuickDock({generating,tools,field,project,request,versions,url,l
       <Tool name="star" label="提示词灵感" aria-expanded={inspire} disabled={disabled} onClick={()=>{pick(false);toggleIdeas(!inspire)}}>灵感</Tool>
       <div className="source-select">
         {kind==='image'&&<>
-        {first?<select aria-label="图片来源" disabled={disabled||status.checking} value={source} onChange={e=>{
+        {first?<label className="source-picker" data-paid={source==='channel'}>
+          <span>来源</span><select aria-label="图片来源" title={source==='channel'?(project.generation.channelName||'自定义渠道')+' · 按生成张数计费，提交前确认费用':provider?.bridge?'本机桥接服务':'使用本地订阅额度'} disabled={disabled||status.checking} value={source} onChange={e=>{
           if(e.target.value==='settings'){settings('image');return}
           choose(e.target.value);pick(false);warn('')
         }}>
           {!local&&!channelReady&&<option value={source} disabled>请选择来源</option>}
-          {sources.map(p=><option key={p.id} value={'local:'+p.id}>本地订阅 · {p.name}</option>)}
-          {channel&&<option value="channel">{project.generation.channelName||'自定义渠道'} · 按量计费</option>}
+          {sources.map(p=><option key={p.id} value={'local:'+p.id}>{p.bridge?'本机桥接':'本地订阅'} · {p.name}</option>)}
+          {channel&&<option value="channel">按张付费 · {project.generation.channelName||'自定义渠道'}</option>}
           <option value="settings">管理生成来源…</option>
-        </select>:<button disabled={disabled||status.checking} onClick={()=>settings('image')}>{status.checking?'检测中…':'连接图片服务'}</button>}
+        </select></label>:<button disabled={disabled||status.checking} onClick={()=>settings('image')}>{status.checking?'检测中…':'连接图片服务'}</button>}
       </>}
         <Tool name="settings" label="管理生成来源" className="manage-source" onClick={()=>settings(kind)} disabled={disabled}>模型与接口</Tool>
         <Tool name="down" label="收起创作栏" onClick={()=>{pick(false);toggleIdeas(false);collapse(true)}} disabled={disabled}/>
       </div>
     </div>
-    {kind==='video'&&project.generation.channelName&&<small className="source-caption">视频渠道 · {project.generation.channelName}</small>}
+    {kind==='video'&&project.generation.channelName&&<small className="source-caption">视频来源 · 按秒付费 · {project.generation.channelName}</small>}
     {videoInput&&<div className="frame-switch">{[['text','文生视频'],['first','首帧'],['pair','首尾帧'],['multi','多图参考']].map(([id,title])=>
       <button key={id} aria-pressed={videoMode===id} disabled={disabled} onClick={()=>{if(id!==videoMode){changeVideoMode(id);setVideos([]);pick(false);warn('')}}}>{title}</button>)}</div>}
     <div className="q-fields" onDragOver={e=>{if(max&&e.dataTransfer.types.includes('Files')){e.preventDefault();e.stopPropagation()}}}
@@ -294,8 +300,16 @@ export function QuickDock({generating,tools,field,project,request,versions,url,l
         <small className="source-caption"><i/>{provider.bridge?'费用以桥接服务为准':'使用订阅额度'}</small>
         <small className="resolution-info">原生尺寸随模型 · 可放大导出</small></>:channelReady?
         <ParameterControls kind={kind} area="快捷" params={form[kind]} models={models[kind]} onParam={(k,v)=>{
-          if(k==='modelId'){warn('');pick(false);if(kind==='video'){setVideos([]);changeVideoMode('text')}}
-          setForm({...form,[kind]:{...form[kind],[k]:v,...(kind==='image'&&k==='modelId'?{count:1,size:models.image.find(m=>m.id===v)?.field?.sizes[0]||'1024x1024'}:{})}})
+          warn('')
+          if(k==='modelId'){
+            pick(false)
+            if(kind==='video'&&!models.video.find(m=>m.id===v)?.native){
+              if(!refs.length)changeVideoMode('text')
+              if(refs.length)warn('此模型只接受文字。请移除参考图，或重新选择支持参考图的模型。')
+            }
+          }
+          const next={...form[kind],[k]:v}
+          setForm({...form,[kind]:k==='modelId'?fitParams(kind,modelFor(models,kind,next),{...next,...(kind==='image'?{count:1}:{})}):next})
         }} disabled={disabled}/>:
         <small>{kind==='video'?'连接视频服务后即可生成':status.checking?'正在检测图片来源':first?'请重新选择图片来源':'未连接 · 可导入素材并编辑'}</small>}
       <button type="button" disabled={disabled||generating||(kind==='image'&&status.checking)||(ready&&!prompt.trim())} className="create-now" onClick={submit}>
@@ -304,7 +318,7 @@ export function QuickDock({generating,tools,field,project,request,versions,url,l
   </div>
 }
 
-export function Preview({ version, url, label, close, desktop, request }) {
+export function Preview({ editPhoto, version, url, label, close, desktop, request }) {
   const ref=useRef(null), [dimensions,setDimensions]=useState(''), [error,setError]=useState('')
   const [edge,setEdge]=useState(0), [saving,setSaving]=useState(false)
   useEffect(()=>{ref.current.showModal()},[])
@@ -348,7 +362,7 @@ export function Preview({ version, url, label, close, desktop, request }) {
     <header><strong>{label}</strong><span>{dimensions}</span><Tool name="close" label="关闭预览" onClick={close}/></header>
     <div>{version.kind==='image'?<img src={url(version)} alt={label} onLoad={e=>setDimensions(e.target.naturalWidth+' × '+e.target.naturalHeight)}/>:
       version.kind==='video'?<video src={url(version)} controls/>:<audio src={url(version)} controls/>}</div>
-    <footer>{version.kind==='image'&&<><select aria-label="导出尺寸" value={edge} disabled={saving} onChange={e=>{setEdge(Number(e.target.value));setPath('')}}>
+    <footer>{version.kind==='image'&&<><button className="edit-photo" disabled={saving} onClick={()=>editPhoto(version)}>编辑图片</button><select aria-label="导出尺寸" value={edge} disabled={saving} onChange={e=>{setEdge(Number(e.target.value));setPath('')}}>
       <option value="0">原始图片</option><option value="2000">长边 2000 px</option><option value="2560">长边 2560 px</option><option value="4096">长边 4096 px</option></select>
       {edge>0&&<small>等比重采样 PNG，不增加原生细节</small>}</>}
       {error&&<small className="warn">{error}</small>}

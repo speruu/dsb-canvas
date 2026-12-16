@@ -29,11 +29,16 @@ export function settingsRoutes({route,projectRoute,readJson,json,dataRoot,config
         // The renderer cannot grant itself an endpoint by sending an endpoint field.
         const requested=row.endpoint
         delete row.endpoint
+        delete row.limits
         if(evidence && evidence.session===session && evidence.until>now){
           if(evidence.kinds.includes(kind))row.endpoint=verifiedEndpoint(evidence,kind)
           else if(!prior)throw failure(409,'该模型不支持'+labels[kind]+'生成接口')
         }else if(allowedRoute(kind,prior?.endpoint)&&requested===prior.endpoint)row.endpoint=prior.endpoint
         else if(!prior||requested)throw failure(409,'请先核验模型接口，再添加到相应分类')
+        if(row.endpoint===endpoints[kind]){
+          const limits=evidence?.session===session&&evidence.until>now&&evidence.kinds.includes(kind)?evidence.limits:undefined
+          if(prior?.limits||limits)row.limits={...prior?.limits,...limits}
+        }
         if(row.endpoint===imageField&&(!same||!revisionTier(row.id)))throw failure(409,'图片协议未核验')
         if(kind==='image'&&next.imagePath!==endpoints.image)throw failure(409,'当前图片路径未适配，请选择标准图片生成路径')
       }
@@ -43,7 +48,7 @@ export function settingsRoutes({route,projectRoute,readJson,json,dataRoot,config
   return [
     route('GET','/settings',async req=>json((await load()).describe(new URL(req.url).searchParams.get('profile')??undefined))),
     route('POST','/model-catalog',async req=>{
-      const {revision,id,filter,profile}=await readJson(req)
+      const {revision,id,filter,profile,detail}=await readJson(req)
       if(filter!=null&&(typeof filter!=='string'||filter.length>200||filter.trim().length<2||id!=null))throw failure(400,'请输入至少两个字符的搜索词')
       if(saving||querying)throw failure(409,'正在处理渠道配置，请稍后再试')
       querying=true
@@ -79,7 +84,11 @@ export function settingsRoutes({route,projectRoute,readJson,json,dataRoot,config
         if(id!=null){
           if(!directory.rows.has(id))throw failure(409,'当前账号的模型目录中没有此 ID')
           const listed=directory.rows.get(id)
-          const row=listed.kinds.length&&!revisionTier(id)?listed:(await readCatalog(channel.baseUrl,key,id,globalThis.fetch,listed))[0]
+          const row=detail!==true&&listed.kinds.length&&!revisionTier(id)?listed:(await readCatalog(channel.baseUrl,key,id,globalThis.fetch,listed))[0]
+          if(detail===true&&listed.kinds.length&&!row.kinds.some(k=>listed.kinds.includes(k)))
+            throw failure(409,'模型详情与目录不一致，保留原配置')
+          if(row.limits&&listed.limits)row.limits={...listed.limits,...row.limits}
+          else if(!row.limits&&listed.limits)row.limits=listed.limits
           proofs.set(id,{...row,session:revision,until:directory.until})
         }
         if(revision!==(await load()).describe(profile).revision)throw failure(409,'渠道已变化，请重新读取')
@@ -87,7 +96,7 @@ export function settingsRoutes({route,projectRoute,readJson,json,dataRoot,config
         const single=id!=null
         const records=ids.flatMap(id=>{
           const p=proofs.get(id)
-          return p&&(p.kinds.length||single)?[{id,kinds:p.kinds,...(p.native?{native:p.native}:{})}]:[]
+          return p&&(p.kinds.length||single)?[{id,kinds:p.kinds,...(p.limits?{limits:p.limits}:{}),...(p.native?{native:p.native}:{})}]:[]
         })
         const candidates=[...directory.rows.values()].filter(r=>r.outputs?.length&&!proofs.has(r.id)).map(({id,outputs})=>({id,outputs}))
         return json({records,candidates,hidden:ids.length-records.length,skipped,unverified:ids.filter(id=>!proofs.has(id)).length})

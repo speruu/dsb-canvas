@@ -34,7 +34,9 @@ export function restore(doc,d){
     mode:pick(d.mode,['image','video']),flow:d.flow===true,tools,
     prompts:{image:text(d.prompts?.image),video:text(d.prompts?.video)},
     kind:pick(d.kind,['image','video']),params:cleanForm(d.params),
-    creation:{prompt:text(d.creation?.prompt),reference:ref&&images.has(ref.assetVersionId)&&(!ref.nodeId||uuid(ref.nodeId))?
+    creation:{prompt:text(d.creation?.prompt),
+      ...(ref&&images.has(ref.assetVersionId)&&d.kind==='image'&&d.creation?.extraRefs?.length?{extraRefs:ids(d.creation.extraRefs,9).filter(id=>id!==ref.assetVersionId)}:{}),
+      reference:ref&&images.has(ref.assetVersionId)&&(!ref.nodeId||uuid(ref.nodeId))?
       {assetVersionId:ref.assetVersionId,nodeId:ref.nodeId||null,label:text(ref.label,180)||'参考图'}:null},
     viewport:d.seq===doc.graph.draftSeq&&v&&[v.x,v.y,v.zoom].every(Number.isFinite)&&v.zoom>0&&v.zoom<=100?{x:v.x,y:v.y,zoom:v.zoom}:neutral,
     graph:d.seq===doc.graph.draftSeq&&d.graph&&!checkStructure(d.graph,doc.assetVersions)?d.graph:null}

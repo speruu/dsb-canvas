@@ -1,5 +1,5 @@
 import {revisionTier} from './image-revisions.mjs'
-import { endpointKinds, imageField, native } from './capabilities.mjs'
+import { endpointKinds, imageField, native, schemaLimits } from './capabilities.mjs'
 import { validModelId } from './model.mjs'
 import { failure } from './store.mjs'
 
@@ -52,6 +52,10 @@ export async function readCatalog(baseUrl, credential, id, transport=globalThis.
           kinds.includes('video') && info.some(item=>item.method==='POST'&&item.endpoint==='/v1/content_generation/tasks'&&
             item.wire_endpoint==='content_generation.create_task'))row.native=native.video
     }
+    if(kinds.length===1&&!row.native){
+      const limits=schemaLimits(kinds[0],Array.isArray(info)?info:Array.isArray(info?.endpoints)?info.endpoints:[info])
+      if(limits)row.limits=limits
+    }
     return [row]
   }
   const entries=Array.isArray(data)?data:data?.data??data?.models
@@ -64,9 +68,11 @@ export async function readCatalog(baseUrl, credential, id, transport=globalThis.
     const outputs=['image','video','audio'].filter(k=>Array.isArray(entry?.output_modalities)&&entry.output_modalities.includes(k))
     const prior=records.get(key)
     const imageInput=revisionTier(key)&&Array.isArray(entry?.input_modalities)&&['text','image'].every(x=>entry.input_modalities.includes(x))&&(!prior||prior.imageInput)
-    records.set(key,{id:key,imageInput,kinds:prior?prior.kinds.filter(k=>kinds.includes(k)):kinds,
+    const routes=entry.endpoints??entry.routes
+    const limits=kinds.length===1&&Array.isArray(routes)?schemaLimits(kinds[0],routes):undefined
+    records.set(key,{id:key,imageInput,...(limits||prior?.limits?{limits:limits||prior.limits}:{}),kinds:prior?prior.kinds.filter(k=>kinds.includes(k)):kinds,
       outputs:prior?prior.outputs.filter(k=>outputs.includes(k)):outputs})
   }
-  return [...records.values()].map(({id,kinds,outputs,imageInput})=>({id,kinds,...(imageInput?{imageInput:true}:{}),...(outputs.length?{outputs}:{})}))
+  return [...records.values()].map(({id,kinds,outputs,imageInput,limits})=>({id,kinds,...(limits?{limits}:{}),...(imageInput?{imageInput:true}:{}),...(outputs.length?{outputs}:{})}))
 
 }

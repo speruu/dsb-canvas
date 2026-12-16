@@ -1,4 +1,6 @@
-import { imageProblem } from './capabilities.mjs'
+import { ImageEditor } from './image-editor.jsx'
+import { snapPositions } from './geometry.mjs'
+import { fitParams, imageProblem, ratioForSize } from './capabilities.mjs'
 import { forgetRemoved, initialTools, journal, recover, neutral } from './draft.mjs'
 import { Icon, Tool, Preview, Start, QuickDock, ProjectMenu } from './studio.jsx'
 import { ChannelPanel } from './settings.jsx'
@@ -151,10 +153,12 @@ function nodeJobs(doc,starting){
 
 function CanvasNode({ data, selected }) {
   const [opened, open] = useState(null)
+  const editButton=version=>selected&&version.kind==='image'&&version.sha256&&
+    <button className="edit-photo nodrag" disabled={data.busy} onClick={e=>{e.stopPropagation();data.editPhoto(version)}}>编辑图片</button>
   return <article className={`media-node ${selected ? 'is-selected' : ''} ${data.invalid ? 'is-invalid' : ''}`} aria-label={data.title}>
     <header>{data.quick?data.title.replace('（模拟）',''):data.title}</header>
     {data.job&&<NodeProgress job={data.job}/>}
-    {data.quick&&data.file&&<button className="mini-open" onClick={()=>data.showPreview(data.file)}>预览与下载</button>}
+    {data.quick&&data.file&&<div className="photo-actions"><button className="mini-open nodrag" onClick={()=>data.showPreview(data.file)}>预览与下载</button>{editButton(data.file)}</div>}
     {data.summary && <small title={data.summary}>{data.summary}</small>}
     {data.kind === 'import' && <ImportPreview file={data.file} choose={() => data.chooseFile(data.id)} disabled={data.busy}
       projectKey={data.projectKey} />}
@@ -178,8 +182,8 @@ function CanvasNode({ data, selected }) {
         ? <small key={version.id}>模拟结果 · v{data.results.seq}</small>
         : <div key={version.id} className="nodrag nowheel">
         {data.quick?<>{version.kind==='image'&&<div className="reuse-image" title="点击回填文案与参考图"><Media version={version} projectKey={data.projectKey}/></div>}
-          <button className="card-output" onClick={()=>data.showPreview(version)}>
-          {version.kind!=='image'&&<Media version={version} projectKey={data.projectKey}/>}<span>预览与导出</span></button></>:<button type="button" onClick={() => open(opened === version.id ? null : version.id)}>
+          <div className="photo-actions"><button className="card-output" onClick={()=>data.showPreview(version)}>
+          {version.kind!=='image'&&<Media version={version} projectKey={data.projectKey}/>}<span>预览与导出</span></button>{editButton(version)}</div></>:<button type="button" onClick={() => open(opened === version.id ? null : version.id)}>
           {version.kind === 'video' ? '预览视频' : version.kind === 'audio' ? '预览语音' : `预览图片 ${index + 1}`} · v{data.results.seq}
         </button>}
         {opened === version.id && <Media version={version} projectKey={data.projectKey} />}
@@ -202,7 +206,7 @@ function NodeSettings({ node, issue, versions, assetNames, edit, upload, liveAva
   </div>
   const creative = isCreative(node)
   const speech = node.kind === 'speech'
-  const fields = contracts[node.kind].fields.filter(field => !creative || field.id === 'count').map(field => {
+  const fields = creative?null:contracts[node.kind].fields.map(field => {
     const value = node.params[field.id] ?? contracts[node.kind].defaults[field.id]
     const apply = next => edit(node.id, field.id, next)
     return <label key={field.id}>{field.label}
@@ -298,7 +302,7 @@ function Assets({ versions, assetNames, selected, select, projectKey, showPrevie
 
 function Media({ version, projectKey }) {
   const url = mediaUrl(version, projectKey)
-  if (version.kind === 'image') return <img src={url} alt="本地素材预览" />
+  if (version.kind === 'image') return <img draggable={false} src={url} alt="本地素材预览" />
   if (version.kind === 'video') return <video src={url} controls preload="metadata" />
   return <audio src={url} controls preload="metadata" />
 }
@@ -358,6 +362,28 @@ function Studio({desktop}) {
   const [drag, setDrag] = useState(new Map())
   const dragRef = useRef(new Map())
   const boundsRef = useRef(null)
+  const [photo,editPhoto]=useState(null)
+  const [guides,drawGuides]=useState([])
+  const bypassSnap=useRef(false)
+  useEffect(()=>{
+    const release=e=>{
+      if(e.type==='blur'&&e.target!==window)return
+      boundsRef.current?.removeAttribute('data-grabbing')
+      drawGuides(old=>old.length?[]:old)
+    }
+    const track=e=>{bypassSnap.current=e.altKey}
+    const guard=e=>{if(boundsRef.current?.hasAttribute('data-grabbing'))e.preventDefault()}
+    const handlers={pointerup:release,pointercancel:release,blur:release,dragend:release,
+      mousemove:track,keydown:track,keyup:track,selectstart:guard}
+    for(const [type,fn] of Object.entries(handlers))window.addEventListener(type,fn,true)
+    return ()=>{for(const [type,fn] of Object.entries(handlers))window.removeEventListener(type,fn,true)}
+  },[])
+  function startCanvasGesture(event){
+    if(!event.isPrimary||event.button>1||!event.target.closest('.react-flow')||
+      event.target.closest('button,input,textarea,select,audio,video'))return
+    bypassSnap.current=event.altKey
+    event.currentTarget.setAttribute('data-grabbing','')
+  }
   const inspectorRef = useRef(null)
   const revealNodes = useRef(null)
   const assetPicker = useRef(null)
@@ -435,7 +461,12 @@ function Studio({desktop}) {
   function edit(nodeId, key, value) {
     if (busyRef.current) return
     const graph = historyRef.current.present
-    commit({ ...graph, nodes: graph.nodes.map(node => node.id === nodeId ? { ...node, params: { ...node.params, [key]: value,...(key==='modelId'&&node.kind==='image'?{size:modelFor(docRef.current.generation.models,'image',{modelId:value})?.field?.sizes[0]||'1024x1024',count:1}:{}) } } : node) })
+    commit({ ...graph, nodes: graph.nodes.map(node=>{
+      if(node.id!==nodeId)return node
+      const params={...node.params,[key]:value}
+      return {...node,params:key==='modelId'&&isCreative(node)
+        ?fitParams(node.kind,modelFor(docRef.current.generation.models,node.kind,params),params):params}
+    }) })
   }
   function planNode(kind) {
     const canvas = boundsRef.current
@@ -453,6 +484,7 @@ function Studio({desktop}) {
     const graph = historyRef.current.present
     const { position, ids } = planNode(kind)
     const node = newNode(kind, position)
+    if(isCreative(node))node.params=fitParams(kind,docRef.current.generation.models[kind][0],node.params)
     if (assetVersionId) node.params.assetVersionId = assetVersionId
     if (!commit({ ...graph, nodes: [...graph.nodes, node] })) return false
     revealNodes.current = ids.add(node.id)
@@ -515,11 +547,24 @@ function Studio({desktop}) {
     if (!moved.length) return
     const next = new Map(dragRef.current)
     for (const change of moved) next.set(change.id, change.position)
-    dragRef.current = next
-    setDrag(next)
+    let snapped
+    if(!flowMode&&!bypassSnap.current&&moved.some(c=>c.dragging!==undefined)&&boundsRef.current){
+      const v=flow.getViewport()
+      const boxes=historyRef.current.present.nodes.map(n=>{
+        const measured=flow.getInternalNode(n.id)?.measured
+        const size=n.kind==='group'?n.params:nodeSize(n.kind)
+        return {id:n.id,parentId:n.parentId,...n.position,width:measured?.width||size.width,height:measured?.height||size.height}
+      })
+      const area=worldRect(canvasArea(boundsRef.current,inspectorRef.current).visible,v)
+      snapped=snapPositions(boxes,next,v,area)
+    }
+    drawGuides(snapped?.guides||[])
+    dragRef.current = snapped?.positions||next
+    setDrag(dragRef.current)
     if (moved.every(change => change.dragging === undefined)) settleDrag()
   }
   function settleDrag() {
+    drawGuides([])
     const positions = dragRef.current
     if (!positions.size) return
     const graph = historyRef.current.present
@@ -550,7 +595,7 @@ function Studio({desktop}) {
   function back() { remember(undoHistory(historyRef.current)); choose(emptySelection()) }
   function forward() { remember(redoHistory(historyRef.current)); choose(emptySelection()) }
   function keys(event) {
-    if (confirmation || preview || settings || approval || clearPending || busyRef.current || event.target.closest('input, textarea, select, [contenteditable=true]')) return
+    if (photo || confirmation || preview || settings || approval || clearPending || busyRef.current || event.target.closest('input, textarea, select, [contenteditable=true]')) return
     const key = event.key.toLowerCase()
     if ((event.ctrlKey || event.metaKey) && (key === 'z' || key === 'y')) {
       event.preventDefault()
@@ -724,6 +769,21 @@ function Studio({desktop}) {
       setMessage({ text: phase ? phases[phase] : '已检查可继续的节点' })
     })
   }
+  async function saveEdit(file){
+    if(busyRef.current)throw Error('请等待当前任务完成')
+    if(historyRef.current.present.nodes.length>=300)throw Error('画布节点已达上限，请先腾出位置')
+    busyRef.current=true
+    setBusy(true)
+    try{
+      const result=await request('/upload?name='+encodeURIComponent(file.name),undefined,
+        {method:'POST',headers:{'content-type':'application/octet-stream'},body:file})
+      if(!boundsRef.current)return
+      updateDocument(result.document)
+      if(!add('import',result.versionId))throw Error('图片已保存到素材库，暂时无法添加节点')
+      editPhoto(null)
+      setMessage({text:'编辑副本已加入画布，原图已保留'})
+    }finally{busyRef.current=false;setBusy(false)}
+  }
   async function upload(file, nodeId) {
     await task(async () => {
       const result = await request(`/upload?name=${encodeURIComponent(file.name)}`, undefined,
@@ -793,7 +853,7 @@ function Studio({desktop}) {
     revealNodes.current=null
     if(docRef.current)void flow.setViewport(view)
     if(saved){setFlowMode(saved.flow);setInspectorOpen(saved.flow&&readInspectorOpen())}
-    setApproval(null);setConfirmation(null);showPreview(null);showSettings(null)
+    setApproval(null);setConfirmation(null);showPreview(null);editPhoto(null);showSettings(null)
     setOpened({id:result.project.id,saved})
     updateDocument(result)
     remember(makeHistory(saved?.graph||result.graph.draft))
@@ -825,8 +885,7 @@ function Studio({desktop}) {
     const a=newNode('text',{x:40,y:58}), b=newNode(kind,{x:340,y:58}), c=newNode('output',{x:640,y:58})
     a.title=title
     a.params.text=prompt
-    const size=document.generation.models[kind][0]?.field?.sizes[0]
-    if(size)b.params.size=size
+    b.params=fitParams(kind,document.generation.models[kind][0],b.params)
     c.params.label=label
     const wire=(from,port,to,input)=>({id:globalThis.crypto.randomUUID(),source:{nodeId:from.id,portId:port},target:{nodeId:to.id,portId:input}})
     if(!commit({nodes:[a,b,c],edges:[wire(a,'text',b,'prompt'),wire(b,kind,c,'media')]}))return
@@ -903,7 +962,7 @@ function Studio({desktop}) {
     setMode(kind)
     setPrompt(prompt,kind)
     setTools(old=>({...old,fold:false,[kind==='video'?'videoRefs':'imageRefs']:refs,
-      ...(kind==='video'?{videoMode:node.creation?.referenceMode||'text'}:{}),
+      ...(kind==='video'?{videoMode:node.creation?.referenceMode||(ref?'first':'text')}:{}),
       ...(local&&['1:1','3:2','2:3','4:5','16:9','9:16'].includes(ratio)?{ratio}:{}),
       form:local?old.form:{...old.form,[kind]:params}}))
     const different=kind==='image'&&run&&tools.choice!==(local?'local:'+run.providerId:'channel')
@@ -966,7 +1025,7 @@ function Studio({desktop}) {
       : node.kind === 'text' ? node.params.text.slice(0, 44)
       : file ? assetNames.get(file.assetId) : null
     return { ...base, type: 'media', parentId: node.parentId ?? undefined,
-      data: { quick:!flowMode, showPreview, title: liveTitle(node.title, node.kind, node.kind === 'image' ? imageLive : videoLive), summary,
+      data: { quick:!flowMode, showPreview, editPhoto, title: liveTitle(node.title, node.kind, node.kind === 'image' ? imageLive : videoLive), summary,
         id: node.id, kind: node.kind, file, chooseFile: chooseImportFile, busy, projectKey: document?.projectKey, ...ports(node, versions),
         job:jobs.get(node.id),results: cardResults.get(node.id), missing: issue.missing, invalid: Boolean(issue.invalid || issue.missing.length) } }
   }), [graph, measurements, drag, selection, issues, versions, assetNames, imageLive, videoLive, jobs, cardResults, flow, chooseImportFile, busy, document?.projectKey,flowMode])
@@ -1000,13 +1059,15 @@ function Studio({desktop}) {
     ? `选中的是「${active.title}」，改动请到右侧「节点参数」；点画布空白可继续新建。` : null
   const selectionBlocked = Boolean(selectionError || selectionNotice)
   const kind = target?.kind ?? draftKind
-  const params = target?.params ?? draftParams[kind]
   const models = document.generation.models
+  const draft=draftParams[kind]
+  const useDefaults=!draft.modelId&&(kind==='image'||models.video[0]?.limits)
+  const params=target?.params??(useDefaults?fitParams(kind,models[kind][0],draft):draft)
   const legacySource = portId => graph.nodes.find(node => graph.edges.some(edge =>
     edge.target.nodeId === target?.id && edge.target.portId === portId && edge.source.nodeId === node.id))
   const legacyPrompt = target && !target.creation ? legacySource('prompt') : null
   const legacyReference = target && !target.creation ? legacySource('reference') : null
-  const creation = target?.creation ?? (target ? {
+  const rawCreation = target?.creation ?? (target ? {
     prompt: legacyPrompt?.params.text ?? '',
     reference: legacyReference ? {
       nodeId: legacyReference.id,
@@ -1014,8 +1075,13 @@ function Studio({desktop}) {
       label: legacyReference.title,
     } : null,
   } : draftCreation)
+  const supportsFrame=kind==='video'&&modelFor(models,kind,params)?.native
+  const creation=supportsFrame&&rawCreation.reference&&!rawCreation.referenceMode&&!rawCreation.extraRefs?.length
+    ?{...rawCreation,referenceMode:'first'}:rawCreation
   const imageReferences = !imageLive || !!modelFor(models,'image',params)?.field || !!modelFor(models,'image',params)?.native || (document.generation.standardReferences??document.generation.imageReferences)
-  const refError = referenceIssue(creation.reference, kind, graph, versions, target?.id,creation.referenceMode) ||
+  const refError = (kind==='video'&&creation.extraRefs?.length&&!creation.referenceMode?'请先移除多余参考图再添加首帧':null) ||
+    referenceIssue(creation.reference, kind, graph, versions, target?.id,creation.referenceMode) ||
+    (kind==='video'&&creation.reference&&!supportsFrame?'当前视频模型不支持参考帧':null) ||
     (kind === 'image' && creation.reference && !imageReferences ? '当前图片协议未开放参考图，请移除参考' : null)
   const missingFields = selectionBlocked
     ? (selectionError ? [] : issues[active?.id]?.missing ?? []).map(port => names[port])
@@ -1025,8 +1091,15 @@ function Studio({desktop}) {
     ? () => { void flow.fitView({ nodes: [{ id: active.id }], padding: 0.3, maxZoom: 1, duration: 180 }) } : null
   const updateCreation = value => {
     if (!value.reference) value={prompt:value.prompt,reference:null}
+    else if(supportsFrame&&!value.referenceMode&&!value.extraRefs?.length)value={...value,referenceMode:'first'}
+    else if(kind==='image'&&value.referenceMode){value={...value};delete value.referenceMode}
     if (target) commit(writeCreation(historyRef.current.present, target.id, value))
     else setDraftCreation(value)
+  }
+  function addReference(reference,prompt=creation.prompt){
+    if(!creation.reference)updateCreation({prompt,reference})
+    else if(kind==='image'&&reference.assetVersionId)updateCreation({...creation,prompt,
+      extraRefs:[...(creation.extraRefs||[]),reference.assetVersionId]})
   }
   async function uploadReference(file) {
     await task(async () => {
@@ -1037,7 +1110,7 @@ function Studio({desktop}) {
       updateDocument(loaded.document)
       const version = loaded.document.assetVersions.find(item => item.id === loaded.versionId)
       if (!canUseReference(version)) throw new Error('文件内容不是可用的参考图')
-      updateCreation({ ...creation, reference: { nodeId: null, assetVersionId: version.id, label: file.name.slice(0, 180) } })
+      addReference({nodeId:null,assetVersionId:version.id,label:file.name.slice(0,180)})
     })
   }
   function createFromBar(trigger) {
@@ -1053,7 +1126,8 @@ function Studio({desktop}) {
       node = { ...newNode(kind, placement.position), params: { ...params } }
       next = { ...next, nodes: [...next.nodes, node] }
     }
-    if (!commit(writeCreation(next, node.id, creation))) return
+    const input=kind==='image'&&creation.referenceMode?{...creation,referenceMode:undefined}:creation
+    if (!commit(writeCreation(next, node.id, input))) return
     if (ids) revealNodes.current = ids.add(node.id)
     choose({ nodes: new Set([node.id]), edges: new Set() })
     if (!target) setDraftCreation(emptyCreation())
@@ -1149,7 +1223,7 @@ function Studio({desktop}) {
       </div>
     </header>
     <div className="workspace" data-inspector-open={inspectorOpen}>
-      <div className="canvas" ref={boundsRef}
+      <div className="canvas" ref={boundsRef} onPointerDownCapture={startCanvasGesture}
         onDragOver={e=>{if(e.dataTransfer.types.includes('Files'))e.preventDefault()}}
         onDrop={e=>{e.preventDefault();const list=Array.from(e.dataTransfer.files);if(list.length&&!busy)void(async()=>{for(const f of list)await upload(f,null)})()}}>
         {!flowMode&&!graph.nodes.length&&!inspectorOpen&&<Start onImport={()=>chooseImportFile()} onVideo={()=>{setMode('video');if(!videoLive)showSettings('video')}}
@@ -1187,6 +1261,8 @@ function Studio({desktop}) {
             }}>⛶</ControlButton>
           </Controls>
         </ReactFlow>
+        {guides.map(({axis,at})=><i key={axis} aria-hidden="true" className={'snap-guide axis-'+axis}
+          style={axis==='x'?{left:at}:{top:at}}/>)}
       </div>
       <aside ref={inspectorRef} id="studio-inspector" className="inspector" aria-label="项目详情" inert={!inspectorOpen}>
         <div className="inspector-inner">
@@ -1273,12 +1349,17 @@ function Studio({desktop}) {
       hasPromptConnection={Boolean(legacyPrompt)}
       imageReferences={imageReferences} liveAvailable={liveAvailable}
       missingFields={missingFields} locateMissing={locateMissing}
-      creation={creation} changeCreation={updateCreation} changeKind={setDraftKind} referenceError={selectionBlocked ? null : refError}
+      creation={creation} addReference={addReference} changeCreation={updateCreation} changeKind={setDraftKind} referenceError={selectionBlocked ? null : refError}
       changeParam={(key, value) => target ? edit(target.id, key, value) :
-        setDraftParams(current => ({ ...current, [kind]: { ...current[kind], [key]: value,...(key==='modelId'&&kind==='image'?{size:modelFor(models,kind,{modelId:value})?.field?.sizes[0]||'1024x1024',count:1}:{}) } }))}
+        setDraftParams(current=>{
+          const next={...params,[key]:value}
+          return {...current,[kind]:key==='modelId'?fitParams(kind,modelFor(models,kind,next),next):next}
+        })}
       nodes={nodeChoices} assets={assetChoices} uploadReference={uploadReference} onCreate={createFromBar} busy={busy} />
     </div>
-        {preview&&<Preview desktop={desktop} request={request} version={preview} label={assetNames.get(preview.assetId)} url={v=>mediaUrl(v,document.projectKey)} close={()=>showPreview(null)}/>}
+    {photo&&<ImageEditor url={mediaUrl(photo,document.projectKey)} label={assetNames.get(photo.assetId)}
+      save={saveEdit} close={()=>editPhoto(null)}/>}
+    {preview&&!photo&&<Preview editPhoto={v=>{showPreview(null);editPhoto(v)}} desktop={desktop} request={request} version={preview} label={assetNames.get(preview.assetId)} url={v=>mediaUrl(v,document.projectKey)} close={()=>showPreview(null)}/>}
     {settings&&<ChannelPanel tools={tools} field={(k,v)=>patchTool(k,v,document.projectKey)} initialTab={settings} request={request} close={()=>showSettings(null)}
       localStatus={subscription} checkLocal={checkLocal}
       refresh={async switched=>{
@@ -1319,8 +1400,9 @@ function Studio({desktop}) {
       <ul>{paidNodes.map(node => {
         const model = modelFor(models, node.kind, node.params)
         return <li key={node.id}>{liveTitle(node.title, node.kind, canSubmit)} · {model?.id ?? node.params.modelId ?? '未配置模型'} ·
-          {node.kind === 'video' ? ` ${node.params.duration} 秒 / ${node.params.resolution}` : model?.field?' 原生单张 · '+node.params.size:model?.native?' 原生单张 · 尺寸随模型':` 不适用秒数 / ${node.params.size}`} ·
+          {node.kind === 'video' ? ` ${node.params.duration} 秒 / ${node.params.resolution} / ${node.params.aspectRatio}` : model?.field?' 原生单张 · '+node.params.size:model?.native?' 原生单张 · '+ratioForSize(node.params.size):` ${node.params.count??1} 张 / ${node.params.size}`} ·
           {canSubmit ? ` ${quote(node.kind, node.params, model)}` : ' 模拟'}
+          {node.kind==='video'&&model?.native&&approvalGraph.edges.some(e=>e.target.nodeId===node.id&&e.target.portId==='reference')&&<strong> · 上游图片作首帧</strong>}
           {node.creation?.reference&&<strong> · {({pair:'首尾帧',first:'首帧',multi:'多图参考'})[node.creation.referenceMode]||'参考图'} × {1+(node.creation.extraRefs?.length||0)}</strong>}</li>
       })}</ul>
       {budget && <p>并发上限 {budget.concurrency} · 同时提交估算上界 {yuan(budget.waveCents)} · 整次点击估算上界 {yuan(budget.totalCents)}

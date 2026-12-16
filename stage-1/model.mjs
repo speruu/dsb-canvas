@@ -1,4 +1,7 @@
 const imageSizes = ['1024x1024', '1536x1024', '1024x1536']
+// Preserve legacy size values for saved native-image drafts.
+export const nativeRatios=[['1:1',imageSizes[0]],['3:2',imageSizes[1]],['2:3',imageSizes[2]],
+  ...['4:3','3:4','4:5','5:4','16:9','9:16','21:9'].map(r=>[r,r])]
 const videoResolutions = ['480p', '720p', '1080p']
 const ratios = ['16:9', '9:16', '1:1']
 const voices = ['demo-female', 'demo-male']
@@ -24,7 +27,7 @@ export const contracts = {
     title: '生图（模拟）', defaults: { size: imageSizes[0], count: 1 },
     inputs: [input('prompt', ['text']), input('reference', ['image'], false)], outputs: [output('image', 'image')],
     fields: [option('size', '尺寸', imageSizes), { id: 'count', label: '张数', min: 1, max: 4 }],
-    validate: ({ size, count = 1 }) => (imageSizes.includes(size)||(['1K','1.5K','2K'].includes(size)&&count===1)) && Number.isInteger(count) && count >= 1 && count <= 4 ? null : '请选择有效尺寸，张数为 1–4',
+    validate: ({ size, count = 1 }) => (imageSizes.includes(size)||((['1K','1.5K','2K'].includes(size)||nativeRatios.some(([,v])=>v===size))&&count===1)) && Number.isInteger(count) && count >= 1 && count <= 4 ? null : '请选择有效尺寸，张数为 1–4',
   },
   video: {
     title: '生视频（模拟）', defaults: { duration: 5, resolution: '720p', aspectRatio: '16:9' },
