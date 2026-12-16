@@ -1,3 +1,4 @@
+import { imageProblem, videoProblem } from './capabilities.mjs'
 import { isCreative, modelFor } from './model.mjs'
 
 // Convert the configured decimal rate to integer cents, rounding each submission up.
@@ -32,6 +33,14 @@ export function funding(graph, { available, models, concurrency, maxRunCny }) {
   if (prices.some(model => !model)) return { paidNodes, eligible, issue: '所选模型已不在渠道配置里，请重新选择' }
   if (prices.some(model => model.cnyPerUnit == null))
     return { paidNodes, eligible, issue: '价格未核定，请填写所有付费节点的单价，或使用模拟运行' }
+  for(const [index,node] of paidNodes.entries()){
+    const linked=graph.edges?.some(edge=>edge.target.nodeId===node.id&&edge.target.portId==='reference')
+    const count=node.creation?.reference?1+(node.creation.extraRefs?.length||0):linked?1:0
+    const issue=node.kind==='video'
+      ?videoProblem(prices[index],node.params,count,node.creation?.referenceMode??(linked?'first':undefined))
+      :imageProblem(prices[index],node.params,count)
+    if(issue)return {paidNodes,eligible,issue}
+  }
   const costs = paidNodes.map((node, index) => estimatedCents(node.kind, node.params, prices[index].cnyPerUnit))
   if (costs.some(cost => cost === null)) return { paidNodes, eligible, issue: '请检查付费节点的张数或时长' }
   const total = costs.reduce((sum, value) => sum + value, 0n)

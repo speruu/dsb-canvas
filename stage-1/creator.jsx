@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { canUseReference, contracts, modelFor } from './model.mjs'
 import { submissionQuote, yuan } from './budget.mjs'
 
-const imageRatios = [['1:1', '1024x1024'], ['3:2', '1536x1024'], ['2:3', '1024x1536']]
+import { controlsFor, ratioForSize } from './capabilities.mjs'
 export function quote(kind, params, model) {
   const cents = submissionQuote(kind, params, model)
   return cents === null ? '价格未核定' : `约 ${yuan(cents)}`
@@ -14,30 +14,34 @@ export function ParameterControls({ kind, params, models, onParam, area, disable
       {entries.map(([label, option]) => <option key={option} value={option}>{label}</option>)}
     </select>
   const image = kind === 'image'
-  const selected=image&&modelFor({image:models},kind,params)
-  const native=selected?.native, field=selected?.field
-  const resolutions = image ? imageRatios.map(([, size]) => [size.replace('x', ' × '), size])
-    : contracts.video.fields.find(field => field.id === 'resolution').options.map(item => [item, item])
-  const ratios = image ? imageRatios
-    : contracts.video.fields.find(field => field.id === 'aspectRatio').options.map(item => [item, item])
+  const selected=modelFor({[kind]:models},kind,params)
+  const options=controlsFor(kind,selected)
+  const native=image&&selected?.native, field=image&&selected?.field
   const quick = area === '快捷'
   const modelChoices = quick && models.length ? models.map(({id},i)=>[i?id:id+' · 默认',id]) : [[models.length ? `默认 · ${models[0].id}` : '未配置模型', ''],
     ...models.map(model => [model.id, model.id])]
   if (params.modelId && !models.some(model => model.id === params.modelId))
     modelChoices.push([`${params.modelId} · 已移出配置`, params.modelId])
+  function list(key,caption,format=v=>v){
+    const value=params[key]??contracts[kind].defaults[key]
+    const values=options[key]
+    const entries=values.map(v=>[format(v),v])
+    if(!values.includes(value))entries.unshift([values.length?'请重选':'不兼容',value])
+    return select(caption,value,entries,v=>onParam(key,typeof values[0]==='number'?Number(v):v))
+  }
   return <div className="creator-params">
     <label>模型{select('模型', params.modelId || (quick && models[0]?.id) || '', modelChoices, models.length ? value => onParam('modelId', value) : null)}</label>
-    {field?<><label>原生尺寸{select('尺寸',params.size,[
-      ...(!field.sizes.includes(params.size)?[['请选择',params.size]]:[]),...field.sizes.map(v=>[v,v])
-    ],value=>onParam('size',value))}</label><small>单张 · 参考图 ≤ {field.maxRefs}</small></>:quick && image ? <>
-      {native?<label>画幅{select('比例',params.size,imageRatios,value=>onParam('size',value))}</label>:<label>尺寸{select('尺寸', params.size, imageRatios.map(([ratio,size])=>[ratio+' · '+size.replace('x',' × '),size]), value=>onParam('size',value))}</label>}
-      {native?<small>原生 · 单张</small>:<label>张数{select('张数', params.count, [1,2,3,4].map(n=>[n,n]), value=>onParam('count',Number(value)))}</label>}
-    </> : <>
-    <label>比例{select('比例', image ? params.size : params.aspectRatio, ratios, value => onParam(image ? 'size' : 'aspectRatio', value))}</label>
-    <label>分辨率{select('分辨率', image ? params.size : params.resolution, resolutions, value => onParam(image ? 'size' : 'resolution', value))}</label>
-    <label>秒数{image ? <input aria-label={`${area}秒数`} value="不适用" disabled readOnly /> :
-      <input type="number" aria-label={`${area}秒数`} min={4} max={15} disabled={disabled} value={params.duration}
-        onChange={event => onParam('duration', event.target.value === '' ? '' : Number(event.target.value))} />}</label>
+    {image?<>{field?<label>原生尺寸{list('size','尺寸')}</label>:native?
+      <label>画幅{list('size','比例',ratioForSize)}</label>:
+      <label>尺寸{list('size',quick?'尺寸':'分辨率',size=>ratioForSize(size)+' · '+size.replace('x',' × '))}</label>}
+      {native||field?<small className="output-limit"><span>输出 1 张</span><span>最多参考 {field?.maxRefs??5} 张</span></small>:
+        <label>张数{list('count','张数')}</label>}
+    </>:<>
+      <label>比例{list('aspectRatio','比例')}</label>
+      <label>分辨率{list('resolution','分辨率')}</label>
+      <label>秒数{selected?.limits?.duration?list('duration','秒数'):
+        <input type="number" aria-label={`${area}秒数`} min={4} max={15} disabled={disabled} value={params.duration}
+          onChange={event => onParam('duration', event.target.value === '' ? '' : Number(event.target.value))} />}</label>
     </>}
   </div>
 }
@@ -49,7 +53,7 @@ function queryAt(text, caret) {
 
 export function Creator({
   collapsed, onCollapse, targetKey, lockedKind, selectionError, selectionNotice, hasPromptConnection, kind, params, models, creation, imageReferences, liveAvailable,
-  changeKind, changeParam, changeCreation, referenceError, missingFields, locateMissing, nodes, assets, uploadReference, onCreate, busy,
+  changeKind, changeParam, changeCreation, addReference, referenceError, missingFields, locateMissing, nodes, assets, uploadReference, onCreate, busy,
 }) {
   const [picker, setPicker] = useState(null)
   const input = useRef(null)
@@ -63,25 +67,37 @@ export function Creator({
   const choices = picker?.type === 'nodes'
     ? nodes.filter(item => item.label.toLowerCase().includes(picker.query.toLowerCase()))
     : assets
-  const referenceLocked = !photo || !imageReferences || hasReference
+  const model=modelFor(models,kind,params)
+  const firstFrame=!photo&&model?.native
+  const limit=photo?(imageReferences?(model?.field?.maxRefs??(model?.native?5:1)):0):firstFrame?1:0
+  const refs=hasReference?[creation.reference,...(creation.extraRefs||[]).map(id=>
+    assets.find(a=>a.id===id)?.reference||{nodeId:null,assetVersionId:id,label:'不可用的参考图'})]:[]
+  const used=choice=>refs.some(r=>r.assetVersionId&&r.assetVersionId===choice.reference?.assetVersionId)
+  const referenceLocked=refs.length>=limit
+  function removeRef(index){
+    const remaining=refs.filter((_,i)=>i!==index)
+    changeCreation({prompt:creation.prompt,reference:remaining[0]||null,
+      ...(remaining.length>1?{extraRefs:remaining.slice(1).map(r=>r.assetVersionId)}:{}),
+      ...(!photo&&remaining.length&&remaining.length<=5?{referenceMode:remaining.length===1?'first':'multi'}:{})})
+  }
   const canSubmit = liveAvailable && models[kind].length > 0
-  const priceText = canSubmit ? quote(kind, params, modelFor(models, kind, params)) : '模拟'
+  const priceText = canSubmit ? quote(kind, params, model) : '模拟'
   const missingLabel = missingFields.length ? `缺：${missingFields.join('／')}` : null
   function choose(choice) {
-    if (disabled || referenceLocked || !choice.reference) return
+    if (disabled || referenceLocked || !choice.reference || used(choice)) return
     const label = choice.reference.label
     if (picker?.type === 'nodes') {
       const start = picker.start
       const inserted = `@${label} `
       const prompt = creation.prompt.slice(0, start) + inserted + creation.prompt.slice(picker.end)
       if (prompt.length > 4000) return
-      changeCreation({ prompt, reference: choice.reference })
+      addReference(choice.reference,prompt)
       requestAnimationFrame(() => {
         input.current?.focus()
         input.current?.setSelectionRange(start + inserted.length, start + inserted.length)
       })
     } else {
-      changeCreation({ ...creation, reference: choice.reference })
+      addReference(choice.reference)
     }
     setPicker(null)
   }
@@ -94,7 +110,7 @@ export function Creator({
     if (event.key !== 'Enter' || event.shiftKey || event.nativeEvent.isComposing || event.keyCode === 229) return
     event.preventDefault()
     if (picker?.type === 'nodes') {
-      const first = choices.find(item => item.reference)
+      const first = choices.find(item => item.reference&&!used(item))
       if (first) choose(first)
     } else if (!disabled && !referenceError) onCreate(createButton.current)
   }
@@ -118,14 +134,14 @@ export function Creator({
         <button type="button" disabled={disabled || referenceLocked} onClick={() => setPicker(picker?.type === 'assets' ? null : { type: 'assets' })}>
           + 参考
         </button>
-        <small>{photo && imageReferences ? `${hasReference ? 1 : 0} / 1`
+        <small>{firstFrame?(hasReference?'已选 '+(creation.referenceMode==='pair'?'首尾帧':creation.referenceMode==='multi'?'多图参考':'首帧'):'首帧'):photo && imageReferences ? `${refs.length} / ${limit}`
           : photo ? '0 / 0 · 当前协议未开放' : '0 / 0 · 上游未验证'}</small>
       </div>
       <div className="creator-editor">
         <textarea ref={input} aria-label="创作提示词" aria-invalid={Boolean(referenceError)} maxLength={4000}
           aria-describedby={blockedBySelection ? 'creator-selection-reason' : hasPromptConnection ? 'creator-prompt-connection' : undefined}
           rows={6} placeholder={blockedBySelection ? '当前选区下暂不可输入'
-            : photo ? '描述画面，输入 @ 引用图片节点' : '描述镜头（当前仅文生视频）'}
+            : photo ? '描述画面，输入 @ 引用图片节点' : firstFrame?'描述镜头，可添加一张图片作为首帧':'描述镜头（当前仅文生视频）'}
           value={creation.prompt} disabled={disabled}
           onChange={event => {
             const { value, selectionStart } = event.target
@@ -133,10 +149,11 @@ export function Creator({
             changeCreation({ ...creation, prompt: value })
             setPicker(nextPicker)
           }} onKeyDown={enter} />
-        {hasReference && <div className="reference-chip">
-          <span>{creation.reference.nodeId ? '@' : ''}{creation.reference.label}</span>
-          <button type="button" disabled={disabled} aria-label="移除参考" onClick={() => changeCreation({ ...creation, reference: null })}>×</button>
-        </div>}
+        {refs.length>0&&<div className="ref-chips">{refs.map((r,i)=>
+          <div className="reference-chip" key={i}>
+            <span>{refs.length>1?(i+1)+' · ':''}{r.nodeId?'@':''}{r.label}</span>
+            <button type="button" disabled={disabled} aria-label={refs.length>1?'移除参考 '+(i+1):'移除参考'} onClick={()=>removeRef(i)}>×</button>
+          </div>)}</div>}
       </div>
       <div className="creator-modes" aria-label="创作类型">
         <button type="button" aria-pressed={photo} disabled={disabled || Boolean(lockedKind)} onClick={() => changeKind('image')}>图片</button>
@@ -149,11 +166,11 @@ export function Creator({
         <strong>{picker.type === 'nodes' ? '节点搜索' : '选择一张参考图'}</strong>
         <button type="button" aria-label="关闭参考菜单" onClick={() => setPicker(null)}>×</button>
       </div>
-      {referenceLocked ? <small>{!photo ? '视频参考图上游未验证，本版不支持'
-        : imageReferences ? '已达到 1 张上限，请先移除当前参考' : '当前图片协议未开放参考图'}</small> : <>
+      {referenceLocked ? <small>{!photo&&!firstFrame ? '该模型暂不支持视频参考图'
+        : limit ? '已达参考图上限，请先移除当前参考' : '当前图片协议未开放参考图'}</small> : <>
         {picker.type === 'assets' && <button type="button" onClick={() => fileInput.current?.click()}>上传本地图片</button>}
         {!choices.length && <small>没有符合条件的素材或节点</small>}
-        {choices.map(choice => <button type="button" key={choice.id} disabled={!choice.reference}
+        {choices.map(choice => <button type="button" key={choice.id} disabled={!choice.reference||used(choice)}
           onClick={() => choose(choice)}>{choice.label}{choice.hint ? ` · ${choice.hint}` : ''}{choice.reason ? ` · ${choice.reason}` : ''}</button>)}
       </>}
     </div>}

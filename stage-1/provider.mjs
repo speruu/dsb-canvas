@@ -1,6 +1,5 @@
 import { cleanVisualPrompt, unmarkedOutput } from './output-policy.mjs'
-import { validFrames } from './model.mjs'
-import { enabledModels, imageProblem } from './capabilities.mjs'
+import { enabledModels, imageProblem, videoProblem, ratioForSize } from './capabilities.mjs'
 import { failure, sniff } from './store.mjs'
 import { fingerprint, parseChannel } from './channel.mjs'
 
@@ -194,7 +193,7 @@ export function createProvider({
         return {media:[media(bytes,'image')]}
       }
       if(chosen.native){
-        const aspectRatio={'1024x1024':'1:1','1536x1024':'3:2','1024x1536':'2:3'}[size]
+        const aspectRatio=ratioForSize(size)
         if(!aspectRatio||count!==1||references.length>5||!/^[a-zA-Z0-9._-]+$/.test(model)||new URL(channel.baseUrl).pathname!=='/v1')
           throw failure(400,'原生图片请求参数无效')
         const parts=[{text:cleanVisualPrompt(prompt)},...references.map(r=>({inlineData:{mimeType:r.mediaType,data:r.bytes.toString('base64')}}))]
@@ -254,9 +253,9 @@ export function createProvider({
     },
     async submitVideo({ model, prompt, duration, resolution, aspectRatio, references=[], referenceMode }) {
       requireModel('video',model)
+      const issue=videoProblem(models.video.find(m=>m.id===model),{duration,resolution,aspectRatio},references.length,referenceMode)
+      if(issue)throw failure(400,issue)
       if(references.length || referenceMode){
-        if(!models.video.find(m=>m.id===model)?.native||!validFrames(referenceMode,references.length))
-          throw failure(400,'当前视频模型或参考图组合不支持此模式')
         const content=[{type:'text',text:prompt},...references.map((r,i)=>({
           type:'image_url',image_url:{url:'data:'+r.mediaType+';base64,'+r.bytes.toString('base64')},
           role:referenceMode==='multi'?'reference_image':i===0?'first_frame':'last_frame'

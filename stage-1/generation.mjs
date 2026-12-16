@@ -244,7 +244,7 @@ export function createGeneration(store, adapter, withSubmitSlot = createSubmissi
         receipt = node.kind === 'image'
           ? await adapter.submitImage({ model: step.execution.model, prompt: inputs.prompt.text,
             size: node.params.size, count: node.params.count ?? 1, reference:references[0],references })
-          : { taskId: await adapter.submitVideo({ ...node.params, references, referenceMode:node.creation?.referenceMode, model: step.execution.model, prompt: inputs.prompt.text }), indexes: [0] }
+          : { taskId: await adapter.submitVideo({ ...node.params, references, referenceMode:node.creation?.referenceMode??(inputs.reference&&!node.creation?'first':undefined), model: step.execution.model, prompt: inputs.prompt.text }), indexes: [0] }
       } catch {
         await patchStep(runId, step.id, next => { next.execution.phase = 'submission_unknown' })
         return
@@ -351,9 +351,6 @@ export function createGeneration(store, adapter, withSubmitSlot = createSubmissi
              (node.creation?.reference||graph.edges.some(e=>e.target.nodeId===node.id&&e.target.portId==='reference')))
             throw failure(400,'当前图片协议未开放参考图，请移除参考或更换渠道配置')
         }
-        if (wantLive && graph.edges.some(edge => edge.target.portId === 'reference' &&
-            graph.nodes.some(node => node.id === edge.target.nodeId && node.kind === 'video')))
-          throw failure(400, '真实视频仅支持文生视频，请先移除视频参考图连线')
         if (wantLive && !adapter.imageReferences && paidNodes.some(node => node.kind === 'image' &&
             (node.creation?.reference || graph.edges.some(edge => edge.target.nodeId === node.id && edge.target.portId === 'reference'))))
           throw failure(400, '当前图片协议未开放参考图，请移除参考或更换渠道配置')

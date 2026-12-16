@@ -287,3 +287,49 @@
 .purge-confirm strong{font-size:14px;color:#942f27}
 .purge-confirm p{line-height:1.6;margin:6px 0;color:#68687c;font-size:13px}
 .studio .project-popup .purge-confirm footer button.danger{background:#b33b30;color:white;border-radius:8px}
+
+/* A pointer that starts on the canvas keeps the gesture until release. */
+.canvas .react-flow,.canvas .media-node{user-select:none;-webkit-user-select:none}
+.canvas[data-grabbing],.canvas[data-grabbing] .quickdock *{user-select:none!important;-webkit-user-select:none!important}
+.canvas[data-grabbing] .quickdock,.canvas[data-grabbing] .quickdock *{pointer-events:none!important}
+.snap-guide{position:absolute;pointer-events:none;background:#b048ec;z-index:6}
+.snap-guide.axis-x{top:0;bottom:0;width:1px}
+.snap-guide.axis-y{left:0;right:0;height:1px}
+.photo-actions{display:flex;align-items:center;gap:4px;justify-content:space-between}
+.simple .media-node .photo-actions .card-output{flex:1;min-width:0}
+.studio .photo-actions button.edit-photo,.studio .viewer button.edit-photo{font-size:12px;white-space:nowrap;padding:5px 8px;background:var(--soft);color:var(--indigo);border:0}
+.studio dialog.photo-editor{width:min(1000px,95vw);height:min(840px,92vh);padding:16px;overflow:auto;overscroll-behavior:contain}
+.photo-editor[open]{display:grid;grid-template-rows:auto auto minmax(120px,1fr) auto;gap:12px}
+.photo-editor :is(header,fieldset,footer){display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:0;min-width:0;padding:0;border:0}
+.photo-editor header strong{font-size:17px}
+.photo-editor header span{flex:1;min-width:0;text-overflow:ellipsis;overflow:hidden;white-space:nowrap;color:var(--muted)}
+.photo-editor header button,.photo-editor footer button{margin-left:auto}
+.photo-editor footer b{font-size:13px;font-variant-numeric:tabular-nums}
+.photo-editor footer small:not(.warn){color:var(--muted)}
+.photo-editor fieldset label{font-size:13px;font-weight:600}
+.photo-editor fieldset select{margin-left:6px}
+.photo-editor button.primary{padding:9px 15px}
+.crop-stage{min-width:0;min-height:0;display:grid;place-items:center;grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(0,1fr);padding:14px;background:#20202a;color:white;overflow:hidden;border-radius:12px;user-select:none}
+.crop-photo{position:relative;cursor:crosshair;touch-action:none;background:repeating-conic-gradient(#eee 0 25%,#fff 0 50%) 0 0 / 18px 18px}
+.crop-photo canvas{display:block;width:100%;height:100%;pointer-events:none}
+.crop-area{position:absolute;cursor:move;outline:1px solid white;box-shadow:0 0 0 2000px #14152999;background:linear-gradient(to right,#ffffff75 1px,transparent 1px),linear-gradient(to bottom,#ffffff75 1px,transparent 1px);background-size:33.333% 33.333%}
+.crop-area i{position:absolute;width:14px;height:14px;border:2px solid white;border-radius:4px;background:#6863ea;box-shadow:0 1px 4px #12102a80}
+.crop-area [data-handle^="n"]{top:-7px}
+.crop-area [data-handle^="s"]{bottom:-7px}
+.crop-area [data-handle$="w"]{left:-7px;cursor:nwse-resize}
+.crop-area [data-handle$="e"]{right:-7px;cursor:nwse-resize}
+.crop-area :is([data-handle="ne"],[data-handle="sw"]){cursor:nesw-resize}
+
+.studio .source-picker{display:flex;align-items:center;gap:6px;font-size:12px;color:var(--muted);white-space:nowrap;max-width:100%}
+.studio .quickdock .source-picker[data-paid=true] select{background:#fff7e8;border-color:#f3dfb7;color:#865309}
+.studio .quickdock .source-picker[data-paid=false] select{color:#136755;background:#ecf9f5;border-color:#ceede5}
+.studio .creator-params{align-items:center;row-gap:6px}
+.studio .creator-params .output-limit{display:inline-flex;align-items:center;gap:7px;white-space:nowrap;line-height:1.4;font-size:12px;color:#63647b}
+.output-limit span+span{border-left:1px solid var(--line);padding-left:7px}
+.quickdock .creator-params{column-gap:9px}
+.studio .quickdock .source-caption{white-space:normal;overflow-wrap:anywhere}
+@container dock (max-width:460px){.source-picker>span{display:none}.studio .quickdock .source-picker select{max-width:43cqw;padding-inline:4px}}
+
+.ref-chips{display:flex;gap:5px;flex-wrap:wrap;max-width:100%;margin-top:4px}
+.ref-chips .reference-chip{max-width:100%;margin:0}
+.ref-chips .reference-chip span{max-width:170px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
