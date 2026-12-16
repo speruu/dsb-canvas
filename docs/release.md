@@ -1,8 +1,10 @@
-# 发布清单
+# 版本记录与升级指南
 
-每出一版，按下面逐项打完。没打完的不发。
+## 0.6.7
 
-## 0.6.7 测试版
+[下载 dsb-canvas-0.6.7.tgz](https://github.com/speruu/dsb-canvas/releases/download/v0.6.7/dsb-canvas-0.6.7.tgz) · [SHA256SUMS](https://github.com/speruu/dsb-canvas/releases/download/v0.6.7/SHA256SUMS) · [发布页](https://github.com/speruu/dsb-canvas/releases/tag/v0.6.7)
+
+在 Windows 上可从下载目录打开 PowerShell，运行 `Get-FileHash .\dsb-canvas-0.6.7.tgz -Algorithm SHA256`，将结果与同一发布页的 SHA256SUMS 对照。自行构建的压缩包可能因换行符和打包环境不同而具有不同的哈希值。
 
 在画布上拖动节点，对齐时出现辅助线和 Alt 提示。放到两个相邻节点之间，或沿同一行、同一列继续排列时，靠近等距位置会出现两条间距线和间距数值。按住 Alt 即可自由拖动，松开恢复吸附，结束拖动后提示消失。间距以画布坐标计算，与图片像素无关。
 
