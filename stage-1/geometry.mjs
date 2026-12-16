@@ -57,6 +57,91 @@ export function paint(canvas,source,edit,full=false){
   ctx.drawImage(source,-source.width/2,-source.height/2)
 }
 
+// Use actual card sizes, not the underlying image dimensions. Group children
+// keep their local coordinates when the selected parent moves.
+export function layoutRoots(nodes,selected){
+  return nodes.filter(n=>selected.has(n.id)&&!(n.parentId&&selected.has(n.parentId)))
+}
+export function arrangeBoxes(boxes,action,{columns=Math.ceil(Math.sqrt(boxes.length)),gap=24}={}){
+  if(boxes.length<2||new Set(boxes.map(n=>n.parentId??null)).size!==1)return null
+  const positions=new Map(boxes.map(n=>[n.id,{x:n.x,y:n.y}]))
+  if(action==='grid'){
+    if(!Number.isInteger(columns)||columns<1||columns>boxes.length||!Number.isInteger(gap)||gap<0||gap>999)return null
+    const queue=[...boxes].sort((a,b)=>a.y-b.y||a.x-b.x)
+    const ordered=[]
+    // Read slightly staggered rows left to right. Repeated tidy must be stable.
+    while(queue.length){
+      const first=queue.shift(),row=[first]
+      while(queue.length&&queue[0].y-first.y<Math.min(first.height,queue[0].height)/2)row.push(queue.shift())
+      ordered.push(...row.sort((a,b)=>a.x-b.x))
+    }
+    const left=Math.min(...boxes.map(n=>n.x))
+    const pitch=Math.max(...boxes.map(n=>n.width))+gap
+    let y=Math.min(...boxes.map(n=>n.y))
+    for(let i=0;i<ordered.length;i+=columns){
+      const row=ordered.slice(i,i+columns)
+      row.forEach((n,j)=>positions.set(n.id,{x:left+j*pitch,y}))
+      y+=Math.max(...row.map(n=>n.height))+gap
+    }
+    return positions
+  }
+  const horizontal=['left','centerX','right','spaceX'].includes(action)
+  const [axis,dim]=horizontal?['x','width']:['y','height']
+  const start=Math.min(...boxes.map(n=>n[axis]))
+  const end=Math.max(...boxes.map(n=>n[axis]+n[dim]))
+  if(action==='spaceX'||action==='spaceY'){
+    if(boxes.length<3)return null
+    const sorted=[...boxes].sort((a,b)=>a[axis]-b[axis])
+    const last=sorted.at(-1)
+    const free=last[axis]+last[dim]-start-sorted.reduce((sum,n)=>sum+n[dim],0)
+    const spacing=free<0?gap:free/(sorted.length-1)
+    let cursor=start
+    for(const n of sorted){
+      positions.get(n.id)[axis]=cursor
+      cursor+=n[dim]+spacing
+    }
+  }else{
+    const fraction=({left:0,top:0,centerX:.5,centerY:.5,right:1,bottom:1})[action]
+    if(fraction===undefined)return null
+    for(const n of boxes)positions.get(n.id)[axis]=start+(end-start-n[dim])*fraction
+  }
+  return positions
+}
+
+// Find equal margins between neighbours, or continue an existing row/column.
+// Only compare cards that actually share a horizontal or vertical band.
+function equalGaps(fixed,axis,dim,lo,hi,crossStart,crossEnd,tolerance){
+  const [other,span]=axis==='x'?['y','height']:['x','width']
+  const band=fixed.filter(n=>n[other]<crossEnd&&n[other]+n[span]>crossStart)
+  const before=band.filter(n=>n[axis]+n[dim]<=lo).sort((a,b)=>(b[axis]+b[dim])-(a[axis]+a[dim]))
+  const after=band.filter(n=>n[axis]>=hi).sort((a,b)=>a[axis]-b[axis])
+  if(before.length+after.length!==band.length)return
+  const [a,b]=before,[c,d]=after
+  const end=n=>n[axis]+n[dim]
+  let best
+  function candidate(first,second,shift,gap,ranges){
+    if(Math.abs(shift)>=tolerance||gap<tolerance)return
+    const min=Math.max(crossStart,first[other],second[other])
+    const max=Math.min(crossEnd,first[other]+first[span],second[other]+second[span])
+    if(max<=min)return
+    tolerance=Math.abs(shift)
+    best={shift,gap,ranges,cross:(min+max)/2}
+  }
+  if(a&&c){
+    const gap=(c[axis]-end(a)-(hi-lo))/2
+    candidate(a,c,end(a)+gap-lo,gap,[[end(a),end(a)+gap],[c[axis]-gap,c[axis]]])
+  }
+  if(a&&b){
+    const gap=a[axis]-end(b)
+    candidate(a,b,end(a)+gap-lo,gap,[[end(b),a[axis]],[end(a),end(a)+gap]])
+  }
+  if(c&&d){
+    const gap=d[axis]-end(c)
+    candidate(c,d,c[axis]-gap-hi,gap,[[c[axis]-gap,c[axis]],[end(c),d[axis]]])
+  }
+  return best
+}
+
 // Compare edges and centres at a constant on-screen tolerance. A multi-selection
 // moves as one bounding rectangle. Ignore off-screen targets and nested children.
 export function snapPositions(nodes,positions,viewport,screen){
@@ -76,7 +161,15 @@ export function snapPositions(nodes,positions,viewport,screen){
         if(Math.abs(to-from)<best){best=Math.abs(to-from);delta[axis]=to-from;guide=to}
       }
     }
-    if(guide!==undefined)guides.push({axis,at:guide*viewport.zoom+viewport[axis]})
+    const [cross,span]=axis==='x'?['y','height']:['x','width']
+    const near=Math.min(...moving.map(n=>positions.get(n.id)[cross]))
+    const far=Math.max(...moving.map(n=>positions.get(n.id)[cross]+n[span]))
+    const equal=equalGaps(fixed,axis,dim,lo,hi,near,far,best)
+    if(equal){
+      delta[axis]=equal.shift
+      guides.push({axis,gap:equal.gap,cross:equal.cross*viewport.zoom+viewport[cross],
+        ranges:equal.ranges.map(pair=>pair.map(p=>p*viewport.zoom+viewport[axis]))})
+    }else if(guide!==undefined)guides.push({axis,at:guide*viewport.zoom+viewport[axis]})
   }
   if(!guides.length)return null
   return {guides,positions:new Map([...positions].map(([id,p])=>[id,{x:p.x+delta.x,y:p.y+delta.y}]))}

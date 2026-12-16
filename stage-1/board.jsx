@@ -1,5 +1,6 @@
 import { ImageEditor } from './image-editor.jsx'
-import { snapPositions } from './geometry.mjs'
+import { ArrangeBar, SnapFeedback } from './arrange.jsx'
+import { arrangeBoxes, layoutRoots, snapPositions } from './geometry.mjs'
 import { fitParams, imageProblem, ratioForSize } from './capabilities.mjs'
 import { forgetRemoved, initialTools, journal, recover, neutral } from './draft.mjs'
 import { Icon, Tool, Preview, Start, QuickDock, ProjectMenu } from './studio.jsx'
@@ -156,7 +157,7 @@ function CanvasNode({ data, selected }) {
   const editButton=version=>selected&&version.kind==='image'&&version.sha256&&
     <button className="edit-photo nodrag" disabled={data.busy} onClick={e=>{e.stopPropagation();data.editPhoto(version)}}>编辑图片</button>
   return <article className={`media-node ${selected ? 'is-selected' : ''} ${data.invalid ? 'is-invalid' : ''}`} aria-label={data.title}>
-    <header>{data.quick?data.title.replace('（模拟）',''):data.title}</header>
+    <header title={data.quick?'按住 Shift 多选或框选，可整理排版':undefined}>{data.quick?data.title.replace('（模拟）',''):data.title}</header>
     {data.job&&<NodeProgress job={data.job}/>}
     {data.quick&&data.file&&<div className="photo-actions"><button className="mini-open nodrag" onClick={()=>data.showPreview(data.file)}>预览与下载</button>{editButton(data.file)}</div>}
     {data.summary && <small title={data.summary}>{data.summary}</small>}
@@ -365,13 +366,28 @@ function Studio({desktop}) {
   const [photo,editPhoto]=useState(null)
   const [guides,drawGuides]=useState([])
   const bypassSnap=useRef(false)
+  const gesture=useRef(null)
+  function displayDrag({raw,snapped}){
+    const active=bypassSnap.current?null:snapped
+    drawGuides(active?.guides||[])
+    dragRef.current=active?.positions||raw
+    setDrag(dragRef.current)
+  }
   useEffect(()=>{
     const release=e=>{
       if(e.type==='blur'&&e.target!==window)return
+      gesture.current=null
       boundsRef.current?.removeAttribute('data-grabbing')
       drawGuides(old=>old.length?[]:old)
     }
-    const track=e=>{bypassSnap.current=e.altKey}
+    const track=e=>{
+      if(bypassSnap.current===e.altKey)return
+      bypassSnap.current=e.altKey
+      if(gesture.current&&e.type!=='mousemove'){
+        if(e.key==='Alt')e.preventDefault()
+        displayDrag(gesture.current)
+      }
+    }
     const guard=e=>{if(boundsRef.current?.hasAttribute('data-grabbing'))e.preventDefault()}
     const handlers={pointerup:release,pointercancel:release,blur:release,dragend:release,
       mousemove:track,keydown:track,keyup:track,selectstart:guard}
@@ -545,10 +561,10 @@ function Studio({desktop}) {
     applySelection(changes, 'nodes')
     const moved = changes.filter(change => change.type === 'position' && change.position)
     if (!moved.length) return
-    const next = new Map(dragRef.current)
+    const next = new Map(gesture.current?.raw??dragRef.current)
     for (const change of moved) next.set(change.id, change.position)
     let snapped
-    if(!flowMode&&!bypassSnap.current&&moved.some(c=>c.dragging!==undefined)&&boundsRef.current){
+    if(!flowMode&&moved.some(c=>c.dragging!==undefined)&&boundsRef.current){
       const v=flow.getViewport()
       const boxes=historyRef.current.present.nodes.map(n=>{
         const measured=flow.getInternalNode(n.id)?.measured
@@ -558,12 +574,13 @@ function Studio({desktop}) {
       const area=worldRect(canvasArea(boundsRef.current,inspectorRef.current).visible,v)
       snapped=snapPositions(boxes,next,v,area)
     }
-    drawGuides(snapped?.guides||[])
-    dragRef.current = snapped?.positions||next
-    setDrag(dragRef.current)
+    const update={raw:next,snapped}
+    gesture.current=moved.some(c=>c.dragging)&&!flowMode?update:null
+    displayDrag(update)
     if (moved.every(change => change.dragging === undefined)) settleDrag()
   }
   function settleDrag() {
+    gesture.current=null
     drawGuides([])
     const positions = dragRef.current
     if (!positions.size) return
@@ -579,6 +596,31 @@ function Studio({desktop}) {
     commit(graph)
     if (broken.length) setMessage({ text: '引用的节点已被删除', error: true })
     choose(broken.length === 1 ? { nodes: new Set([broken[0].id]), edges: new Set() } : emptySelection())
+  }
+  function arrange(action,options){
+    if(busyRef.current||dragRef.current.size)return false
+    const graph=historyRef.current.present
+    const roots=layoutRoots(graph.nodes,selectedRef.current.nodes)
+    if(roots.some(n=>n.parentId))return false
+    const boxes=roots.map(n=>{
+      const measured=flow.getInternalNode(n.id)?.measured
+      const fallback=n.kind==='group'?n.params:nodeSize(n.kind)
+      return {id:n.id,...n.position,width:measured?.width||fallback.width,height:measured?.height||fallback.height}
+    })
+    const positions=arrangeBoxes(boxes,action,options)
+    if(!positions)return false
+    const saved=commit({...graph,nodes:graph.nodes.map(n=>positions.has(n.id)?{...n,position:positions.get(n.id)}:n)})
+    if(saved)revealNodes.current=new Set(positions.keys())
+    return saved
+  }
+  function frameNodes(selectedOnly){
+    const canvas=boundsRef.current
+    const boxes=canvasNodes(canvas,historyRef.current.present,flow.getViewport())
+      .filter(n=>!selectedOnly||selectedRef.current.nodes.has(n.id))
+    if(!boxes.length)return
+    revealNodes.current=null
+    const {frame}=canvasArea(canvas,inspectorRef.current)
+    showBounds(flow,frame,enclosingRect(boxes),maxCanvasZoom)
   }
   function group() {
     try {
@@ -596,6 +638,12 @@ function Studio({desktop}) {
   function forward() { remember(redoHistory(historyRef.current)); choose(emptySelection()) }
   function keys(event) {
     if (photo || confirmation || preview || settings || approval || clearPending || busyRef.current || event.target.closest('input, textarea, select, [contenteditable=true]')) return
+    if(!flowMode&&event.shiftKey&&!event.ctrlKey&&!event.altKey&&!event.metaKey&&
+      (event.code==='Digit1'||event.code==='Digit2')&&!dragRef.current.size){
+      event.preventDefault()
+      frameNodes(event.code==='Digit2')
+      return
+    }
     const key = event.key.toLowerCase()
     if ((event.ctrlKey || event.metaKey) && (key === 'z' || key === 'y')) {
       event.preventDefault()
@@ -633,6 +681,8 @@ function Studio({desktop}) {
       if(same){updateDocument(result);if(feedback)setMessage({text:feedback});return}
       hydrate(result,await recover(result,studioRequest))
       choose(emptySelection())
+      gesture.current=null
+      drawGuides([])
       dragRef.current = new Map()
       setDrag(dragRef.current)
       setAssetPreview(null)
@@ -1245,7 +1295,7 @@ function Studio({desktop}) {
             if(event.shiftKey||event.ctrlKey||event.metaKey||busy)return
             if(!isCreative(item.data)){setInspectorView('project');setInspectorOpen(true)}
             else if(collapsed){setCollapsed(false)}
-          }} onNodeDoubleClick={(_,n)=>{if(!flowMode){const v=n.data.file||n.data.results?.versions?.find(v=>v.sha256);if(v)showPreview(v);else{setInspectorView('project');setInspectorOpen(true)}}}}
+          }} onNodeDoubleClick={(_,n)=>{if(!flowMode){const v=n.data?.file||n.data?.results?.versions?.find(v=>v.sha256);if(v)showPreview(v);else{setInspectorView('project');setInspectorOpen(true)}}}}
           onNodesChange={updateDrag} onNodeDragStop={settleDrag} onSelectionDragStop={settleDrag}
           onEdgesChange={changes => applySelection(changes, 'edges')}
           onConnect={connect} onConnectEnd={finishConnect} isValidConnection={connection => !classifyConnection(connection)}
@@ -1253,16 +1303,16 @@ function Studio({desktop}) {
           minZoom={minCanvasZoom} maxZoom={maxCanvasZoom}>
           <CanvasGrid />
           <Controls showInteractive={false} showFitView={false}>
-            <ControlButton className="react-flow__controls-fitview" title="显示全部节点" aria-label="显示全部节点" disabled={!graph.nodes.length} onClick={() => {
-              const canvas = boundsRef.current
-              revealNodes.current = null
-              const { frame } = canvasArea(canvas, inspectorRef.current)
-              showBounds(flow, frame, enclosingRect(canvasNodes(canvas, graph, flow.getViewport())), maxCanvasZoom)
-            }}>⛶</ControlButton>
+            <ControlButton className="react-flow__controls-fitview" title={flowMode?'显示全部节点':'显示全部节点 · Shift + 1'}
+              aria-label="显示全部节点" disabled={!graph.nodes.length} onClick={()=>frameNodes(false)}>⛶</ControlButton>
+            {!flowMode&&selection.nodes.size>0&&<ControlButton title="聚焦选区 · Shift + 2" aria-label="聚焦选区" onClick={()=>frameNodes(true)}>
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path fill="none" stroke="currentColor" strokeWidth="2" d="M3 9V3h6m6 0h6v6m0 6v6h-6m-6 0H3v-6M8 8h8v8H8z"/></svg>
+            </ControlButton>}
           </Controls>
         </ReactFlow>
-        {guides.map(({axis,at})=><i key={axis} aria-hidden="true" className={'snap-guide axis-'+axis}
-          style={axis==='x'?{left:at}:{top:at}}/>)}
+        {!flowMode&&selection.nodes.size>0&&!drag.size&&<ArrangeBar key={[...selection.nodes].join(',')}
+          nodes={graph.nodes} selected={selection.nodes} apply={arrange} group={group} ungroup={ungroup} busy={busy}/>}
+        <SnapFeedback guides={guides}/>
       </div>
       <aside ref={inspectorRef} id="studio-inspector" className="inspector" aria-label="项目详情" inert={!inspectorOpen}>
         <div className="inspector-inner">
