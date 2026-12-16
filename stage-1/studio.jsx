@@ -147,8 +147,10 @@ export function QuickDock({generating,tools,field,project,request,versions,url,l
     return ()=>{resize.disconnect();canvas.style.removeProperty('--dock-height')}
   },[])
   const [refs,setRefs]=mode==='video'?[videoRefs,setVideos]:[imageRefs,setImages]
+  const [expanded,expand]=useState(false)
   const [menu,pick]=useState(false)
   const [inspire,toggleIdeas]=useState(false)
+  useEffect(()=>{if(!prompt&&generating)expand(false)},[generating,prompt])
   const priorPrompt=useRef(prompt)
   useEffect(()=>{if(prompt&&priorPrompt.current!==prompt)collapse(false);priorPrompt.current=prompt},[prompt])
   useEffect(()=>{
@@ -224,7 +226,7 @@ export function QuickDock({generating,tools,field,project,request,versions,url,l
       pick(false)
     }catch(e){warn(e.message)}finally{setReading(false)}
   }
-  return <div ref={dock} className={"quickdock"+(fold?" folded":"")} onKeyDown={e=>{e.stopPropagation();if(e.key==='Escape'){pick(false);toggleIdeas(false)}}}>
+  return <div ref={dock} className={"quickdock"+(fold?" folded":expanded?" writing":"")} onKeyDown={e=>{e.stopPropagation();if(e.key==='Escape'){if(!menu&&!inspire&&expanded)expand(false);pick(false);toggleIdeas(false)}}}>
     {fold?<button className="unfold" onClick={()=>collapse(false)}><Icon name={kind}/>展开创作栏{prompt.trim()?' · 有草稿':''}</button>:<>
     <div className="q-tabs" role="group" aria-label="创作工具">
       {[['image','image','图片'],['video','video','视频']].map(([key,icon,caption])=>
@@ -239,7 +241,7 @@ export function QuickDock({generating,tools,field,project,request,versions,url,l
         }}>
           {!local&&!channelReady&&<option value={source} disabled>请选择来源</option>}
           {sources.map(p=><option key={p.id} value={'local:'+p.id}>本地订阅 · {p.name}</option>)}
-          {channel&&<option value="channel">自定义渠道 · 按量计费</option>}
+          {channel&&<option value="channel">{project.generation.channelName||'自定义渠道'} · 按量计费</option>}
           <option value="settings">管理生成来源…</option>
         </select>:<button disabled={disabled||status.checking} onClick={()=>settings('image')}>{status.checking?'检测中…':'连接图片服务'}</button>}
       </>}
@@ -247,22 +249,27 @@ export function QuickDock({generating,tools,field,project,request,versions,url,l
         <Tool name="down" label="收起创作栏" onClick={()=>{pick(false);toggleIdeas(false);collapse(true)}} disabled={disabled}/>
       </div>
     </div>
+    {kind==='video'&&project.generation.channelName&&<small className="source-caption">视频渠道 · {project.generation.channelName}</small>}
     {videoInput&&<div className="frame-switch">{[['text','文生视频'],['first','首帧'],['pair','首尾帧'],['multi','多图参考']].map(([id,title])=>
       <button key={id} aria-pressed={videoMode===id} disabled={disabled} onClick={()=>{if(id!==videoMode){changeVideoMode(id);setVideos([]);pick(false);warn('')}}}>{title}</button>)}</div>}
     <div className="q-fields" onDragOver={e=>{if(max&&e.dataTransfer.types.includes('Files')){e.preventDefault();e.stopPropagation()}}}
       onDrop={e=>{if(max&&e.dataTransfer.files.length){e.preventDefault();e.stopPropagation();if(!disabled)void upload(Array.from(e.dataTransfer.files))}}}>
       {max>0&&<Tool name="plus" label="添加参考图" className="refbtn" onClick={()=>{toggleIdeas(false);pick(!menu)}} disabled={disabled||refs.length>=max}><small>{videoInput&&['first','pair'].includes(videoMode)?frameLabel(Math.min(refs.length,max-1)):'参考图'}</small></Tool>}
-      <textarea ref={text} aria-label="创意描述" rows="2" value={prompt} maxLength="4000" disabled={disabled}
+      <textarea ref={text} aria-label="创意描述" rows={expanded?14:6} value={prompt} maxLength="4000" disabled={disabled}
         onKeyDown={e=>{if((e.ctrlKey||e.metaKey)&&e.key==='Enter'&&!e.nativeEvent.isComposing)submit()}}
         onPaste={e=>{if(max&&e.clipboardData.files.length){e.preventDefault();void upload(Array.from(e.clipboardData.files))}}}
         onChange={e=>setPrompt(e.target.value)}
         placeholder={kind==='video'?'描述主体动作、镜头运动和氛围…':max?'描述想要的画面，或添加参考图并说明修改区域…':'写下画面构想…'} />
+      <div className="writing-actions">
+        <button type="button" aria-expanded={expanded} onClick={()=>{expand(!expanded);text.current?.focus()}}>{expanded?'缩小':'展开'}文案</button>
+        <small>{prompt.length} / 4000</small>
       {prompt||refs.length?<button type="button" className="dock-reset" aria-label="清空文案和参考图" title="仅清空当前文案与参考图，保留节点和素材" disabled={disabled} onClick={()=>{
         rememberClear({prompt,refs,kind,source,model:model?.id,videoMode})
         setPrompt('');setRefs([]);warn('');pick(false);toggleIdeas(false);text.current?.focus()
       }}><Icon name="trash" size={14}/>清空</button>:cleared&&<button type="button" className="dock-reset" aria-label="撤销清空" disabled={disabled} onClick={()=>{
         setPrompt(cleared.prompt);setRefs(cleared.refs);rememberClear(null);text.current?.focus()
       }}>撤销清空</button>}
+      </div>
     </div>
     {refs.length>0&&<div className="q-refs">{refs.map((id,i)=><button key={id} disabled={disabled} onClick={()=>{setRefs(refs.filter(r=>r!==id));warn('')}} title={'移除'+frameLabel(i)}>
     <img src={url({id})} alt={frameLabel(i)}/><span>×</span></button>)}{refs.length>1&&<button type="button" className="swap-frames" disabled={disabled} onClick={()=>setRefs([...refs].reverse())}>{videoInput&&videoMode==='pair'?'互换首尾':'反转顺序'}</button>}<small>{refs.length} / {max} 张参考图</small></div>}

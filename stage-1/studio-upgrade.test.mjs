@@ -78,6 +78,16 @@ try{
   }
   assert.ok(await page.locator('.canvas').evaluate(e=>{const r=e.getBoundingClientRect()
     return e.getRootNode().elementFromPoint(r.x+34,r.bottom-60).closest('.react-flow')!==null}))
+  const description=page.getByLabel('创意描述')
+  assert.ok(await description.evaluate(e=>e.clientHeight>=6*parseFloat(getComputedStyle(e).lineHeight)))
+  const initialHeight=(await description.boundingBox()).height
+  const copy='段落内容\n'.repeat(12)
+  await description.fill(copy)
+  await click('展开文案')
+  assert.ok((await description.boundingBox()).height>initialHeight)
+  await description.press('Escape')
+  assert.equal(await description.inputValue(),copy)
+  await description.fill('')
   await click('收起创作栏')
   await click('展开创作栏')
   await click('提示词灵感')

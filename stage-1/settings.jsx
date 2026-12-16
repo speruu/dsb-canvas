@@ -13,6 +13,8 @@ const amount=e=>e.target.value===''?null:Number(e.target.value)
 export function ChannelPanel({tools,field:writeDraft,request,close,refresh,onAudio,initialTab,localStatus,checkLocal}){
   const dialog=useRef(null)
   const [snapshot,setSnapshot]=useState(null)
+  const [name,rename]=useState('')
+  const [decision,decide]=useState('')
   const [config,edit]=useState(blank)
   const [screen,go]=useState(initialTab==='speech'?'speech':'models')
   const [kind,select]=useState(initialTab==='video'?'video':'image')
@@ -27,7 +29,7 @@ export function ChannelPanel({tools,field:writeDraft,request,close,refresh,onAud
   const [search,query]=useState('')
   const [confirmClose,ask]=useState(false)
   const [checking,setChecking]=useState(false)
-  const changed=JSON.stringify(snapshot?.config||blank)!==JSON.stringify(config)
+  const changed=name!==(snapshot?.name||'')||JSON.stringify(snapshot?.config||blank)!==JSON.stringify(config)
   const connected=sameConnection(snapshot?.config,config)
   const canRead=connected&&snapshot?.ready
   const rows=config.models[kind]
@@ -46,17 +48,43 @@ export function ChannelPanel({tools,field:writeDraft,request,close,refresh,onAud
   useEffect(()=>{
     dialog.current.showModal()
     request('/settings').then(r=>{
-      setSnapshot(r);edit(r.config||blank)
+      receive(r)
       if(!r.config&&initialTab==='channels')go('connect')
     },()=>say('渠道读取失败，请检查插件版本'))
   },[request,initialTab])
+  function receive(r){
+    setSnapshot(r);rename(r.name||'');edit(r.config||blank)
+    index(null);suggest([]);setUnverified(0);query('');setVerify(null);ask(false);decide('')
+  }
+  async function inspect(id){
+    if(busy||changed)return
+    setBusy(true);say('')
+    try{
+      const r=await request('/settings?profile='+encodeURIComponent(id))
+      receive(r)
+      if(!r.config)go('connect')
+    }catch(e){say(e.message)}finally{setBusy(false)}
+  }
+  async function manage(action){
+    if(busy||!snapshot||changed)return
+    setBusy(true);say('')
+    try{
+      const r=await request('/save-settings',{id:snapshot.id,revision:snapshot.revision,action})
+      receive(r)
+      if(action==='activate'){
+        pick('')
+        await refresh(true)
+        say('已启用 '+r.name+'。提交前请核对模型与费用。')
+      }else say('已移除附加渠道。')
+    }catch(e){say(e.message)}finally{setBusy(false);decide('')}
+  }
   function dismiss(){
     if(busy)return
     if(changed&&!confirmClose){ask(true);return}
     dialog.current?.close()
     close()
   }
-  function navigate(target){go(target);say('');ask(false);setVerify(null)}
+  function navigate(target){decide('');go(target);say('');ask(false);setVerify(null)}
   function field(key,value){edit({...config,[key]:value});say('');ask(false)}
   function models(key,next){field('models',{...config.models,[key]:next})}
   function defaultModel(i){models(kind,[rows[i],...rows.filter((_,n)=>n!==i)])}
@@ -69,7 +97,7 @@ export function ChannelPanel({tools,field:writeDraft,request,close,refresh,onAud
     if(busy||!canRead)return
     setBusy(true);say('')
     try{
-      const {records,hidden,unverified,skipped,candidates}=await request('/model-catalog',{revision:snapshot.revision,id,filter})
+      const {records,hidden,unverified,skipped,candidates}=await request('/model-catalog',{revision:snapshot.revision,profile:snapshot.id,id,filter})
       suggest(candidates||[])
       if(!id)setUnverified(unverified)
       ask(false)
@@ -103,9 +131,9 @@ export function ChannelPanel({tools,field:writeDraft,request,close,refresh,onAud
     }
     setBusy(true)
     try{
-      const r=await request('/save-settings',{revision:snapshot.revision,config})
-      setSnapshot(r);edit(r.config);index(null);suggest([]);setUnverified(0);query('');pick('');ask(false)
-      await refresh()
+      const r=await request('/save-settings',{id:snapshot.id,name:name.trim(),revision:snapshot.revision,config})
+      receive(r)
+      if(r.id===r.active){pick('');await refresh()}
       if(r.ready)go('models')
       say(r.ready?'已保存。生成前请核对用量。':'已保存。请在宿主中配置专用环境变量后重启。')
     }catch(e){say(e.message)}finally{setBusy(false)}
@@ -131,7 +159,7 @@ export function ChannelPanel({tools,field:writeDraft,request,close,refresh,onAud
       <p>使用本机 CLI 登录订阅。独立登录目录和已授权的图片桥接服务可由宿主配置，重启后检测。登录状态不保证生图权限。</p></details>
   </section>
   const controlsDisabled=busy||!snapshot||snapshot.invalid
-  const saveDisabled=controlsDisabled||!changed||!priced||config.maxRunCny==null||config.maxRunCny<0||!config.baseUrl||!config.credentialEnv
+  const saveDisabled=controlsDisabled||!name.trim()||!changed||!priced||config.maxRunCny==null||config.maxRunCny<0||!config.baseUrl||!config.credentialEnv
   return <dialog ref={dialog} aria-label="生成设置" className="settings-panel" onCancel={e=>{e.preventDefault();dismiss()}}>
     <header className="config-head">
       <span><Icon name="settings" size={20}/></span><strong>生成设置</strong>
@@ -143,6 +171,24 @@ export function ChannelPanel({tools,field:writeDraft,request,close,refresh,onAud
         {localBox}
       </nav>
       <div className="config-body" key={screen}>
+      {snapshot&&!snapshot.invalid&&<>
+        <div className="profile-strip">
+          <select aria-label="管理渠道" disabled={busy||changed||!!verify} value={snapshot.id} onChange={e=>inspect(e.target.value)}>
+            {snapshot.profiles.map(p=><option key={p.id} value={p.id}>{p.name}{snapshot.active===p.id?' · 当前使用':''}</option>)}
+            {snapshot.id==='new'&&<option value="new">新渠道</option>}
+          </select>
+          {snapshot.id!=='new'&&<button disabled={busy||changed||!!verify} onClick={()=>inspect('new')}>＋ 添加渠道</button>}
+          {snapshot.id!==snapshot.active&&snapshot.id!=='new'&&<>
+            <button disabled={busy||changed||!snapshot.ready} onClick={()=>decide('activate')}>切换到此渠道</button>
+            {snapshot.id!=='primary'&&<button disabled={busy||changed} onClick={()=>decide('remove')}>移除渠道</button>}
+          </>}
+        </div>
+        {decision&&!changed?<div className="info-box">
+          {decision==='activate'?'将所有项目的自定义图片、视频和语音请求切换到「'+snapshot.name+'」。本地订阅不变，旧任务需切回原渠道取件。':'移除「'+snapshot.name+'」后，历史任务可能无法取件。环境变量与素材会保留。'}
+          <button disabled={busy} onClick={()=>decide('')}>取消</button>
+          <button disabled={busy} onClick={()=>manage(decision)}>{decision==='activate'?'确认切换':'确认移除'}</button>
+        </div>:snapshot.id!==snapshot.active&&<p>正在编辑其他渠道。当前仍使用「{snapshot.profiles.find(p=>p.id===snapshot.active)?.name}」。</p>}
+      </>}
       {screen==='models'?<>
         <div className="config-row"><h3>生成模型</h3>
           <button className="sync-models" disabled={!canRead||busy} onClick={()=>lookup()}>读取模型目录</button></div>
@@ -183,15 +229,17 @@ export function ChannelPanel({tools,field:writeDraft,request,close,refresh,onAud
         <h3>自定义渠道</h3>
         <p>只填写凭据变量名。保存连接后，在模型管理中读取该账号的目录。</p>
         <fieldset disabled={controlsDisabled} className="connection-form">
+          <label>渠道名称<input maxLength={32} placeholder="给这个渠道起个名字" value={name} onChange={e=>{rename(e.target.value);say('');ask(false)}}/></label>
           <label>接口基址<input type="url" placeholder="https://gateway.example.test/v1" value={config.baseUrl} onChange={e=>field('baseUrl',e.target.value.trim())}/></label>
           <label>凭据变量名<input value={config.credentialEnv} autoComplete="off" spellCheck={false} onChange={e=>field('credentialEnv',e.target.value.trim())}/></label>
+          {canRead&&<button onClick={()=>lookup()}>测试连接 · 读取模型目录</button>}
           <div><label>单次预算（元）<input type="number" min="0" step="0.01" placeholder="必填" value={config.maxRunCny??''} onChange={e=>field('maxRunCny',amount(e))}/></label>
           <label>最大并发数<input type="number" min="1" max="16" value={config.concurrency??''} onChange={e=>field('concurrency',amount(e))}/></label></div>
           <label>图片协议<select value={config.imageFormat} onChange={e=>field('imageFormat',e.target.value)}><option value="standard">标准文生图</option><option value="task-content">任务取件 · 单参考图</option></select></label>
           {config.imagePath!==endpoints.image&&<button onClick={()=>field('imagePath',endpoints.image)}>切换到标准图片生成路径</button>}
         </fieldset>
         <p>请使用 DSB_CANVAS_ 开头的专用变量。预算按你填写的单价估算，实扣以账单为准。</p>
-      </>:!snapshot?.ready||!active||changed?<><h3>语音合成</h3>
+      </>:snapshot&&snapshot.id!==snapshot.active?<p>请先切换到此渠道，或选择当前使用的渠道合成语音。</p>:!snapshot?.ready||!active||changed?<><h3>语音合成</h3>
         <p>请先添加通过核验的配音模型、保存单价并确认渠道凭据可用。</p>
         <button onClick={()=>{select('speech');navigate('models')}}>管理语音模型</button></>:
         <><h3>语音合成</h3>
@@ -199,10 +247,10 @@ export function ChannelPanel({tools,field:writeDraft,request,close,refresh,onAud
           <label>语音模型<select value={active.id} onChange={e=>{pick(e.target.value);setVoice('')}}>{speech.map(m=><option key={m.id}>{m.id}</option>)}</select></label>
           <label>音色 ID<input value={speechVoice} onChange={e=>setVoice(e.target.value)} placeholder="输入服务商音色 ID"/></label>
           <label>语速<select value={speed} onChange={e=>setSpeed(Number(e.target.value))}>{[0.8,0.9,1,1.1,1.2].map(n=><option key={n} value={n}>{n}×</option>)}</select></label>
-          <label>配音文案<textarea rows="5" maxLength={3000} value={line} onChange={e=>write(e.target.value)}/></label>
+          <label>配音文案<textarea rows="8" maxLength={3000} value={line} onChange={e=>write(e.target.value)}/></label>
         </fieldset>
         <p>{[...line].length} 字符 · 约 {Math.ceil([...line.trim()].length/(4*speed))} 秒（中文估算） · 预估 ¥{cost??'未知'} · MP3</p>
-        {verify?<><p>将向 {config.baseUrl} 发送以上文本并计费，请确认允许外发。</p>
+        {verify?<><p>将向 {snapshot.name}（{config.baseUrl}） 发送以上文本并计费，请确认允许外发。</p>
           <button disabled={busy} onClick={()=>setVerify(null)}>取消</button> <button className="primary" disabled={busy} onClick={create}>确认付费提交</button></>:
           <button className="primary" disabled={busy||!line.trim()||cost===null||!speechVoice.trim()} onClick={()=>{say('');setVerify(crypto.randomUUID())}}>合成语音</button>}</>}
       </div>

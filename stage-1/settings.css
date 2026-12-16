@@ -15,6 +15,9 @@
 .config-layout nav>button[aria-pressed=true]{background:#eae9ff;color:#4a41c2;font-weight:650}
 .local-box{border-top:1px solid var(--line);padding:14px 5px 0;margin-top:14px}
 .config-row{justify-content:space-between}
+.profile-strip{display:flex;align-items:center;gap:6px;flex-wrap:wrap;padding-bottom:12px;margin-bottom:12px;border-bottom:1px solid var(--line)}
+.profile-strip select{min-width:0;flex:1 1 150px;text-overflow:ellipsis}
+.settings-panel .profile-strip button{color:var(--indigo);background:var(--soft);border:0;padding-inline:9px}
 .settings-panel button.text-action,.settings-panel button.check-id{padding:0 2px;min-height:24px;color:#5650c6;font-size:12px;border:none;background:none}
 .account-line{padding:10px 0;overflow-wrap:anywhere}
 .account-line div,.model-entry div{min-width:0;display:grid;justify-items:start;gap:3px}

@@ -110,7 +110,7 @@ function scan(file) {
 }
 
 if (fs.existsSync(path.join(ROOT, '.git'))) {
-  const trackedLocal = execFileSync('git', ['ls-files', '-z', '--', 'config.local.json', ':(glob)**/config.local.json'],
+  const trackedLocal = execFileSync('git', ['ls-files', '-z', '--', 'config.local.json', ':(glob)**/config.local.json', ':(glob)**/config.local.json.*'],
     { cwd: ROOT, encoding: 'utf8' });
   for (const file of trackedLocal.split('\0').filter(Boolean)) problems.push({ file, rule: '私有渠道配置已被 Git 跟踪' });
 }

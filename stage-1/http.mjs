@@ -4,7 +4,7 @@ import { localRoutes } from './local-jobs.mjs'
 import { settingsRoutes } from './settings.mjs'
 import { createReadStream } from 'node:fs'
 import { Readable } from 'node:stream'
-import { loadChannel } from './channel.mjs'
+import { profiles } from './profiles.mjs'
 import { createGeneration, createSubmissionQueue } from './generation.mjs'
 import { createProvider } from './provider.mjs'
 import { archiveType, exportProject, importProject } from './project-archive.mjs'
@@ -59,7 +59,9 @@ async function mediaResponse(store, request) {
 
 export async function createStudioRoutes({ dataRoot, configFile, adapter, local }) {
   const catalog = createProjectCatalog(dataRoot)
-  let provider = adapter ?? createProvider({ channel: await loadChannel(configFile) })
+  const activeProfile = adapter ? null : (await profiles(configFile)).active
+  let provider = adapter ?? createProvider(activeProfile)
+  let channelName = activeProfile?.channel.state==='configured' ? activeProfile.name : undefined
   let submissions = createSubmissionQueue(provider.concurrency)
   const generations = new Map()
   const pending=new Set()
@@ -68,7 +70,7 @@ export async function createStudioRoutes({ dataRoot, configFile, adapter, local 
     const { key, projects, store } = project
     if (!generations.has(key)) generations.set(key, createGeneration(store, provider, submissions))
     const generation = generations.get(key)
-    const decorate = document => ({ ...jobs.decorate(document), backgroundRuns:document.runs.filter(r=>pending.has(r.id)).map(r=>r.id), projectKey: key, projects, recycled:project.recycled,
+    const decorate = document => ({ ...jobs.decorate(document), generation:{...document.generation,channelName}, backgroundRuns:document.runs.filter(r=>pending.has(r.id)).map(r=>r.id), projectKey: key, projects, recycled:project.recycled,
       project:{...document.project,name:projects.find(p=>p.key===key).name} })
     return { ...project, generation, decorate, view: document => decorate(generation.view(document)) }
   }
@@ -99,7 +101,8 @@ export async function createStudioRoutes({ dataRoot, configFile, adapter, local 
     return handle(request, attach(await catalog.open(key)))
   })
   const jobs = localRoutes({ route, projectRoute, readJson, json, dataRoot, local })
-  function updateProvider(channel) {
+  function updateProvider({channel,name}) {
+    channelName = channel.state==='configured' ? name : undefined
     provider = createProvider({ channel })
     submissions = createSubmissionQueue(provider.concurrency)
     generations.clear()
