@@ -3,6 +3,7 @@ import { createReadStream, createWriteStream } from 'node:fs'
 import { mkdir, lstat, realpath } from 'node:fs/promises'
 import { pipeline } from 'node:stream/promises'
 import { join } from 'node:path'
+import { validPng } from './provider.mjs'
 import { exportProject } from './project-archive.mjs'
 import { failure, sniff } from './store.mjs'
 
@@ -33,6 +34,21 @@ async function persist(root, name, stream, expected, digest) {
 
 export function exportRoutes({ projectRoute, dataRoot, boundedRead, json }) {
   return [
+    projectRoute('POST','/save-sheet',async(req,{store})=>{
+      const query=new URL(req.url).searchParams
+      const doc=await store.read()
+      const pages=doc.graph.draft.sheets||[]
+      const index=pages.findIndex(s=>s.id===query.get('id'))
+      const sheet=pages[index]
+      if(!sheet||doc.graph.headRevisionId!==query.get('revision'))throw failure(409,'画板已变化，请重新保存后导出')
+      if(req.headers.get('content-type')!=='image/png')throw failure(415,'请导出 PNG')
+      const bytes=await boundedRead(req,72*1024*1024)
+      if(!validPng(bytes)||bytes.readUInt32BE(16)!==sheet.width||bytes.readUInt32BE(20)!==sheet.height)
+        throw failure(400,'导出图像尺寸或格式有误')
+      const label=sheet.name.replace(/[^a-zA-Z0-9_一-龥-]/gu,'_').slice(0,36)||'artboard'
+      const name='sheet-'+String(index+1).padStart(2,'0')+'-'+label+'-'+randomUUID().slice(0,12)+'.png'
+      return json(await persist(dataRoot,name,[bytes],bytes.length))
+    }),
     projectRoute('POST','/save-media',async (req,{store}) => {
       const query = new URL(req.url).searchParams
       const {version,filePath} = await store.getMedia(query.get('id'))

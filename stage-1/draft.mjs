@@ -29,6 +29,7 @@ export function restore(doc,d){
     choice:t.choice==='channel'||typeof t.choice==='string'&&/^local:[^\s]{1,200}$/.test(t.choice)?t.choice:t.choice?'unavailable':'',
     fold:t.fold===true,line:text(t.line,3000),speed:pick(t.speed,[1,0.8,0.9,1.1,1.2]),voice:text(t.voice,160),
     model:validModelId(t.model)?t.model:''}
+  if(t.mask?.base===tools.imageRefs[0]&&images.has(t.mask?.id))tools.mask={base:t.mask.base,id:t.mask.id}
   if(doc.generation&&tools.choice==='channel'&&d.connection&&d.connection!==doc.generation.configurationId)tools.choice='unavailable'
   return {schema:1,id:d.id,key:d.key,stamp:d.stamp,connection:typeof d.connection==='string'?d.connection.slice(0,128):null,seq:d.seq,
     mode:pick(d.mode,['image','video']),flow:d.flow===true,tools,

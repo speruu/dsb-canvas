@@ -38,7 +38,7 @@ export function funding(graph, { available, models, concurrency, maxRunCny }) {
     const count=node.creation?.reference?1+(node.creation.extraRefs?.length||0):linked?1:0
     const issue=node.kind==='video'
       ?videoProblem(prices[index],node.params,count,node.creation?.referenceMode??(linked?'first':undefined))
-      :imageProblem(prices[index],node.params,count)
+      :imageProblem(prices[index],node.params,count,node.creation?.maskId)
     if(issue)return {paidNodes,eligible,issue}
   }
   const costs = paidNodes.map((node, index) => estimatedCents(node.kind, node.params, prices[index].cnyPerUnit))

@@ -38,7 +38,7 @@ export function enabledModels(channel) {
   return Object.fromEntries(kinds.map(kind=>[kind,channel.models[kind].filter(row=>
     validModelId(row.id) && allowedRoute(kind,row.endpoint) &&
     (kind!=='image'||channel.imagePath===endpoints.image)
-  ).map(({id,cnyPerUnit,endpoint,limits})=>({id,cnyPerUnit,...(limits&&endpoint===endpoints[kind]?{limits}:{}),...(endpoint===imageField?{field:imageProfile(id)}:endpoint===native[kind]?{native:true}:{})}))]))
+  ).map(({id,cnyPerUnit,endpoint,limits,edit})=>({id,cnyPerUnit,...(kind==='image'&&endpoint===endpoints.image&&edit?{edit}:{}),...(limits&&endpoint===endpoints[kind]?{limits}:{}),...(endpoint===imageField?{field:imageProfile(id)}:endpoint===native[kind]?{native:true}:{})}))]))
 }
 
 export function sameConnection(a,b) {
@@ -52,7 +52,14 @@ export function imageProfile(id){
 }
 export const verifiedEndpoint=(row,kind)=>kind==='image'&&row?.native===imageField?imageField:
   row?.native===native[kind]&&native[kind]?native[kind]:endpoints[kind]
-export function imageProblem(model,params,n){
+export function imageProblem(model,params,n,mask=false){
+  if(mask&&(!model?.edit?.mask||!n))return '此模型未核验蒙版编辑，或缺少底图'
+  if(n&&model?.edit){
+    if(n>model.edit.maxRefs)return '已超过编辑接口参考图上限'
+    if(!model.edit.sizes.includes(params.size))return '编辑接口支持尺寸 '+model.edit.sizes.join('、')
+    if((params.count??1)!==1)return '编辑接口每次输出一张，请调整张数'
+    return null
+  }
   if(model?.field){
     if(!model.field.sizes.includes(params.size))return '请重新选择当前模型支持的原生尺寸'
     if(n>model.field.maxRefs)return '参考图数量超过模型上限'
@@ -89,14 +96,15 @@ export function cleanLimits(kind,limits){
   const entries=Object.entries(supported[kind]||{}).filter(([key])=>Array.isArray(limits?.[key]))
   return entries.length?Object.fromEntries(entries.map(([key,values])=>[key,values.filter(v=>limits[key].includes(v))])):undefined
 }
-export function controlsFor(kind,model){
+export function controlsFor(kind,model,hasRef=false){
+  if(kind==='image'&&hasRef&&model?.edit)return {size:model.edit.sizes,count:[1]}
   if(kind==='image'&&model?.field)return {size:model.field.sizes,count:[1]}
   if(kind==='image'&&model?.native)return {size:nativeRatios.map(([,v])=>v),count:[1]}
   return {...supported[kind],...model?.limits}
 }
-export function fitParams(kind,model,params){
+export function fitParams(kind,model,params,hasRef=false){
   const next={...params}
-  for(const [key,list] of Object.entries(controlsFor(kind,model))){
+  for(const [key,list] of Object.entries(controlsFor(kind,model,hasRef))){
     if(!list.includes(params[key])&&list.length)next[key]=list[0]
   }
   return next
@@ -108,4 +116,48 @@ export function videoProblem(model,params,n,mode){
   if((n||mode)&&(!model?.native||!validFrames(mode,n)))return '当前视频模型或参考图组合不支持此模式'
   return null
 }
+
+// Only a model-bound POST with a declared wire format can opt into editing.
+export function editEvidence(records,id){
+  for(const item of records){
+    if(item?.method!=='POST'||!['/v1/images/edits','/images/edits','images/edits'].includes(item.endpoint??item.path))continue
+    if((item.model&&item.model!==id)||(item.model_id&&item.model_id!==id))continue
+    const formats=item.requestBody?.content
+    for(const [mime,wire] of [['application/json','json'],['multipart/form-data','multipart']]){
+      const schema=formats?.[mime]?.schema??(item.content_type===mime?item.request_schema:null)
+      const p=schema?.properties
+      if(!p?.prompt||!p.model||!p.size||p.model.enum&&(!Array.isArray(p.model.enum)||!p.model.enum.includes(id)))continue
+      if(p.size.enum&&!Array.isArray(p.size.enum)||schema.required&&!Array.isArray(schema.required))continue
+      if(p.model.const!==undefined&&p.model.const!==id)continue
+      const json=wire==='json',image=json?p.images:p.image
+      const list=image?.type==='array'
+      if(json?(!list||!image.items?.properties?.image_url):(list?image.items:image)?.format!=='binary')continue
+      if(schema.required?.some(k=>!['prompt','model','size',json?'images':'image'].includes(k)))continue
+      if(list&&(image.minItems>1||image.maxItems<1))continue
+      const sizes=supported.image.size.filter(s=>(!p.size.enum||p.size.enum.includes(s))&&(!p.size.const||p.size.const===s))
+      if(!sizes.length)continue
+      const maxRefs=list&&Number.isInteger(image.maxItems)?Math.min(image.maxItems,5):1
+      return {wire,maxRefs,sizes,mask:json?!!p.mask?.properties?.image_url:p.mask?.format==='binary'}
+    }
+  }
+}
+export function cleanEdit(spec){
+  if(!spec||!['json','multipart'].includes(spec.wire)||!Number.isInteger(spec.maxRefs)||spec.maxRefs<1||spec.maxRefs>5)return
+  const sizes=supported.image.size.filter(s=>Array.isArray(spec.sizes)&&spec.sizes.includes(s))
+  if(sizes.length)return {wire:spec.wire,maxRefs:spec.maxRefs,sizes,mask:spec.mask===true}
+}
+
+// Shared by the dock, workflow and confirmation checks. A bridge has its own billing.
+export function ability(kind,model,standard=false){
+  if(!model)return {maxRefs:0,mask:false,billing:'待核验'}
+  const local=typeof model.available==='boolean'
+  const maxRefs=local?(model.available?model.maxRefs:0):kind==='image'?
+    model.field?.maxRefs??model.edit?.maxRefs??(model.native?5:standard?1:0):kind==='video'&&model.native?5:0
+  const mask=kind==='image'&&!local&&model.edit?.mask===true
+  const billing=local?(model.bridge?'桥接服务计费':'订阅额度'):({image:'按张',video:'按秒',speech:'按千字符'})[kind]
+  const input=kind==='speech'?'文本配音':kind==='video'?(maxRefs?'文生视频 · 首帧 · 首尾帧 · 多图参考':'文生视频'):
+    '文生图'+(maxRefs?' · 最多参考 '+maxRefs+' 张':'')+(mask?' · 蒙版编辑':'')
+  return {maxRefs,mask,billing,input,options:local?{count:[1]}:controlsFor(kind,model)}
+}
+
 export const ratioForSize=size=>nativeRatios.find(([,v])=>v===size)?.[0]

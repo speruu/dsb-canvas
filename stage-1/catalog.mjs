@@ -1,5 +1,5 @@
 import {revisionTier} from './image-revisions.mjs'
-import { endpointKinds, imageField, native, schemaLimits } from './capabilities.mjs'
+import { endpointKinds, imageField, native, schemaLimits, editEvidence } from './capabilities.mjs'
 import { validModelId } from './model.mjs'
 import { failure } from './store.mjs'
 
@@ -51,6 +51,10 @@ export async function readCatalog(baseUrl, credential, id, transport=globalThis.
       if(listed.outputs?.includes('video') && supports('/v1/content_generation/tasks') &&
           kinds.includes('video') && info.some(item=>item.method==='POST'&&item.endpoint==='/v1/content_generation/tasks'&&
             item.wire_endpoint==='content_generation.create_task'))row.native=native.video
+    }
+    if(!row.native&&listed?.id===id&&kinds.includes('image')&&(data.model===id||info?.id===id||data.id===id)){
+      const edit=editEvidence(Array.isArray(info)?info:Array.isArray(info?.endpoints)?info.endpoints:[],id)
+      if(edit)row.edit=edit
     }
     if(kinds.length===1&&!row.native){
       const limits=schemaLimits(kinds[0],Array.isArray(info)?info:Array.isArray(info?.endpoints)?info.endpoints:[info])

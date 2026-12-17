@@ -1,9 +1,11 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { fitParams, imageProblem, videoProblem } from './capabilities.mjs'
+import { MaskEditor } from './mask-editor.jsx'
+import { ability, fitParams, imageProblem, videoProblem } from './capabilities.mjs'
 import { ParameterControls, quote } from './creator.jsx'
 import { modelFor, validFrames } from './model.mjs'
 
 const marks = {
+  artboard:'M6 2v20M18 2v20M2 6h20M2 18h20M9 14l3-4 3 4z',
   panel:'M3 4h18v16H3zM15 4v16M18 8v1M18 12v1',
   check:'m5 12 4 4 10-10',
   logo:'M3 9 12 4l9 5-9 5zM3 13l9 5 9-5M3 17l9 5 9-5',
@@ -147,7 +149,21 @@ export function QuickDock({generating,tools,field,project,request,versions,url,l
     resize.observe(el)
     return ()=>{resize.disconnect();canvas.style.removeProperty('--dock-height')}
   },[])
-  const [refs,setRefs]=mode==='video'?[videoRefs,setVideos]:[imageRefs,setImages]
+  const refs=mode==='video'?videoRefs:imageRefs
+  const [painting,paint]=useState(false)
+  const mask=mode==='image'&&tools.mask?.base===refs[0]?tools.mask:null
+  function setRefs(next){
+    if(mode==='video')return setVideos(next)
+    if(tools.mask?.base!==next[0])field('mask',null)
+    setImages(next)
+  }
+  async function useMask(blob){
+    const payload=await request('/upload?name='+encodeURIComponent('局部蒙版.png'),undefined,
+      {method:'POST',headers:{'content-type':'application/octet-stream'},body:blob})
+    refresh(payload.document)
+    field('mask',{base:refs[0],id:payload.versionId})
+    paint(false)
+  }
   const [expanded,expand]=useState(false)
   const [menu,pick]=useState(false)
   const [inspire,toggleIdeas]=useState(false)
@@ -179,15 +195,17 @@ export function QuickDock({generating,tools,field,project,request,versions,url,l
   useLayoutEffect(()=>{
     if(!channelReady||!model)return
     const current=form[kind]
-    if(!current.modelId){
-      const next=fitParams(kind,model,{...current,modelId:model.id})
+    if(!current.modelId||model.edit){
+      const next=fitParams(kind,model,{...current,modelId:model.id},!!refs.length)
+      if(current.modelId===next.modelId&&current.size===next.size&&current.count===next.count)return
       setForm(old=>({...old,[kind]:next}))
     }
-  },[channelReady,model,kind,form])
+  },[channelReady,model,kind,form,refs.length])
   const usable=versions.filter(v=>v.kind==='image' && !!v.sha256 && v.byteLength<=7*1024*1024)
   const videoInput=kind==='video'&&model?.native
+  const caps=ability(kind,local?provider:model,project.generation.standardReferences??project.generation.imageReferences)
   const max=local?provider.maxRefs:!ready?0:kind==='video'?videoInput?({first:1,pair:2,multi:5}[videoMode]||0):0:
-    model.field?model.field.maxRefs:model.native?5:(project.generation.standardReferences??project.generation.imageReferences)?1:0
+    caps.maxRefs
   const frameLabel=i=>videoInput&&['first','pair'].includes(videoMode)?(i?'尾帧':'首帧'):'参考图 '+(i+1)
   const disabled=busy||reading
   const [cleared,rememberClear]=useState(null)
@@ -204,15 +222,16 @@ export function QuickDock({generating,tools,field,project,request,versions,url,l
     if(disabled||generating)return
     if(!ready){settings(kind);return}
     if(kind==='video'&&!videoInput&&refs.length){warn('当前模型不支持参考图，请先移除参考图或切换模型');return}
+    if(mask&&!caps.mask){warn('当前来源不支持局部蒙版，请先移除蒙版或选择已核验的编辑模型');return}
     if(!prompt.trim()){text.current?.focus();return}
     if(videoInput&&videoMode!=='text'&&!validFrames(videoMode,refs.length)){warn(videoMode==='pair'?'请依次添加首帧和尾帧':'请先添加参考图');return}
     if(model?.field&&refs.reduce((s,id)=>s+4*Math.ceil((usable.find(v=>v.id===id)?.byteLength||0)/3),0)>32*1024*1024-32768){warn('参考图编码后超过 32 MiB，请减少图片或压缩后重试');return}
     if(refs.some(id=>!usable.some(v=>v.id===id))){warn('参考图不可用，请重新选择');return}
     if(refs.length>max){warn('请先移除超出当前渠道限制的参考图');return}
-    const issue=!local&&(kind==='image'?imageProblem(model,form.image,refs.length):
+    const issue=!local&&(kind==='image'?imageProblem(model,form.image,refs.length,mask):
       videoProblem(model,form.video,refs.length,videoMode==='text'?undefined:videoMode))
     if(issue){warn(issue);return}
-    execute({mode:local?'subscription':mode,provider:local?provider:null,kind,params:local?{size:'1024x1024',count:1}:form[kind],prompt:prompt.trim(),refs,referenceMode:videoInput&&videoMode!=='text'?videoMode:undefined,ratio})
+    execute({mode:local?'subscription':mode,provider:local?provider:null,kind,params:local?{size:'1024x1024',count:1}:form[kind],prompt:prompt.trim(),refs,maskId:mask?.id,referenceMode:videoInput&&videoMode!=='text'?videoMode:undefined,ratio})
   }
   async function upload(list){
     if(!list.length)return
@@ -270,15 +289,24 @@ export function QuickDock({generating,tools,field,project,request,versions,url,l
         <button type="button" aria-expanded={expanded} onClick={()=>{expand(!expanded);text.current?.focus()}}>{expanded?'缩小':'展开'}文案</button>
         <small>{prompt.length} / 4000</small>
       {prompt||refs.length?<button type="button" className="dock-reset" aria-label="清空文案和参考图" title="仅清空当前文案与参考图，保留节点和素材" disabled={disabled} onClick={()=>{
-        rememberClear({prompt,refs,kind,source,model:model?.id,videoMode})
+        rememberClear({prompt,refs,mask,kind,source,model:model?.id,videoMode})
         setPrompt('');setRefs([]);warn('');pick(false);toggleIdeas(false);text.current?.focus()
       }}><Icon name="trash" size={14}/>清空</button>:cleared&&<button type="button" className="dock-reset" aria-label="撤销清空" disabled={disabled} onClick={()=>{
-        setPrompt(cleared.prompt);setRefs(cleared.refs);rememberClear(null);text.current?.focus()
+        setPrompt(cleared.prompt);setRefs(cleared.refs);if(cleared.mask)field('mask',cleared.mask);rememberClear(null);text.current?.focus()
       }}>撤销清空</button>}
       </div>
     </div>
     {refs.length>0&&<div className="q-refs">{refs.map((id,i)=><button key={id} disabled={disabled} onClick={()=>{setRefs(refs.filter(r=>r!==id));warn('')}} title={'移除'+frameLabel(i)}>
     <img src={url({id})} alt={frameLabel(i)}/><span>×</span></button>)}{refs.length>1&&<button type="button" className="swap-frames" disabled={disabled} onClick={()=>setRefs([...refs].reverse())}>{videoInput&&videoMode==='pair'?'互换首尾':'反转顺序'}</button>}<small>{refs.length} / {max} 张参考图</small></div>}
+    {kind==='image'&&!!refs.length&&(mask||caps.mask)&&<div className="q-refs">
+      {caps.mask&&<button className="mask-link" disabled={disabled} onClick={()=>{
+        if(versions.find(v=>v.id===refs[0])?.mediaType!=='image/png'){warn('请先将底图通过「编辑图片」另存为 PNG，再作为首张参考');return}
+        warn('');paint(true)
+      }}>{mask?'重新绘制':'局部重绘'}</button>}
+      {mask&&<button className="mask-link" disabled={disabled} onClick={()=>field('mask',null)}>移除蒙版</button>}
+      <small>{mask?'已绑定首图 · 提交会发送蒙版':'以第一张 PNG 为底图'} · 编辑仅输出 1 张</small>
+    </div>}
+    {painting&&<MaskEditor src={url({id:refs[0]})} close={()=>paint(false)} save={useMask}/>}
     {kind==='image'&&ready&&!max&&!local&&<small className="source-caption">未核验参考图协议，仅可文生图。可在「模型与接口」中重新核验。</small>}
     {model?.field&&<small className="source-caption">可拖入或粘贴参考图 · 按添加顺序发送 · 在描述中指定画幅</small>}
     {warning&&<small className="warn" role="alert">{warning}</small>}
@@ -299,7 +327,7 @@ export function QuickDock({generating,tools,field,project,request,versions,url,l
         {ratios.map(r=><option key={r} value={r}>{r}</option>)}</select>
         <small className="source-caption"><i/>{provider.bridge?'费用以桥接服务为准':'使用订阅额度'}</small>
         <small className="resolution-info">原生尺寸随模型 · 可放大导出</small></>:channelReady?
-        <ParameterControls kind={kind} area="快捷" params={form[kind]} models={models[kind]} onParam={(k,v)=>{
+        <ParameterControls kind={kind} area="快捷" hasRef={!!refs.length} params={form[kind]} models={models[kind]} onParam={(k,v)=>{
           warn('')
           if(k==='modelId'){
             pick(false)
@@ -309,7 +337,7 @@ export function QuickDock({generating,tools,field,project,request,versions,url,l
             }
           }
           const next={...form[kind],[k]:v}
-          setForm({...form,[kind]:k==='modelId'?fitParams(kind,modelFor(models,kind,next),{...next,...(kind==='image'?{count:1}:{})}):next})
+          setForm({...form,[kind]:k==='modelId'?fitParams(kind,modelFor(models,kind,next),{...next,...(kind==='image'?{count:1}:{})},!!refs.length):next})
         }} disabled={disabled}/>:
         <small>{kind==='video'?'连接视频服务后即可生成':status.checking?'正在检测图片来源':first?'请重新选择图片来源':'未连接 · 可导入素材并编辑'}</small>}
       <button type="button" disabled={disabled||generating||(kind==='image'&&status.checking)||(ready&&!prompt.trim())} className="create-now" onClick={submit}>

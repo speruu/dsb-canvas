@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 import { writeFile, readFile } from 'node:fs/promises'
+import { build } from 'esbuild'
 import { chromium } from 'playwright-core'
 import { startDevServer } from './dev.mjs'
 import { fixtureChannel, dataRoot } from './fixtures.mjs'
@@ -19,7 +20,10 @@ globalThis.fetch=async(url,init)=>{
   assert.equal(init.headers.authorization,'Bearer '+credential)
   if(url===initial.baseUrl+'/models/reasoning/endpoints')return Response.json({endpoints:['/v1/responses']})
   if(url===initial.baseUrl+'/models/studio-photo/endpoints')
-    return Response.json({model:'studio-photo',endpoints:['/v1/images/generations']})
+    return Response.json({model:'studio-photo',endpoints:['/v1/images/generations',{
+      method:'POST',endpoint:'/v1/images/edits',content_type:'multipart/form-data',
+      request_schema:{properties:{prompt:{},model:{},size:{},image:{type:'array',items:{format:'binary'},maxItems:2},mask:{format:'binary'}}}
+    }]})
   assert.equal(url,initial.baseUrl+'/models')
   return Response.json({data:[
     {id:'studio-photo'},{id:'render-pro',endpoints:[{path:'/v1/images/generations',method:'POST'}]},
@@ -38,10 +42,24 @@ try{
   const panel=page.locator('.settings-panel')
   const tabs=page.locator('.kind-switch button')
   const choices=()=>panel.locator('.choices button span').allTextContents()
+  // Exercise the desktop-only catalog against a synthetic host on loopback.
+  const desktop=await build({stdin:{contents:`import {mountStudio} from './mount.jsx'
+      mountStudio(document.getElementById('design-studio-app'),{desktop:true})`,resolveDir:import.meta.dirname},
+    bundle:true,write:false,format:'esm',jsx:'automatic',loader:{'.css':'text'},minify:true})
+  await page.route('**/board.mjs',route=>route.fulfill({contentType:'text/javascript',body:desktop.outputFiles[0].text}))
+  const hostReads=[]
+  await page.route('**/api/bot',route=>{
+    hostReads.push(route.request().postDataJSON())
+    return route.fulfill({json:{ok:true,value:{detected:[{name:'StudioCLI',signedIn:true,route:'local-studio',path:'private-data'}]}}})
+  })
   await page.goto(server.url)
   await button('生成设置').click()
   await button('待核验 · 检查接口').waitFor()
   assert.equal(await panel.locator('.account-line').count(),2)
+  await panel.locator('.host-cli summary').click()
+  await panel.getByText('StudioCLI · 已登录 · 生图待核验').waitFor()
+  assert.ok(!(await panel.innerText()).includes('private-data'))
+  await panel.locator('.host-cli summary').click()
   await button('服务连接').click()
   assert.equal(await page.getByLabel('接口基址').inputValue(),initial.baseUrl)
   await button('模型管理').click()
@@ -77,6 +95,11 @@ try{
   await panel.waitFor({state:'detached'})
   const saved=await readFile(configFile,'utf8')
   assert.ok(!saved.includes(credential))
+  assert.ok(!saved.includes('StudioCLI'))
+  const spec=JSON.parse(saved).models.image[1].edit
+  assert.equal(spec.mask,true)
+  assert.equal(spec.maxRefs,2)
+  assert.equal(spec.wire,'multipart')
   assert.deepEqual(JSON.parse(saved).models.image.map(m=>[m.id,m.cnyPerUnit]),[['render-pro',2],['studio-photo',1]])
   await page.getByLabel('图片来源').selectOption('channel')
   const models=page.getByLabel('快捷模型')
@@ -106,6 +129,8 @@ try{
     assert.equal(await readFile(configFile,'utf8'),saved)
   }finally{delete process.env[extraEnv]}
   assert.equal(calls.length,4)
+  assert.ok(hostReads.length>=2)
+  for(const data of hostReads)assert.deepEqual(data,{endpoint:'local-agents',payload:{}})
   assert.deepEqual(errors,[])
   console.log('PASS model setup, legacy verification, filtered pickers and responsive layout')
 }finally{

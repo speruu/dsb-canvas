@@ -4,6 +4,8 @@
 
 **[Download v0.6.7](https://github.com/speruu/dsb-canvas/releases/download/v0.6.7/dsb-canvas-0.6.7.tgz)** · [Release notes and checksum](https://github.com/speruu/dsb-canvas/releases/tag/v0.6.7) · [中文](README.md) · [Roadmap](ROADMAP.md)
 
+**0.7.0 test build** adds artboards, batch PNG export, read-only DS Bot CLI status and masked edits for verified image providers. Build it from source. The download above still points to the 0.6.7 release.
+
 ![Four imported fragrance illustrations side by side with a shared creative brief](docs/assets/canvas.png)
 
 *These screenshots show the Chinese interface in an isolated 0.6.7 demo project. The product illustrations were imported. No generation service was used.*
@@ -37,7 +39,7 @@ Crop freely or use a preset ratio, rotate by 90° in either direction, or flip h
 
 ![Square crop handles and save-as-copy controls](docs/assets/edit.png)
 
-Open the asset library to preview or export an original file. You can also resample an image to a PNG with a 2000, 2560 or 4096 pixel long edge. This does not increase native detail. Grid layouts organize nodes. Composite export is still planned.
+Open the asset library to preview or export an original file. You can also resample an image to a PNG with a 2000, 2560 or 4096 pixel long edge. This does not increase native detail. In 0.7.0, select images and text, open **画板排版** in the left toolbar, adjust layers and typography, then export one or all artboards as PNGs.
 
 ![Asset library with previews and export controls for each version](docs/assets/detail.png)
 

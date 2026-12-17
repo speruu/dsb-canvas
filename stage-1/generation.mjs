@@ -1,5 +1,6 @@
 import { imageProblem } from './capabilities.mjs'
-import { randomUUID } from 'node:crypto'
+import { validateMask } from './mask.mjs'
+import { createHash, randomUUID } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import { checkStructure, creationInputs, graphForRun, isCreative, modelFor, nodeIssues, orderGraph, uuid } from './model.mjs'
 import { funding } from './budget.mjs'
@@ -200,6 +201,7 @@ export function createGeneration(store, adapter, withSubmitSlot = createSubmissi
 
   async function submit(runId, node, step, inputs) {
     const references=[]
+    let mask
     if (inputs.reference) {
       try {
         for(const id of [inputs.reference.assetVersionId,...(node.creation?.extraRefs||[])]){
@@ -207,7 +209,14 @@ export function createGeneration(store, adapter, withSubmitSlot = createSubmissi
         if (version.kind !== 'image' || version.byteLength > maxImageReferenceBytes) throw failure(400, '参考图超过传输限制')
         const bytes = await readFile(filePath)
         if (!bytes.length || bytes.length > maxImageReferenceBytes) throw failure(400, '参考图超过传输限制')
+        if(createHash('sha256').update(bytes).digest('hex')!==version.sha256)throw failure(409,'参考图已变化')
         references.push({ mediaType: version.mediaType, bytes })
+        }
+        if(node.creation?.maskId){
+          const {version,filePath}=await store.getMedia(node.creation.maskId)
+          mask=await readFile(filePath)
+          if(createHash('sha256').update(mask).digest('hex')!==version.sha256)throw failure(409,'蒙版已变化')
+          validateMask(references[0].bytes,mask)
         }
       } catch {
         await patchStep(runId, step.id, next => {
@@ -243,7 +252,7 @@ export function createGeneration(store, adapter, withSubmitSlot = createSubmissi
       try {
         receipt = node.kind === 'image'
           ? await adapter.submitImage({ model: step.execution.model, prompt: inputs.prompt.text,
-            size: node.params.size, count: node.params.count ?? 1, reference:references[0],references })
+            size: node.params.size, count: node.params.count ?? 1, reference:references[0],references,...(mask?{mask}:{}) })
           : { taskId: await adapter.submitVideo({ ...node.params, references, referenceMode:node.creation?.referenceMode??(inputs.reference&&!node.creation?'first':undefined), model: step.execution.model, prompt: inputs.prompt.text }), indexes: [0] }
       } catch {
         await patchStep(runId, step.id, next => { next.execution.phase = 'submission_unknown' })
@@ -340,14 +349,16 @@ export function createGeneration(store, adapter, withSubmitSlot = createSubmissi
           const model=modelFor(adapter.models,node.kind,node.params)
           if(node.kind==='image'){
             const ids=node.creation?.reference?[node.creation.reference.assetVersionId,...(node.creation.extraRefs||[])]:[]
-            const issue=imageProblem(model,node.params,ids.length)
+            const linked=graph.edges.some(e=>e.target.nodeId===node.id&&e.target.portId==='reference')
+            const issue=imageProblem(model,node.params,ids.length||(linked?1:0),node.creation?.maskId)
             if(issue)throw failure(400,issue)
-            if(model?.field&&ids.reduce((n,id)=>n+4*Math.ceil((document.assetVersions.find(v=>v.id===id)?.byteLength||0)/3),0)>32*1024*1024-32768)
+            if(node.creation?.maskId)ids.push(node.creation.maskId)
+            if((model?.field||model?.native||model?.edit?.wire==='json')&&ids.reduce((n,id)=>n+4*Math.ceil((document.assetVersions.find(v=>v.id===id)?.byteLength||0)/3),0)>32*1024*1024-32768)
               throw failure(413,'参考图编码后超过请求上限，请减少图片或压缩后重试')
           }
-          if(!model?.field&&!model?.native && (node.creation?.extraRefs?.length||node.creation?.referenceMode))
+          if(!model?.field&&!model?.native&&!model?.edit && (node.creation?.extraRefs?.length||node.creation?.referenceMode))
             throw failure(400,'模型不支持当前参考模式，请重新选择')
-          if(!model?.field&&!model?.native && node.kind==='image' && adapter.standardReferences===false &&
+          if(!model?.field&&!model?.native&&!model?.edit && node.kind==='image' && adapter.standardReferences===false &&
              (node.creation?.reference||graph.edges.some(e=>e.target.nodeId===node.id&&e.target.portId==='reference')))
             throw failure(400,'当前图片协议未开放参考图，请移除参考或更换渠道配置')
         }

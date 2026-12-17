@@ -2,6 +2,10 @@
 
 本版的正式图片订阅适配器为 Codex。渠道的按量付费接口与用户已购买的本地订阅是两种不同来源。接入其他提供方前，先确认其公开接口允许在本地使用订阅额度生成图片。只能聊天、仅能读图或要求单独付费的接口不能标成订阅生图。
 
+## DS Bot 只读状态
+
+桌面设置页的 `stage-1/host-agents.mjs` 通过同源 `POST /api/bot` 仅查询 `{"endpoint":"local-agents","payload":{}}`。依据为 [DS Bot 0.4.12 的宿主通道](https://github.com/Fei-Craft/DS-Bot/blob/v0.4.12/ds-bot/src/host/channel.js)。显示检测项名称、登录状态、编号配置和自定义项数量。禁止持久化响应、执行返回的命令、自动切换来源或把登录状态当作生图权限。独立开发版不查询该接口。
+
 ## 接口与边界
 
 `stage-1/local-jobs.mjs` 的 `localRoutes` 接收宿主注册的适配器数组。当前构建只默认注册 `nativeImage`。实现通过代码审核后在宿主内注册，前端只传来源 ID。不要向用户开放任意可执行路径、命令模板、会话文件或密钥输入框。

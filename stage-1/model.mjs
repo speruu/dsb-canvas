@@ -1,3 +1,4 @@
+import { validSheets } from './sheets.mjs'
 const imageSizes = ['1024x1024', '1536x1024', '1024x1536']
 // Preserve legacy size values for saved native-image drafts.
 export const nativeRatios=[['1:1',imageSizes[0]],['3:2',imageSizes[1]],['2:3',imageSizes[2]],
@@ -92,6 +93,7 @@ export function orderGraph(graph) {
 
 export function checkStructure(graph, versions) {
   if (!record(graph) || !Array.isArray(graph.nodes) || !Array.isArray(graph.edges)) return '图结构不合法'
+  if(!validSheets(graph.sheets,versions))return '画板尺寸、图层内容或素材引用无效'
   if (graph.nodes.length > 300 || graph.edges.length > 600) return '本阶段上限：300 个节点、600 条连线'
   const nodes = new Map()
   for (const node of graph.nodes) {
@@ -103,6 +105,9 @@ export function checkStructure(graph, versions) {
     if (node.creation !== undefined &&
         (!isCreative(node) || !record(node.creation) || typeof node.creation.prompt !== 'string' ||
          node.creation.prompt.length > 4000 || !validReferenceShape(node.creation.reference) ||
+         (node.creation.maskId!==undefined&&(node.kind!=='image'||!uuid(node.creation.maskId)||!node.creation.reference?.assetVersionId||
+           !versions.some(v=>v.id===node.creation.maskId&&v.mediaType==='image/png'&&v.byteLength<=4*1024*1024&&v.sha256)||
+           !versions.some(v=>v.id===node.creation.reference.assetVersionId&&v.mediaType==='image/png')))||
          (node.creation.extraRefs!==undefined&&(!node.creation.reference||!Array.isArray(node.creation.extraRefs)||
            node.creation.extraRefs.length>(node.kind==='image'&&['1K','1.5K','2K'].includes(node.params.size)?9:4)||!node.creation.extraRefs.every(uuid))) ||
          (node.creation.referenceMode!==undefined&&(node.kind!=='video'||!node.creation.reference||
@@ -180,6 +185,7 @@ export function nodeIssues(graph, versions, referenceGraph = graph) {
 
 export function writeCreation(graph, nodeId, creation) {
   return {
+    ...graph,
     nodes: graph.nodes.map(node => node.id === nodeId ? { ...node, creation } : node),
     edges: graph.edges.filter(edge => edge.target.nodeId !== nodeId || !['prompt', 'reference'].includes(edge.target.portId)),
   }
@@ -221,6 +227,7 @@ export function removeSelection(graph, selectedNodes, selectedEdges) {
   const edges = new Set(selectedEdges)
   const byId = new Map(graph.nodes.map(node => [node.id, node]))
   return {
+    ...graph,
     nodes: graph.nodes.filter(node => !nodes.has(node.id)).map(node => {
       if (!nodes.has(node.parentId)) return node
       const parent = byId.get(node.parentId)

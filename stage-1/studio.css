@@ -365,3 +365,55 @@
   .arrange-bar>span{display:none}
   .arrange-bar,.snap-hint{bottom:min(calc(var(--dock-height,170px) + 77px),calc(100% - 50px))}
 }
+.studio dialog.mask-editor{width:min(900px,94vw);max-height:94vh;border:0;border-radius:18px;padding:16px;color:#292944}
+.mask-editor::backdrop,.sheet-editor::backdrop{background:#15132b80;backdrop-filter:blur(4px)}
+.mask-editor header,.mask-editor footer{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.mask-editor header span{font-size:12px;color:#646681}
+.mask-editor .mask-stage{display:grid;place-items:center;background:#19192a;border-radius:12px;padding:10px;margin:12px 0}
+.mask-stage>div{position:relative}
+.mask-stage img{display:block;max-width:100%;max-height:62vh}
+.mask-stage canvas{position:absolute;inset:0;width:100%;height:100%;cursor:crosshair;opacity:.63;touch-action:none}
+.studio .quickdock .q-refs .mask-link{padding:6px 10px;width:auto;height:auto;font-size:12px}
+.studio .quickdock .mask-editor button,.studio .quickdock .mask-link{background:#f1f1fc;color:var(--indigo)}
+.studio .quickdock .mask-editor :is(button.primary,button[aria-pressed=true]){background:var(--indigo);color:white}
+.mask-editor footer .primary{margin-left:auto}
+.mask-editor p{color:#a13b21}
+.review-inputs{display:flex;gap:6px;flex-wrap:wrap;font-size:12px;align-items:center;margin:6px 0}
+.review-inputs img{width:46px;height:46px;object-fit:contain;background:#edeef5;border-radius:6px}
+.studio .sheet-editor{width:min(1380px,97vw);height:min(980px,95vh);max-width:98vw;max-height:96vh;padding:0;border:1px solid var(--line);border-radius:18px;color:#26263c;box-shadow:0 18px 72px #17143233}
+.sheet-editor[open]{display:grid;grid-template-rows:auto minmax(0,1fr) auto}
+.sheet-editor header,.sheet-editor footer,.sheet-editor section{display:flex;align-items:center;gap:6px}
+.sheet-editor header,.sheet-editor footer{padding:10px 14px;flex-wrap:wrap}
+.sheet-editor header{border-bottom:1px solid var(--line)}
+.sheet-editor header strong{font-size:16px;margin-right:8px}
+.sheet-editor header select{max-width:28%}
+.sheet-editor .save-page,.sheet-editor footer span{margin-right:auto}
+.sheet-editor footer{border-top:1px solid var(--line);font-size:12px;color:#61627c}
+.sheet-editor footer :is(select,input){max-width:25%;min-width:90px}
+.sheet-editor :is(input,select,textarea){border:1px solid var(--line);border-radius:8px;font-size:13px;min-width:0}
+.sheet-editor button{white-space:nowrap}
+.sheet-editor button[aria-pressed=true]{color:#4940c7;background:var(--soft)}
+.sheet-body{display:grid;grid-template-columns:minmax(0,1fr) 268px;min-height:0}
+.sheet-body aside{padding:14px;display:flex;flex-direction:column;gap:9px;overflow:auto;border-left:1px solid var(--line)}
+.sheet-body aside>*{flex:none}
+.sheet-body section{align-items:end}
+.sheet-body label,.sheet-body small{min-width:0;font-size:12px;color:#686986;flex:1}
+.sheet-body hr{margin:2px 0;border:none;border-top:1px solid var(--line)}
+.sheet-body :is(select,textarea){width:100%}
+.sheet-body label input:not([type=checkbox]){display:block;width:100%;height:30px;margin-top:3px;padding:4px}
+.sheet-body label.sheet-clear{align-self:center}
+.sheet-body .sheet-stage{display:grid;place-items:center;overflow:hidden;min-width:0;min-height:0;padding:30px;background:#eeeff5}
+.sheet-paper{position:relative;touch-action:none;user-select:none;box-shadow:0 6px 32px #26234818;background:repeating-conic-gradient(#ececf1 0 25%,white 0 50%) 0/16px 16px}
+.sheet-paper canvas{width:100%;height:100%;display:block;cursor:move}
+.sheet-selection{position:absolute;outline:2px solid var(--indigo);pointer-events:none}
+.layer-grip{position:absolute;right:-6px;bottom:-6px;background:white;width:12px;height:12px;pointer-events:auto;border:2px solid var(--indigo);border-radius:3px;cursor:nwse-resize}
+.sheet-stack{display:grid;gap:3px;max-height:132px;overflow:auto}
+.sheet-stack button{text-align:left;overflow:hidden;text-overflow:ellipsis;border:0}
+@media(max-width:790px){
+  .sheet-editor .sheet-body{grid-template-columns:minmax(0,1fr) 222px}
+  .sheet-body aside{padding:8px}.sheet-editor button{padding:5px}
+  .sheet-body .sheet-stage{padding:12px}
+}
+@media(max-width:560px){
+  .sheet-editor .sheet-body{grid-template-columns:minmax(0,1fr);grid-template-rows:54% minmax(0,1fr)}
+}
