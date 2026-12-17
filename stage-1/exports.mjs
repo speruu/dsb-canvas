@@ -3,7 +3,7 @@ import { createReadStream, createWriteStream } from 'node:fs'
 import { mkdir, lstat, realpath } from 'node:fs/promises'
 import { pipeline } from 'node:stream/promises'
 import { join } from 'node:path'
-import { validPng } from './provider.mjs'
+import { validMp4,validPng } from './provider.mjs'
 import { exportProject } from './project-archive.mjs'
 import { failure, sniff } from './store.mjs'
 
@@ -34,6 +34,20 @@ async function persist(root, name, stream, expected, digest) {
 
 export function exportRoutes({ projectRoute, dataRoot, boundedRead, json }) {
   return [
+    projectRoute('POST','/save-movie',async(req,{store})=>{
+      const rev=new URL(req.url).searchParams.get('revision')
+      const doc=await store.read()
+      if(!rev||doc.graph.headRevisionId!==rev||!doc.graph.draft.movie?.shots.length)
+        throw failure(409,'项目已变化，请重新保存分镜后导出')
+      const type=req.headers.get('content-type')
+      if(!['video/mp4','video/webm'].includes(type))throw failure(415,'成片格式不支持')
+      const bytes=await boundedRead(req,96*1024*1024)
+      const mp4=type==='video/mp4'
+      if(bytes.length<256||!(mp4?validMp4(bytes):bytes.subarray(0,4).toString('hex')==='1a45dfa3'&&
+        bytes.subarray(0,128).includes('webm')&&bytes.includes(Buffer.from('1f43b675','hex'))))
+        throw failure(400,'成片容器不完整，未导出')
+      return json(await persist(dataRoot,'movie-'+randomUUID()+(mp4?'.mp4':'.webm'),[bytes],bytes.length))
+    }),
     projectRoute('POST','/save-sheet',async(req,{store})=>{
       const query=new URL(req.url).searchParams
       const doc=await store.read()

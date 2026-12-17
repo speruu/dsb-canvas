@@ -1,3 +1,7 @@
+import {uniqueId,timeoutSignal} from './compat.mjs'
+import { narration } from './budget.mjs'
+import { billable,isNarration } from './model.mjs'
+import { MovieEditor } from './movie-editor.jsx'
 import { SheetEditor } from './sheet-editor.jsx'
 import { ImageEditor } from './image-editor.jsx'
 import { ArrangeBar, SnapFeedback } from './arrange.jsx'
@@ -44,7 +48,6 @@ const phases = {
   download_error: '取件未成功，可再取原任务', invalid_reference: '失败 · 参考图无法读取，未提交',
   failed: '失败 · 渠道报告失败', upstream_failed: '失败 · 上游节点失败，未执行', completed: '成功',
 }
-const speechStatus = { unconfigured: '语音未配置 · 模拟', unverified: '语音渠道未验证 · 模拟' }
 const manualPhases = ['remote_pending', 'progress_unavailable', 'ready', 'download_error']
 const endpoint = connection => [
   { nodeId: connection.source, portId: connection.sourceHandle },
@@ -208,7 +211,7 @@ function NodeSettings({ node, issue, versions, assetNames, edit, upload, liveAva
   </div>
   const creative = isCreative(node)
   const speech = node.kind === 'speech'
-  const fields = creative?null:contracts[node.kind].fields.map(field => {
+  const fields = creative||isNarration(node)?null:contracts[node.kind].fields.map(field => {
     const value = node.params[field.id] ?? contracts[node.kind].defaults[field.id]
     const apply = next => edit(node.id, field.id, next)
     return <label key={field.id}>{field.label}
@@ -222,10 +225,20 @@ function NodeSettings({ node, issue, versions, assetNames, edit, upload, liveAva
     </label>
   })
   return <div className="settings">
-    <div className="inspector-title">{liveTitle(node.title, node.kind, liveAvailable)}</div>
+    <div className="inspector-title">{isNarration(node)?'渠道配音':liveTitle(node.title, node.kind, liveAvailable)}</div>
     {issue?.invalid && <p className="warn">{issue.invalid}</p>}
     {issue?.missing.length > 0 && <p className="warn">未接：{issue.missing.map(port => names[port]).join('、')}</p>}
-    {speech && <small>{speechStatus[speechState]}</small>}
+    {speech&&<>
+      <label>配音方式<select aria-label="配音方式" value={node.params.delivery||'demo'} onChange={e=>edit(node.id,'delivery',e.target.value)}>
+        <option value="demo">模拟 · 不计费</option><option value="live">渠道配音 · MP3</option>
+      </select></label>
+      {isNarration(node)?<>
+        <label>音色 ID<input maxLength={50} value={node.params.speaker??''} onChange={e=>edit(node.id,'speaker',e.target.value)}/></label>
+        <label>配音语速<select value={node.params.speed??1} onChange={e=>edit(node.id,'speed',Number(e.target.value))}>
+          {[.8,.9,1,1.1,1.2].map(n=><option key={n} value={n}>{n} ×</option>)}</select></label>
+        <small>{models.speech.length?'连接文字节点，确认时核对全文和费用':'请在生成设置中添加语音模型'}</small>
+      </>:<small>当前仅生成占位素材</small>}
+    </>}
     {creative || speech ? <details className="advanced">
       <summary>{creative ? '高级属性 · 参数镜像' : '高级属性'}</summary>
       {creative && <ParameterControls hasRef={!!node.creation?.reference} kind={node.kind} params={node.params} models={models[node.kind]}
@@ -270,7 +283,7 @@ function RunHistory({ document, busy, act }) {
           const { execution, displayPhase } = step
           const node = nodes.get(step.nodeId)
           return <div key={step.id} className="step" data-step-phase={displayPhase}>
-            <small>{liveTitle(node?.title ?? '节点', node?.kind, Boolean(execution))} ·
+            <small>{isNarration(node)&&execution?'渠道配音':liveTitle(node?.title ?? '节点', node?.kind, Boolean(execution))} ·
               {execution && ` ${execution.model} ·`}{' '}
               {displayPhase === 'download_error' && !execution.hasRemote ? '产物未保存，远端没有可续取任务' : phases[displayPhase]}{execution?.expected > 1 && step.outputs?.images?.length > 0 && ' · 已保存 ' + step.outputs.images.length + '/' + execution.expected}
               {step.simulated && ' · 语音模拟'}</small>
@@ -364,6 +377,7 @@ function Studio({desktop}) {
   const [drag, setDrag] = useState(new Map())
   const dragRef = useRef(new Map())
   const boundsRef = useRef(null)
+  const [movie,showMovie]=useState(false)
   const [sheets,showSheets]=useState(null)
   const [photo,editPhoto]=useState(null)
   const [guides,drawGuides]=useState([])
@@ -481,7 +495,7 @@ function Studio({desktop}) {
     const graph = historyRef.current.present
     commit({ ...graph, nodes: graph.nodes.map(node=>{
       if(node.id!==nodeId)return node
-      const params={...node.params,[key]:value}
+      const params={...node.params,[key]:value,...(key==='delivery'&&value==='live'&&!node.params.speaker?{speaker:'alloy'}:{})}
       return {...node,params:key==='modelId'&&isCreative(node)
         ?fitParams(node.kind,modelFor(docRef.current.generation.models,node.kind,params),params):params}
     }) })
@@ -639,7 +653,7 @@ function Studio({desktop}) {
   function back() { remember(undoHistory(historyRef.current)); choose(emptySelection()) }
   function forward() { remember(redoHistory(historyRef.current)); choose(emptySelection()) }
   function keys(event) {
-    if (sheets || photo || confirmation || preview || settings || approval || clearPending || busyRef.current || event.target.closest('input, textarea, select, [contenteditable=true]')) return
+    if (movie || sheets || photo || confirmation || preview || settings || approval || clearPending || busyRef.current || event.target.closest('input, textarea, select, [contenteditable=true]')) return
     if(!flowMode&&event.shiftKey&&!event.ctrlKey&&!event.altKey&&!event.metaKey&&
       (event.code==='Digit1'||event.code==='Digit2')&&!dragRef.current.size){
       event.preventDefault()
@@ -705,7 +719,7 @@ function Studio({desktop}) {
   }
   function clearCanvas() {
     void task(async () => {
-      const result = await save({...emptyGraph(),...(historyRef.current.present.sheets?{sheets:historyRef.current.present.sheets}:{})})
+      const result = await save({...emptyGraph(),...(historyRef.current.present.movie?{movie:historyRef.current.present.movie}:{}),...(historyRef.current.present.sheets?{sheets:historyRef.current.present.sheets}:{})})
       remember(editHistory(historyRef.current, result.graph.draft))
       choose(emptySelection())
       closeDialog()
@@ -773,14 +787,14 @@ function Studio({desktop}) {
     }
     setMessage({ text: '等待用户确认' })
     dialogTrigger.current = event.currentTarget
-    setApproval({ id: globalThis.crypto.randomUUID(), graph, targetId: null,
+    setApproval({ id: uniqueId(), graph, targetId: null,
       configurationId: docRef.current.generation.configurationId })
   }
   function generate() {
     const plan=approval
     void task(async () => {
       if ((plan.quick?plan.before:plan.graph) !== historyRef.current.present) throw new Error('图已经改变，请取消后重新确认')
-      const ids=plan.targetId?[plan.targetId]:plan.graph.nodes.filter(isCreative).map(n=>n.id)
+      const ids=plan.targetId?[plan.targetId]:plan.graph.nodes.filter(billable).map(n=>n.id)
       const start=Date.now()
       closeDialog()
       if(plan.quick){
@@ -805,7 +819,7 @@ function Studio({desktop}) {
           plan.quick?'任务已受理，可继续编辑。':'本次运行已记录。在运行记录中查看各分支、查询进度或手动取件。'})
       }catch(error){
         try{updateDocument(await request())}catch{}
-        throw Error(error.message+'。已保留输入，请先核对运行记录。')
+        throw Error(error.message.replace(/[。！]+$/,'')+'。已保留输入，请先核对运行记录。')
       }finally{
         activeConfirmation.current=null
         setWatchingRun(null)
@@ -832,11 +846,11 @@ function Studio({desktop}) {
       })
     showSheets(items)
   }
-  async function saveSheets(sheets){
+  async function saveComposition(fields){
     if(busyRef.current)throw Error('请等待当前任务完成')
     busyRef.current=true;setBusy(true)
     try{
-      const next={...historyRef.current.present,sheets}
+      const next={...historyRef.current.present,...fields}
       const result=await save(next)
       remember(editHistory(historyRef.current,next))
       return result.graph.headRevisionId
@@ -926,7 +940,7 @@ function Studio({desktop}) {
     revealNodes.current=null
     if(docRef.current)void flow.setViewport(view)
     if(saved){setFlowMode(saved.flow);setInspectorOpen(saved.flow&&readInspectorOpen())}
-    showSheets(null);setApproval(null);setConfirmation(null);showPreview(null);editPhoto(null);showSettings(null)
+    showMovie(false);showSheets(null);setApproval(null);setConfirmation(null);showPreview(null);editPhoto(null);showSettings(null)
     setOpened({id:result.project.id,saved})
     updateDocument(result)
     remember(makeHistory(saved?.graph||result.graph.draft))
@@ -960,7 +974,7 @@ function Studio({desktop}) {
     a.params.text=prompt
     b.params=fitParams(kind,document.generation.models[kind][0],b.params)
     c.params.label=label
-    const wire=(from,port,to,input)=>({id:globalThis.crypto.randomUUID(),source:{nodeId:from.id,portId:port},target:{nodeId:to.id,portId:input}})
+    const wire=(from,port,to,input)=>({id:uniqueId(),source:{nodeId:from.id,portId:port},target:{nodeId:to.id,portId:input}})
     if(!commit({...graph,nodes:[a,b,c],edges:[wire(a,'text',b,'prompt'),wire(b,kind,c,'media')]}))return
     revealNodes.current=new Set([a.id,b.id,c.id])
     choose({nodes:new Set([a.id]),edges:new Set()})
@@ -983,9 +997,9 @@ function Studio({desktop}) {
     const before=historyRef.current.present
     const next={...before,nodes:[...before.nodes,candidate]}
     if(q.mode==='subscription'){
-      setConfirmation({...q,before,next,ids,nodeId:candidate.id,id:globalThis.crypto.randomUUID()})
+      setConfirmation({...q,before,next,ids,nodeId:candidate.id,id:uniqueId()})
     }else{
-      setApproval({id:globalThis.crypto.randomUUID(),graph:next,before,ids,quick:true,targetId:candidate.id,configurationId:docRef.current.generation.configurationId})
+      setApproval({id:uniqueId(),graph:next,before,ids,quick:true,targetId:candidate.id,configurationId:docRef.current.generation.configurationId})
     }
   }
   function startLocal(){
@@ -1000,7 +1014,7 @@ function Studio({desktop}) {
       revealNodes.current=q.ids.add(q.nodeId)
       choose({nodes:new Set([q.nodeId]),edges:new Set()})
       setStarting({ids:[q.nodeId],phase:'sending',start:Date.now()})
-        const value=await request('/local-image',{confirmed:true,providerId:q.provider.id,operationId:q.id,revisionId:saved.graph.headRevisionId,
+        const value=await request('/local-image',{confirmed:true,providerId:q.provider.id,experimental:q.provider.experimental,operationId:q.id,revisionId:saved.graph.headRevisionId,
           nodeId:q.nodeId,ratio:q.ratio,refs:q.refs})
         updateDocument(value.document)
         clearSubmitted('image')
@@ -1021,7 +1035,7 @@ function Studio({desktop}) {
     const node=historyRef.current.present.nodes.find(n=>n.id===item.id)
     if(!isCreative(node))return
     const doc=docRef.current,kind=node.kind
-    const step=doc.nodeRuns.findLast(s=>s.nodeId===node.id&&s.execution)
+    const step=[...doc.nodeRuns].reverse().find(s=>s.nodeId===node.id&&s.execution)
     const run=doc.runs.find(r=>r.id===step?.runId)
     const source=port=>graph.nodes.find(n=>graph.edges.some(e=>e.source.nodeId===n.id&&e.target.nodeId===node.id&&e.target.portId===port))
     const prompt=node.creation?.prompt??source('prompt')?.params.text??step?.inputs?.prompt?.text
@@ -1050,11 +1064,11 @@ function Studio({desktop}) {
     const owner=document.projectKey
     const poll=async()=>{
       try{
-        const next=await studioRequest('',undefined,{signal:AbortSignal.timeout(10000)},owner)
+        const next=await studioRequest('',undefined,{signal:timeoutSignal(10000)},owner)
         if(stopped||busyRef.current||docRef.current?.projectKey!==owner)return
         updateDocument(next)
         if(!next.backgroundRuns?.length){
-          const step=next.nodeRuns.findLast(s=>document.backgroundRuns.includes(s.runId)&&s.execution)
+          const step=[...next.nodeRuns].reverse().find(s=>document.backgroundRuns.includes(s.runId)&&s.execution)
           const ok=step?.status==='completed'
           setMessage({text:ok?'生成完成，已保存到素材库':'请查看节点状态及运行记录，未自动重新提交。',error:!ok&&step?.status==='failed'})
           return
@@ -1100,7 +1114,7 @@ function Studio({desktop}) {
       : node.kind === 'text' ? node.params.text.slice(0, 44)
       : file ? assetNames.get(file.assetId) : null
     return { ...base, type: 'media', parentId: node.parentId ?? undefined,
-      data: { quick:!flowMode, showPreview, editPhoto, title: liveTitle(node.title, node.kind, node.kind === 'image' ? imageLive : videoLive), summary,
+      data: { quick:!flowMode, showPreview, editPhoto, title: isNarration(node)?'渠道配音':liveTitle(node.title, node.kind, node.kind === 'image' ? imageLive : videoLive), summary,
         id: node.id, kind: node.kind, file, chooseFile: chooseImportFile, busy, projectKey: document?.projectKey, ...ports(node, versions),
         job:jobs.get(node.id),results: cardResults.get(node.id), missing: issue.missing, invalid: Boolean(issue.invalid || issue.missing.length) } }
   }), [graph, measurements, drag, selection, issues, versions, assetNames, imageLive, videoLive, jobs, cardResults, flow, chooseImportFile, busy, document?.projectKey,flowMode])
@@ -1208,7 +1222,7 @@ function Studio({desktop}) {
     if (!target) setDraftCreation(emptyCreation())
     setMessage({ text: '等待用户确认' })
     dialogTrigger.current = trigger
-    setApproval({ id: globalThis.crypto.randomUUID(), graph: historyRef.current.present, targetId: node.id,
+    setApproval({ id: uniqueId(), graph: historyRef.current.present, targetId: node.id,
       configurationId: docRef.current.generation.configurationId })
   }
   function rememberCollapse(value) {
@@ -1240,7 +1254,7 @@ function Studio({desktop}) {
       <img src={mediaUrl({id},document.projectKey)} alt={'外发图片 '+(i+1)} title={assetNames.get(versions.find(v=>v.id===id)?.assetId)}/>
     </span>)}{maskId&&<><img src={mediaUrl({id:maskId},document.projectKey)} alt="外发蒙版"/><b>局部重绘 · 蒙版作用于首图</b></>}</div>
   }
-  const hasSpeech = approvalGraph?.nodes.some(node => node.kind === 'speech')
+  const hasSpeech = approvalGraph?.nodes.some(node => node.kind === 'speech'&&!isNarration(node))
   const dirty = JSON.stringify(graph) !== JSON.stringify(document.graph.draft)
   return <div className={'studio '+(flowMode?'advanced':'simple')} onKeyDown={keys}>
     <nav className="topbar" aria-label="设计工作台">
@@ -1265,6 +1279,7 @@ function Studio({desktop}) {
     {!flowMode&&<div className="studio-tools">
       <Tool name="plus" label="新建项目" onClick={()=>changeProject('new')} disabled={busy}/>
       <Tool name="upload" label="导入素材到画布" onClick={()=>chooseImportFile()} disabled={busy}/>
+      <Tool name="video" label="短片剪辑" title="短片剪辑 · 分镜、配音与成片导出" onClick={()=>showMovie(true)} disabled={busy}/>
       <Tool name="artboard" label="画板排版" title="画板排版 · 组合与批量导出" onClick={openSheets} disabled={busy}/>
       <Tool name="text" label="文字便签" onClick={()=>{add('text');setInspectorOpen(true);setInspectorView('project')}} disabled={busy}/>
 
@@ -1407,7 +1422,7 @@ function Studio({desktop}) {
                 <strong>生成渠道</strong>
                 <p className="channel-state"><span data-ready={liveAvailable} aria-hidden="true" />
                   {channelMessages[document.generation.state]}</p>
-                <small>{speechStatus[document.generation.speechState]} · 并发上限 {document.generation.concurrency}</small>
+                <small>{models.speech.length?'可在语音节点启用渠道配音':'语音未配置'} · 并发上限 {document.generation.concurrency}</small>
               </section>
             </div>
             <div hidden={inspectorView !== 'assets'}>
@@ -1439,8 +1454,10 @@ function Studio({desktop}) {
         })}
       nodes={nodeChoices} assets={assetChoices} uploadReference={uploadReference} onCreate={createFromBar} busy={busy} />
     </div>
+    {movie&&<MovieEditor saved={graph.movie} versions={versions} label={v=>assetNames.get(v.assetId)||v.kind}
+      url={id=>mediaUrl({id},document.projectKey)} request={request} commit={movie=>saveComposition({movie})} close={()=>showMovie(false)}/>}
     {sheets&&<SheetEditor saved={graph.sheets||[]} selected={sheets} versions={versions} label={v=>assetNames.get(v?.assetId)||'图片'}
-      url={v=>mediaUrl(v,document.projectKey)} request={request} commit={saveSheets} close={()=>showSheets(null)}/>}
+      url={v=>mediaUrl(v,document.projectKey)} request={request} commit={sheets=>saveComposition({sheets})} close={()=>showSheets(null)}/>}
     {photo&&<ImageEditor url={mediaUrl(photo,document.projectKey)} label={assetNames.get(photo.assetId)}
       save={saveEdit} close={()=>editPhoto(null)}/>}
     {preview&&!photo&&<Preview editPhoto={v=>{showPreview(null);editPhoto(v)}} desktop={desktop} request={request} version={preview} label={assetNames.get(preview.assetId)} url={v=>mediaUrl(v,document.projectKey)} close={()=>showPreview(null)}/>}
@@ -1461,7 +1478,7 @@ function Studio({desktop}) {
       <p>目标比例 {confirmation.ratio} · {confirmation.refs.length} 张参考图</p>
       <p className="prompt-review">{confirmation.prompt}</p>
       {review(confirmation.refs)}
-      {confirmation.provider.bridge?<p>本机桥接服务将收到提示词，可能转发到外部平台并产生费用。请核对服务商、额度和素材授权。不会自动切换来源。</p>:
+      {confirmation.provider.experimental?<p>实验性调用，尚未验证本机账号及出图权限。提示词会提交给该 CLI 的云端服务，可能消耗额度或产生费用。请先确认当前账号和计费方式，失败后不要重复提交。</p>:confirmation.provider.bridge?<p>本机桥接服务将收到提示词，可能转发到外部平台并产生费用。请核对服务商、额度和素材授权。不会自动切换来源。</p>:
       <p>将由本机的 {confirmation.provider.name} 把提示词和所选图片发送给当前订阅的云端服务，使用当前登录账户的额度。请确认素材允许外发。原生尺寸由模型决定，可另行放大导出。</p>}
       {message.error&&<p role="alert" className="warn">{message.text}</p>}
       <button data-dialog-cancel disabled={busy} onClick={()=>setConfirmation(null)}>取消</button>
@@ -1481,9 +1498,14 @@ function Studio({desktop}) {
       <p>最多提交 {canSubmit && !budgetIssue ? paidNodes.length : 0} 个付费节点，每节点仅提交一次。
         {!canSubmit && (flowMode?' 本次只生成模拟结果。':' 渠道无法使用，请检查设置。')}</p>
       {budgetIssue && <p className="warn">{budgetIssue}</p>}
-      {hasSpeech && <p>{speechStatus[document.generation.speechState]}，本次语音只生成占位素材。</p>}
+      {hasSpeech && <p>未开启渠道配音的语音节点仅生成占位素材。</p>}
       <ul>{paidNodes.map(node => {
         const model = modelFor(models, node.kind, node.params)
+        if(isNarration(node)){
+          const text=narration(approvalGraph,node)
+          return <li key={node.id}>配音 · {model?.id||'未配置'} · MP3 · {node.params.speaker} · {node.params.speed??1} × · {[...text].length} 字 · {canSubmit?quote('speech',{text},model):'模拟'}
+            {canSubmit&&<div className="prompt-review">{text}</div>}</li>
+        }
         const upstream=port=>approvalGraph.nodes.find(n=>approvalGraph.edges.some(e=>e.target.nodeId===node.id&&e.target.portId===port&&e.source.nodeId===n.id))
         const prompt=node.creation?.prompt??upstream('prompt')?.params.text
         const image=node.creation?.reference?.assetVersionId??upstream('reference')?.params.assetVersionId

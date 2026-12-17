@@ -51,7 +51,7 @@ export async function startDevServer({
   const server = createServer(async (request, response) => {
     response.setHeader('cache-control', 'no-store')
     response.setHeader('x-content-type-options', 'nosniff')
-    response.setHeader('content-security-policy', "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; media-src 'self'; frame-ancestors 'none'; object-src 'none'")
+    response.setHeader('content-security-policy', "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; media-src 'self' blob:; frame-ancestors 'none'; object-src 'none'")
     try {
       const result = await serve(request)
       response.writeHead(result.status, Object.fromEntries(result.headers))

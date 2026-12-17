@@ -137,3 +137,28 @@ try{
   assert.deepEqual(errors,[])
   console.log('PASS interactive dock, frames, cancel, rename, bin, restore, template nodes and edges')
 }finally{await browser.close();await server.close();delete process.env[channel.credentialEnv]}
+
+{
+  const id='movie-task'
+  const mp4=await readFile(new URL('./fixtures/synthetic-clip.mp4',import.meta.url))
+  let address='/result.mp4',pending=true,downloads=0
+  const provider=createProvider({channel:parseChannel(channel),readCredential:()=>String(42),fetchImpl:async(url,init)=>{
+    if(url.pathname.endsWith('/content_generation/tasks/'+id)){
+      assert.ok(init.headers.authorization)
+      return Response.json({id,status:pending?'running':'succeeded',content:{video_url:address}})
+    }
+    assert.equal(url.pathname,'/result.mp4')
+    assert.equal(init.headers.authorization,undefined)
+    downloads++
+    return new Response(mp4,{headers:{'content-type':'video/mp4'}})
+  }})
+  assert.equal(await provider.status(id,true),'pending')
+  await assert.rejects(provider.content(id,'video',0,true),{status:409})
+  pending=false
+  assert.equal(await provider.status(id,true),'ready')
+  assert.deepEqual((await provider.content(id,'video',0,true)).bytes,mp4)
+  address='https://external.example.test/video.mp4'
+  await assert.rejects(provider.content(id,'video',0,true))
+  assert.equal(downloads,1)
+  console.log('PASS native video task route, progress and credential-free same-origin collection')
+}

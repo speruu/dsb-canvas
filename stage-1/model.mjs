@@ -1,3 +1,5 @@
+import {own,uniqueId} from './compat.mjs'
+import { validMovie } from './timeline.mjs'
 import { validSheets } from './sheets.mjs'
 const imageSizes = ['1024x1024', '1536x1024', '1024x1536']
 // Preserve legacy size values for saved native-image drafts.
@@ -41,7 +43,9 @@ export const contracts = {
     title: '语音（模拟）', defaults: { voice: voices[0], format: formats[0] },
     inputs: [input('text', ['text'])], outputs: [output('audio', 'audio')],
     fields: [option('voice', '音色', voices), option('format', '格式', formats)],
-    validate: ({ voice, format }) => voices.includes(voice) && formats.includes(format) ? null : '请选择有效音色和格式',
+    validate: ({voice,format,delivery,speaker})=>delivery==='live'?
+      (typeof speaker==='string'&&/^[\w.-]{1,50}$/.test(speaker)?null:'请填写渠道音色 ID'):
+      voices.includes(voice)&&formats.includes(format)?null:'请选择有效音色和格式',
   },
   output: {
     title: '输出', defaults: { label: '成品' }, inputs: [input('media', media)], outputs: [],
@@ -52,18 +56,20 @@ export const contracts = {
 
 export const emptyGraph = () => ({ nodes: [], edges: [] })
 export const uuid = value => typeof value === 'string' && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(value)
+export const isNarration=node=>node?.kind==='speech'&&node.params.delivery==='live'
+export const billable=node=>isCreative(node)||isNarration(node)
 export const isCreative = node => node?.kind === 'image' || node?.kind === 'video'
 export const validModelId = value => typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$/.test(value)
 export const modelFor = (models, kind, params) => params.modelId
   ? models[kind]?.find(model => model.id === params.modelId) : models[kind]?.[0]
-const newId = () => globalThis.crypto.randomUUID()
+const newId = () => uniqueId()
 const record = value => value !== null && typeof value === 'object' && !Array.isArray(value)
 export function newNode(kind, position, id = newId()) {
   return { id, kind, version: 1, title: contracts[kind].title, position, parentId: null, params: { ...contracts[kind].defaults } }
 }
 
 export function ports(node, versions) {
-  if (!node || !Object.hasOwn(contracts, node.kind)) return { inputs: [], outputs: [] }
+  if (!node || !own(contracts, node.kind)) return { inputs: [], outputs: [] }
   const contract = contracts[node.kind]
   if (isCreative(node) && node.creation) return { ...contract, inputs: [] }
   if (node.kind !== 'import') return contract
@@ -93,12 +99,13 @@ export function orderGraph(graph) {
 
 export function checkStructure(graph, versions) {
   if (!record(graph) || !Array.isArray(graph.nodes) || !Array.isArray(graph.edges)) return '图结构不合法'
+  if(!validMovie(graph.movie,versions))return '短片分镜、音轨或素材版本不正确'
   if(!validSheets(graph.sheets,versions))return '画板尺寸、图层内容或素材引用无效'
   if (graph.nodes.length > 300 || graph.edges.length > 600) return '本阶段上限：300 个节点、600 条连线'
   const nodes = new Map()
   for (const node of graph.nodes) {
     if (!record(node) || !uuid(node.id) || nodes.has(node.id) || node.version !== 1 ||
-        (node.kind !== 'group' && !Object.hasOwn(contracts, node.kind)) ||
+        (node.kind !== 'group' && !own(contracts, node.kind)) ||
         typeof node.title !== 'string' || !node.title.trim() || node.title.length > 100 ||
         !record(node.position) || !['x', 'y'].every(axis => Number.isFinite(node.position[axis]) && Math.abs(node.position[axis]) <= 1e8) ||
         !(node.parentId === null || uuid(node.parentId)) || !record(node.params)) return '节点字段无效或 ID 重复'
@@ -112,11 +119,16 @@ export function checkStructure(graph, versions) {
            node.creation.extraRefs.length>(node.kind==='image'&&['1K','1.5K','2K'].includes(node.params.size)?9:4)||!node.creation.extraRefs.every(uuid))) ||
          (node.creation.referenceMode!==undefined&&(node.kind!=='video'||!node.creation.reference||
            !validFrames(node.creation.referenceMode,1+(node.creation.extraRefs?.length||0)))))) return '创作条字段无效'
+    if(node.kind==='speech'){
+      const {delivery,speaker,speed}=node.params
+      if(delivery!==undefined&&!['live','demo'].includes(delivery)||speaker!==undefined&&(typeof speaker!=='string'||speaker.length>50)||
+         speed!==undefined&&![.8,.9,1,1.1,1.2].includes(speed))return '配音选项无效'
+    }
     const expected = node.kind === 'group' ? ['width', 'height'] : Object.keys(contracts[node.kind].defaults)
-    if (Object.keys(node.params).some(key => !(expected.includes(key) || ((isCreative(node) || node.kind === 'speech') && key === 'modelId'))) ||
-        (Object.hasOwn(node.params, 'modelId') && node.params.modelId !== '' && !validModelId(node.params.modelId)) ||
+    if (Object.keys(node.params).some(key => !(node.kind==='speech'&&['delivery','speaker','speed'].includes(key)||expected.includes(key) || ((isCreative(node) || node.kind === 'speech') && key === 'modelId'))) ||
+        (own(node.params, 'modelId') && node.params.modelId !== '' && !validModelId(node.params.modelId)) ||
         !expected.every(key => {
-      if (node.kind === 'image' && key === 'count' && !Object.hasOwn(node.params, key)) return true
+      if (node.kind === 'image' && key === 'count' && !own(node.params, key)) return true
       const value = node.params[key]
       return typeof value === 'string' && value.length <= 4000 || typeof value === 'number' && Number.isFinite(value)
     })) return '节点参数结构不合法'

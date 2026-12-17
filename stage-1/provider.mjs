@@ -47,7 +47,7 @@ export async function boundedBytes(response, limit) {
   return Buffer.concat(chunks, size)
 }
 
-function validMp4(bytes) {
+export function validMp4(bytes) {
   const kinds = new Set()
   let offset = 0
   while (offset < bytes.length) {
@@ -144,6 +144,12 @@ export function createProvider({
       throw failure(response.ok ? 502 : response.status, '取件未返回预期媒体')
     }
     return media(await boundedBytes(response, mediaLimit), kind)
+  }
+  async function videoStatus(taskId,native){
+    const id=encodeURIComponent(checkId(taskId))
+    const result=await data(await request((native?'content_generation/tasks/':'videos/')+id,{timeout:15000}))
+    if((result.id??result.task_id??taskId)!==taskId)throw failure(502,'视频任务编号不匹配')
+    return result
   }
   return {
     state, models, get channelId() { return account() },
@@ -278,11 +284,23 @@ export function createProvider({
       if (new Set(indexes).size !== indexes.length) throw failure(502, '图片返回重复产物编号')
       return { taskId, indexes: indexes.sort((left, right) => left - right) }
     },
+    async submitSpeech({model,text,speaker,speed=1}){
+      requireModel('speech',model)
+      if(typeof text!=='string'||!text.trim()||[...text].length>3000||typeof speaker!=='string'||
+         !/^[\w.-]{1,50}$/.test(speaker)||![.8,.9,1,1.1,1.2].includes(speed))throw failure(400,'配音参数不正确')
+      const response=await request('audio/speech',{body:{model,input:text,voice:speaker,response_format:'mp3',...(speed===1?{}:{speed})}})
+      if(!response.ok)throw failure(502,'配音服务未交付')
+      const bytes=await boundedBytes(response,20*1024*1024)
+      if(sniff(bytes)[1]!=='audio/mpeg')throw failure(502,'未收到 MP3 音频')
+      return {media:[{bytes,mediaType:'audio/mpeg'}]}
+    },
     async submitVideo({ model, prompt, duration, resolution, aspectRatio, references=[], referenceMode }) {
       requireModel('video',model)
       const issue=videoProblem(models.video.find(m=>m.id===model),{duration,resolution,aspectRatio},references.length,referenceMode)
       if(issue)throw failure(400,issue)
       if(references.length || referenceMode){
+        if(references.some(r=>!Buffer.isBuffer(r.bytes)||r.bytes.length>7*1024*1024||sniff(r.bytes)[0]!=='image'||sniff(r.bytes)[1]!==r.mediaType)||
+          references.reduce((n,r)=>n+4*Math.ceil(r.bytes.length/3),0)>imageJsonLimit-32768)throw failure(400,'参考帧不符合视频输入限制')
         const content=[{type:'text',text:prompt},...references.map((r,i)=>({
           type:'image_url',image_url:{url:'data:'+r.mediaType+';base64,'+r.bytes.toString('base64')},
           role:referenceMode==='multi'?'reference_image':i===0?'first_frame':'last_frame'
@@ -294,13 +312,22 @@ export function createProvider({
       const response = await data(await request('video/generations', { body, timeout: 30_000 }))
       return checkId(response.id ?? response.task_id)
     },
-    async status(taskId) {
-      const response = await data(await request(`videos/${encodeURIComponent(checkId(taskId))}`, { timeout: 15_000 }))
+    async status(taskId,native=false) {
+      const response=await videoStatus(taskId,native)
       if (['completed', 'succeeded'].includes(response.status)) return 'ready'
       if (['failed', 'canceled', 'cancelled'].includes(response.status)) return 'failed'
       if (['queued', 'in_progress', 'processing', 'running'].includes(response.status)) return 'pending'
       return 'progress_unavailable'
     },
-    content: (taskId, kind, index = 0) => fetchMedia(contentPath(taskId, index), kind),
+    async content(taskId,kind,index=0,native=false){
+      if(kind==='video'&&native){
+        const info=await videoStatus(taskId,true)
+        if(['queued','running','in_progress','processing'].includes(info.status))throw failure(409,'等待视频完成')
+        if(!['completed','succeeded'].includes(info.status)||typeof info.content?.video_url!=='string'||!info.content.video_url)
+          throw failure(502,'未找到视频成品')
+        return fetchMedia(info.content.video_url,kind)
+      }
+      return fetchMedia(contentPath(taskId,index),kind)
+    },
   }
 }

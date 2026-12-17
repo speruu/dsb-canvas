@@ -1,3 +1,4 @@
+import { configuredCLIs } from './cli-runtime.mjs'
 import { cleanVisualPrompt } from './output-policy.mjs'
 import { isAbsolute, resolve } from 'node:path'
 import { createHash } from 'node:crypto'
@@ -71,5 +72,5 @@ export function subscriptionSources(env=process.env,transport=globalThis.fetch) 
       },
     })
   }
-  return providers
+  return [...providers,...configuredCLIs(env)]
 }

@@ -1,14 +1,20 @@
 # DS Bot Canvas
 
-**Compare references, prompts and finished images on one infinite canvas.** Import a set of product shots in [DS Bot](https://github.com/Fei-Craft/DS-Bot), crop copies and arrange them side by side. Write a prompt in the dock or connect nodes to reuse a workflow.
+**Turn a set of assets into product images and narrated short videos in [DS Bot](https://github.com/Fei-Craft/DS-Bot).** Arrange image and text layers, export artboards as PNGs, and edit locally with your own files. Generation services are optional.
 
 **[Download v0.6.7](https://github.com/speruu/dsb-canvas/releases/download/v0.6.7/dsb-canvas-0.6.7.tgz)** · [Release notes and checksum](https://github.com/speruu/dsb-canvas/releases/tag/v0.6.7) · [中文](README.md) · [Roadmap](ROADMAP.md)
 
-**0.7.0 test build** adds artboards, batch PNG export, read-only DS Bot CLI status and masked edits for verified image providers. Build it from source. The download above still points to the 0.6.7 release.
+**New in 0.8.0** · Local video editing, workflow narration, and a host-configured CLI adapter protocol. The DS Bot account list is read-only. Antigravity support is experimental and requires explicit configuration.
+
+![Local movie editor with captions, two shots and a timed soundtrack](docs/assets/movie.jpg)
+
+Import images, MP4, WAV or MP3 files. Open **短片剪辑** in the left toolbar to order shots, set captions and mix audio. Keep the panel visible during real-time export. Available MP4 and WebM encoders depend on your runtime.
+
+### Canvas and artboards
 
 ![Four imported fragrance illustrations side by side with a shared creative brief](docs/assets/canvas.png)
 
-*These screenshots show the Chinese interface in an isolated 0.6.7 demo project. The product illustrations were imported. No generation service was used.*
+*The following screenshots show the Chinese interface in an isolated 0.6.7 demo project. The product illustrations were imported. No generation service was used.*
 
 ## Install in DS Bot
 
@@ -39,7 +45,7 @@ Crop freely or use a preset ratio, rotate by 90° in either direction, or flip h
 
 ![Square crop handles and save-as-copy controls](docs/assets/edit.png)
 
-Open the asset library to preview or export an original file. You can also resample an image to a PNG with a 2000, 2560 or 4096 pixel long edge. This does not increase native detail. In 0.7.0, select images and text, open **画板排版** in the left toolbar, adjust layers and typography, then export one or all artboards as PNGs.
+Open the asset library to preview or export an original file. You can also resample an image to a PNG with a 2000, 2560 or 4096 pixel long edge. This does not increase native detail. Select images and text, open **画板排版** in the left toolbar, adjust layers and typography, then export one or all artboards as PNGs.
 
 ![Asset library with previews and export controls for each version](docs/assets/detail.png)
 
@@ -63,7 +69,7 @@ Open **生成设置** or **模型与接口**. Adding a channel does not switch t
 
 - **Local subscriptions** support separate Codex profiles and configured local text-to-image bridges. For Codex, install the CLI and run `codex login`. Image access depends on your account.
 - **Custom channels** keep independent connections, models, prices and budgets. Enter a variable name prefixed with `DSB_CANVAS_`. The host supplies the credential. Verify supported parameters and reference inputs before enabling a channel.
-- **Video and voice** support text-to-video and standalone speech synthesis with compatible providers. First frames, first and last frames, and multiple references depend on the model and protocol. Workflow speech nodes are simulated.
+- **Video and voice** support text-to-video and standalone speech synthesis with compatible providers. First frames, first and last frames, and multiple references depend on the model and protocol. Workflow narration defaults to simulation. Enable channel MP3 synthesis per node and review the outgoing script and estimated cost before submitting.
 
 Live multi-reference requests, video and voice delivery and third-party billing have limited real-world verification. [Setup and capabilities](docs/phase-b.md)
 
