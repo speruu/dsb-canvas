@@ -2,7 +2,7 @@
 
 **用一组素材做出商品图、详情页和配音短片。** 在 [DS Bot](https://github.com/Fei-Craft/DS-Bot) 里整理图片和文案，按画板批量导出 PNG，或把图片、视频和音轨剪成短片。用已有素材排版和剪辑无需开通生成服务。
 
-**[下载安装包 · v0.6.7](https://github.com/speruu/dsb-canvas/releases/download/v0.6.7/dsb-canvas-0.6.7.tgz)**　·　[版本说明与校验文件](https://github.com/speruu/dsb-canvas/releases/tag/v0.6.7)　·　[English](README.en.md)　·　[开发进度](ROADMAP.md)
+**[下载安装包 · v0.8.0](https://github.com/speruu/dsb-canvas/releases/download/v0.8.0/dsb-canvas-0.8.0.tgz)**　·　[版本说明与校验文件](https://github.com/speruu/dsb-canvas/releases/tag/v0.8.0)　·　[English](README.en.md)　·　[开发进度](ROADMAP.md)
 
 **0.8.0 新增短片剪辑和工作流配音。** [使用说明与兼容性](docs/release.md) · [本地订阅接入](docs/image-adapters.md)
 
@@ -24,7 +24,7 @@
 
 ## 安装到 DS Bot
 
-1. 下载上方的 `dsb-canvas-0.6.7.tgz`，保留压缩包原样。升级前先导出重要项目，并保留旧版安装包。
+1. 下载上方的 `dsb-canvas-0.8.0.tgz`，保留压缩包原样。升级前先导出重要项目，并保留旧版安装包。
 2. 打开 **设置 → 插件 → 添加插件**，填写 `file:` 加安装包的本地绝对路径。Windows 路径中的反斜杠可换成 `/`。
 3. 安装后在插件详情核对包名 `dsb-canvas` 和版本，按宿主提示批准。回到侧栏，打开 **设计模式**。
 
