@@ -1,4 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
+import { hostAgents } from './host-agents.mjs'
+import { ability } from './capabilities.mjs'
 import { Icon } from './studio.jsx'
 import { endpoints, native, verifiedEndpoint, imageField, imageProfile, kinds, labels, unit, sameConnection } from './capabilities.mjs'
 import { validModelId } from './model.mjs'
@@ -10,7 +12,7 @@ const icons={image:'image',video:'video',speech:'sound'}
 const views=[['models','assets','模型管理'],['connect','settings','服务连接'],['speech','sound','语音合成']]
 const amount=e=>e.target.value===''?null:Number(e.target.value)
 
-export function ChannelPanel({tools,field:writeDraft,request,close,refresh,onAudio,initialTab,localStatus,checkLocal}){
+export function ChannelPanel({desktop,tools,field:writeDraft,request,close,refresh,onAudio,initialTab,localStatus,checkLocal}){
   const dialog=useRef(null)
   const [snapshot,setSnapshot]=useState(null)
   const [name,rename]=useState('')
@@ -90,7 +92,7 @@ export function ChannelPanel({tools,field:writeDraft,request,close,refresh,onAud
   function defaultModel(i){models(kind,[rows[i],...rows.filter((_,n)=>n!==i)])}
   function add(id){
     if(used.has(id)||!catalog?.some(m=>m.id===id&&m.kinds.includes(kind)))return
-    models(kind,[...rows,{id,endpoint:verifiedEndpoint(catalog.find(m=>m.id===id),kind),limits:catalog.find(m=>m.id===id).limits,cnyPerUnit:null}])
+    models(kind,[...rows,{id,endpoint:verifiedEndpoint(catalog.find(m=>m.id===id),kind),limits:catalog.find(m=>m.id===id).limits,edit:catalog.find(m=>m.id===id).edit,cnyPerUnit:null}])
     query('');say('请核对单价后保存。')
   }
   async function lookup(id,filter,detail=false){
@@ -108,7 +110,7 @@ export function ChannelPanel({tools,field:writeDraft,request,close,refresh,onAud
         updated[k]=config.models[k].map(row=>{
           const record=byId.get(row.id)
           if(!record)return row
-          if(record.kinds.includes(k))return {...row,endpoint:verifiedEndpoint(record,k),...(record.limits?{limits:{...row.limits,...record.limits}}:{})}
+          if(record.kinds.includes(k))return {...row,endpoint:verifiedEndpoint(record,k),edit:record.edit??(detail?undefined:row.edit),...(record.limits?{limits:{...row.limits,...record.limits}}:{})}
           if(row.endpoint)return {...row,endpoint:undefined}
           return row
         })
@@ -116,7 +118,7 @@ export function ChannelPanel({tools,field:writeDraft,request,close,refresh,onAud
       edit({...config,models:updated})
       if(id){
         const matches=records[0]?.kinds||[]
-        if(detail&&matches.includes(kind)&&!records[0]?.native&&!records[0]?.limits){
+        if(detail&&matches.includes(kind)&&!records[0]?.native&&!records[0]?.limits&&!records[0]?.edit){
           say('已核对接口。服务未提供可解析的参数范围，保留现有选项。')
           return
         }
@@ -150,15 +152,33 @@ export function ChannelPanel({tools,field:writeDraft,request,close,refresh,onAud
       onAudio(result)
     }catch(e){say(e.message+' 本次操作已停止。')}finally{setBusy(false);setVerify(null)}
   }
+  const [agents,setAgents]=useState(null)
+  const [scan,scanAgain]=useState(0)
+  useEffect(()=>{
+    if(!desktop)return
+    const controller=new AbortController()
+    let active=true
+    setAgents(null)
+    hostAgents(globalThis.fetch,AbortSignal.any([controller.signal,AbortSignal.timeout(10000)]))
+      .then(list=>{if(active)setAgents(list)},()=>{if(active)setAgents({failed:true})})
+    return ()=>{active=false;controller.abort()}
+  },[desktop,scan])
   const localBox=<section className="local-box">
     <div className="config-row"><b>本地订阅</b>
       <button className="text-action" disabled={busy||checking} onClick={async()=>{
-        setChecking(true);try{await checkLocal()}finally{setChecking(false)}
+        scanAgain(i=>i+1);setChecking(true);try{await checkLocal()}finally{setChecking(false)}
       }}>{checking?'检测中…':'重新检测'}</button></div>
     {subscriptions.map(p=><div className="account-line" key={p.id}>
       <i data-on={p.available}/><div><b>{p.name}</b>
-      <small>{p.available?(p.bridge?'已识别 · 仅文生图':'已登录 · 最多 '+p.maxRefs+' 张参考图'):p.reason||'未连接'}</small></div></div>)}
+      <small>{p.available?ability('image',p).billing+' · '+ability('image',p).input:p.reason||'未连接'}</small></div></div>)}
     {!subscriptions.length&&<small>{localStatus.checking?'正在检测…':'暂未发现本地订阅'}</small>}
+    {desktop&&<details className="host-cli"><summary>DS Bot 本地 CLI · {agents?.failed?'暂不可读':agents?agents.items.length+' 项':'读取中…'}</summary>
+      {agents?.failed?<p>宿主未返回列表，仍可独立检测本机订阅。</p>:agents&&<>
+        {agents.items.map((row,i)=><p key={i}><b>{row.name}</b> · {row.state} · {row.codex?'画布独立核验默认订阅':'生图待核验'}</p>)}
+        {!!agents.customCount&&<p>另有 {agents.customCount} 个自定义 CLI，仅统计数量。</p>}
+        <p>只读查看，不切换账号。登录状态不代表图片权限。只有经过适配的来源会出现在生成菜单。</p>
+      </>}
+    </details>}
     <details><summary>如何添加订阅？</summary>
       <p>使用本机 CLI 登录订阅。独立登录目录和已授权的图片桥接服务可由宿主配置，重启后检测。登录状态不保证生图权限。</p></details>
   </section>
@@ -208,6 +228,7 @@ export function ChannelPanel({tools,field:writeDraft,request,close,refresh,onAud
           {rows.map((row,i)=><div className="model-entry" key={row.id}>
             <div><b title={row.id}>{row.id}</b>{row.endpoint&&row.endpoint===native[kind]&&<small className="native-tag">{kind==='video'?'首帧 · 首尾帧 · 多图':'10 种画幅 · 最多参考 5 张'}</small>}
               {kind==='image'&&row.endpoint===imageField&&<small className="native-tag">输出 1 张 · 最多参考 {imageProfile(row.id)?.maxRefs} 张</small>}
+              {row.endpoint===endpoints[kind]&&<small className="native-tag">{ability(kind,row,config.imageFormat==='task-content').input} · {ability(kind,row).billing}{row.edit?' · 编辑每次 1 张':''}</small>}
               {row.endpoint&&row.limits&&<small className="native-tag">已按接口说明限制可选参数</small>}
               {kind!=='speech'&&row.endpoint===endpoints[kind]&&<button className="check-id" disabled={!canRead} onClick={()=>lookup(row.id,undefined,true)}>核验参数与参考图</button>}
               {!row.endpoint?<button className="check-id" disabled={!canRead} onClick={()=>lookup(row.id)}>待核验 · 检查接口</button>:

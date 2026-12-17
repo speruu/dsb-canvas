@@ -1,7 +1,8 @@
+import { SheetEditor } from './sheet-editor.jsx'
 import { ImageEditor } from './image-editor.jsx'
 import { ArrangeBar, SnapFeedback } from './arrange.jsx'
 import { arrangeBoxes, layoutRoots, snapPositions } from './geometry.mjs'
-import { fitParams, imageProblem, ratioForSize } from './capabilities.mjs'
+import { ability, fitParams, imageProblem, ratioForSize } from './capabilities.mjs'
 import { forgetRemoved, initialTools, journal, recover, neutral } from './draft.mjs'
 import { Icon, Tool, Preview, Start, QuickDock, ProjectMenu } from './studio.jsx'
 import { ChannelPanel } from './settings.jsx'
@@ -227,7 +228,7 @@ function NodeSettings({ node, issue, versions, assetNames, edit, upload, liveAva
     {speech && <small>{speechStatus[speechState]}</small>}
     {creative || speech ? <details className="advanced">
       <summary>{creative ? '高级属性 · 参数镜像' : '高级属性'}</summary>
-      {creative && <ParameterControls kind={node.kind} params={node.params} models={models[node.kind]}
+      {creative && <ParameterControls hasRef={!!node.creation?.reference} kind={node.kind} params={node.params} models={models[node.kind]}
         onParam={(key, value) => edit(node.id, key, value)} area="属性" />}
       {speech && <label>语音模型<select value={node.params.modelId ?? ''} onChange={event => edit(node.id, 'modelId', event.target.value)}>
         <option value="">{models.speech.length ? `默认 · ${models.speech[0].id}` : '未配置模型'}</option>
@@ -363,6 +364,7 @@ function Studio({desktop}) {
   const [drag, setDrag] = useState(new Map())
   const dragRef = useRef(new Map())
   const boundsRef = useRef(null)
+  const [sheets,showSheets]=useState(null)
   const [photo,editPhoto]=useState(null)
   const [guides,drawGuides]=useState([])
   const bypassSnap=useRef(false)
@@ -637,7 +639,7 @@ function Studio({desktop}) {
   function back() { remember(undoHistory(historyRef.current)); choose(emptySelection()) }
   function forward() { remember(redoHistory(historyRef.current)); choose(emptySelection()) }
   function keys(event) {
-    if (photo || confirmation || preview || settings || approval || clearPending || busyRef.current || event.target.closest('input, textarea, select, [contenteditable=true]')) return
+    if (sheets || photo || confirmation || preview || settings || approval || clearPending || busyRef.current || event.target.closest('input, textarea, select, [contenteditable=true]')) return
     if(!flowMode&&event.shiftKey&&!event.ctrlKey&&!event.altKey&&!event.metaKey&&
       (event.code==='Digit1'||event.code==='Digit2')&&!dragRef.current.size){
       event.preventDefault()
@@ -703,7 +705,7 @@ function Studio({desktop}) {
   }
   function clearCanvas() {
     void task(async () => {
-      const result = await save(emptyGraph())
+      const result = await save({...emptyGraph(),...(historyRef.current.present.sheets?{sheets:historyRef.current.present.sheets}:{})})
       remember(editHistory(historyRef.current, result.graph.draft))
       choose(emptySelection())
       closeDialog()
@@ -819,6 +821,27 @@ function Studio({desktop}) {
       setMessage({ text: phase ? phases[phase] : '已检查可继续的节点' })
     })
   }
+  function openSheets(){
+    if(busyRef.current)return
+    const items=graph.nodes.filter(n=>selection.nodes.has(n.id)||selection.nodes.has(n.parentId))
+      .sort((a,b)=>a.position.y-b.position.y||a.position.x-b.position.x)
+      .flatMap(n=>{
+        if(n.kind==='text'&&n.params.text)return [{text:n.params.text}]
+        const img=n.kind==='import'?versions.find(v=>v.id===n.params.assetVersionId):cardResults.get(n.id)?.versions?.find(v=>v.kind==='image')
+        return img?.kind==='image'&&img.sha256?[{assetVersionId:img.id}]:[]
+      })
+    showSheets(items)
+  }
+  async function saveSheets(sheets){
+    if(busyRef.current)throw Error('请等待当前任务完成')
+    busyRef.current=true;setBusy(true)
+    try{
+      const next={...historyRef.current.present,sheets}
+      const result=await save(next)
+      remember(editHistory(historyRef.current,next))
+      return result.graph.headRevisionId
+    }finally{busyRef.current=false;setBusy(false)}
+  }
   async function saveEdit(file){
     if(busyRef.current)throw Error('请等待当前任务完成')
     if(historyRef.current.present.nodes.length>=300)throw Error('画布节点已达上限，请先腾出位置')
@@ -829,7 +852,7 @@ function Studio({desktop}) {
         {method:'POST',headers:{'content-type':'application/octet-stream'},body:file})
       if(!boundsRef.current)return
       updateDocument(result.document)
-      if(!add('import',result.versionId))throw Error('图片已保存到素材库，暂时无法添加节点')
+      if(!add('import',result.versionId))throw Error('图片已保存到素材库，暂时无法添加到画布')
       editPhoto(null)
       setMessage({text:'编辑副本已加入画布，原图已保留'})
     }finally{busyRef.current=false;setBusy(false)}
@@ -903,7 +926,7 @@ function Studio({desktop}) {
     revealNodes.current=null
     if(docRef.current)void flow.setViewport(view)
     if(saved){setFlowMode(saved.flow);setInspectorOpen(saved.flow&&readInspectorOpen())}
-    setApproval(null);setConfirmation(null);showPreview(null);editPhoto(null);showSettings(null)
+    showSheets(null);setApproval(null);setConfirmation(null);showPreview(null);editPhoto(null);showSettings(null)
     setOpened({id:result.project.id,saved})
     updateDocument(result)
     remember(makeHistory(saved?.graph||result.graph.draft))
@@ -938,7 +961,7 @@ function Studio({desktop}) {
     b.params=fitParams(kind,document.generation.models[kind][0],b.params)
     c.params.label=label
     const wire=(from,port,to,input)=>({id:globalThis.crypto.randomUUID(),source:{nodeId:from.id,portId:port},target:{nodeId:to.id,portId:input}})
-    if(!commit({nodes:[a,b,c],edges:[wire(a,'text',b,'prompt'),wire(b,kind,c,'media')]}))return
+    if(!commit({...graph,nodes:[a,b,c],edges:[wire(a,'text',b,'prompt'),wire(b,kind,c,'media')]}))return
     revealNodes.current=new Set([a.id,b.id,c.id])
     choose({nodes:new Set([a.id]),edges:new Set()})
     setInspectorView('project')
@@ -952,6 +975,7 @@ function Studio({desktop}) {
     const ref=q.refs[0]
     const candidate={...newNode(q.kind,position),title:q.mode==='subscription'?q.provider.name+' 图片':q.kind==='video'?'视频':'图片',
       params:q.params,creation:{prompt:q.prompt,reference:ref?{nodeId:null,assetVersionId:ref,label:'参考图'}:null,
+        ...(q.maskId?{maskId:q.maskId}:{}),
         ...(q.mode!=='subscription'&&q.refs.length>1?{extraRefs:q.refs.slice(1)}:{}),
         ...(q.referenceMode?{referenceMode:q.referenceMode}:{})}}
     const issue=contracts[q.kind].validate(q.params,docRef.current.assetVersions)
@@ -989,7 +1013,7 @@ function Studio({desktop}) {
   }
   function clearSubmitted(kind){
     setDrafts(old=>({...old,[kind]:''}))
-    setTools(old=>({...old,[kind==='video'?'videoRefs':'imageRefs']:[]}))
+    setTools(old=>({...old,...(kind==='image'?{mask:null}:{}),[kind==='video'?'videoRefs':'imageRefs']:[]}))
   }
   function recall(event,item){
     if(flowMode||busyRef.current||event.shiftKey||event.ctrlKey||event.metaKey||
@@ -1012,6 +1036,7 @@ function Studio({desktop}) {
     setMode(kind)
     setPrompt(prompt,kind)
     setTools(old=>({...old,fold:false,[kind==='video'?'videoRefs':'imageRefs']:refs,
+      ...(kind==='image'?{mask:node.creation?.maskId?{id:node.creation.maskId,base:refs[0]}:null}:{}),
       ...(kind==='video'?{videoMode:node.creation?.referenceMode||(ref?'first':'text')}:{}),
       ...(local&&['1:1','3:2','2:3','4:5','16:9','9:16'].includes(ratio)?{ratio}:{}),
       form:local?old.form:{...old.form,[kind]:params}}))
@@ -1128,7 +1153,7 @@ function Studio({desktop}) {
   const supportsFrame=kind==='video'&&modelFor(models,kind,params)?.native
   const creation=supportsFrame&&rawCreation.reference&&!rawCreation.referenceMode&&!rawCreation.extraRefs?.length
     ?{...rawCreation,referenceMode:'first'}:rawCreation
-  const imageReferences = !imageLive || !!modelFor(models,'image',params)?.field || !!modelFor(models,'image',params)?.native || (document.generation.standardReferences??document.generation.imageReferences)
+  const imageReferences = !imageLive || !!ability('image',modelFor(models,'image',params),document.generation.standardReferences??document.generation.imageReferences).maxRefs
   const refError = (kind==='video'&&creation.extraRefs?.length&&!creation.referenceMode?'请先移除多余参考图再添加首帧':null) ||
     referenceIssue(creation.reference, kind, graph, versions, target?.id,creation.referenceMode) ||
     (kind==='video'&&creation.reference&&!supportsFrame?'当前视频模型不支持参考帧':null) ||
@@ -1209,6 +1234,12 @@ function Studio({desktop}) {
   const approvalGraph = approval && graphForRun(approval.graph, approval.targetId)
   const { paidNodes, eligible: canSubmit, budget, issue: budgetIssue } = approvalGraph
     ? funding(approvalGraph, document.generation) : { paidNodes: [] }
+  function review(ids,maskId){
+    if(!ids.length)return null
+    return <div className="review-inputs">{ids.map((id,i)=><span key={i}>
+      <img src={mediaUrl({id},document.projectKey)} alt={'外发图片 '+(i+1)} title={assetNames.get(versions.find(v=>v.id===id)?.assetId)}/>
+    </span>)}{maskId&&<><img src={mediaUrl({id:maskId},document.projectKey)} alt="外发蒙版"/><b>局部重绘 · 蒙版作用于首图</b></>}</div>
+  }
   const hasSpeech = approvalGraph?.nodes.some(node => node.kind === 'speech')
   const dirty = JSON.stringify(graph) !== JSON.stringify(document.graph.draft)
   return <div className={'studio '+(flowMode?'advanced':'simple')} onKeyDown={keys}>
@@ -1234,6 +1265,7 @@ function Studio({desktop}) {
     {!flowMode&&<div className="studio-tools">
       <Tool name="plus" label="新建项目" onClick={()=>changeProject('new')} disabled={busy}/>
       <Tool name="upload" label="导入素材到画布" onClick={()=>chooseImportFile()} disabled={busy}/>
+      <Tool name="artboard" label="画板排版" title="画板排版 · 组合与批量导出" onClick={openSheets} disabled={busy}/>
       <Tool name="text" label="文字便签" onClick={()=>{add('text');setInspectorOpen(true);setInspectorView('project')}} disabled={busy}/>
 
       {Boolean(selection.nodes.size||selection.edges.size)&&<Tool name="trash" label="从画布移除选中项" onClick={remove} disabled={busy}/>}
@@ -1407,10 +1439,12 @@ function Studio({desktop}) {
         })}
       nodes={nodeChoices} assets={assetChoices} uploadReference={uploadReference} onCreate={createFromBar} busy={busy} />
     </div>
+    {sheets&&<SheetEditor saved={graph.sheets||[]} selected={sheets} versions={versions} label={v=>assetNames.get(v?.assetId)||'图片'}
+      url={v=>mediaUrl(v,document.projectKey)} request={request} commit={saveSheets} close={()=>showSheets(null)}/>}
     {photo&&<ImageEditor url={mediaUrl(photo,document.projectKey)} label={assetNames.get(photo.assetId)}
       save={saveEdit} close={()=>editPhoto(null)}/>}
     {preview&&!photo&&<Preview editPhoto={v=>{showPreview(null);editPhoto(v)}} desktop={desktop} request={request} version={preview} label={assetNames.get(preview.assetId)} url={v=>mediaUrl(v,document.projectKey)} close={()=>showPreview(null)}/>}
-    {settings&&<ChannelPanel tools={tools} field={(k,v)=>patchTool(k,v,document.projectKey)} initialTab={settings} request={request} close={()=>showSettings(null)}
+    {settings&&<ChannelPanel desktop={desktop} tools={tools} field={(k,v)=>patchTool(k,v,document.projectKey)} initialTab={settings} request={request} close={()=>showSettings(null)}
       localStatus={subscription} checkLocal={checkLocal}
       refresh={async switched=>{
         const next=await request()
@@ -1423,9 +1457,10 @@ function Studio({desktop}) {
       }}
       onAudio={value=>{updateDocument(value.document);add('import',value.versionId);showSettings(null);setMessage({text:'语音已加入画布，请保存项目'})}}/>}
     {confirmation&&<ConfirmDialog label="生成一张图片" onCancel={()=>!busy&&setConfirmation(null)}>
-      <strong>用本地订阅 {confirmation.provider.name} 生成 1 张图</strong>
+      <strong>用{confirmation.provider.bridge?'本机桥接':'本地订阅'} {confirmation.provider.name} 生成 1 张图</strong>
       <p>目标比例 {confirmation.ratio} · {confirmation.refs.length} 张参考图</p>
       <p className="prompt-review">{confirmation.prompt}</p>
+      {review(confirmation.refs)}
       {confirmation.provider.bridge?<p>本机桥接服务将收到提示词，可能转发到外部平台并产生费用。请核对服务商、额度和素材授权。不会自动切换来源。</p>:
       <p>将由本机的 {confirmation.provider.name} 把提示词和所选图片发送给当前订阅的云端服务，使用当前登录账户的额度。请确认素材允许外发。原生尺寸由模型决定，可另行放大导出。</p>}
       {message.error&&<p role="alert" className="warn">{message.text}</p>}
@@ -1449,11 +1484,17 @@ function Studio({desktop}) {
       {hasSpeech && <p>{speechStatus[document.generation.speechState]}，本次语音只生成占位素材。</p>}
       <ul>{paidNodes.map(node => {
         const model = modelFor(models, node.kind, node.params)
+        const upstream=port=>approvalGraph.nodes.find(n=>approvalGraph.edges.some(e=>e.target.nodeId===node.id&&e.target.portId===port&&e.source.nodeId===n.id))
+        const prompt=node.creation?.prompt??upstream('prompt')?.params.text
+        const image=node.creation?.reference?.assetVersionId??upstream('reference')?.params.assetVersionId
         return <li key={node.id}>{liveTitle(node.title, node.kind, canSubmit)} · {model?.id ?? node.params.modelId ?? '未配置模型'} ·
           {node.kind === 'video' ? ` ${node.params.duration} 秒 / ${node.params.resolution} / ${node.params.aspectRatio}` : model?.field?' 原生单张 · '+node.params.size:model?.native?' 原生单张 · '+ratioForSize(node.params.size):` ${node.params.count??1} 张 / ${node.params.size}`} ·
           {canSubmit ? ` ${quote(node.kind, node.params, model)}` : ' 模拟'}
           {node.kind==='video'&&model?.native&&approvalGraph.edges.some(e=>e.target.nodeId===node.id&&e.target.portId==='reference')&&<strong> · 上游图片作首帧</strong>}
-          {node.creation?.reference&&<strong> · {({pair:'首尾帧',first:'首帧',multi:'多图参考'})[node.creation.referenceMode]||'参考图'} × {1+(node.creation.extraRefs?.length||0)}</strong>}</li>
+          {node.creation?.reference&&<strong> · {({pair:'首尾帧',first:'首帧',multi:'多图参考'})[node.creation.referenceMode]||'参考图'} × {1+(node.creation.extraRefs?.length||0)}</strong>}
+          {canSubmit&&prompt&&<div className="prompt-review">{prompt}</div>}
+          {canSubmit&&image&&review([image,...(node.creation?.extraRefs||[])],node.creation?.maskId)}
+          {canSubmit&&!image&&upstream('reference')&&<small>将发送上游生成的图片</small>}</li>
       })}</ul>
       {budget && <p>并发上限 {budget.concurrency} · 同时提交估算上界 {yuan(budget.waveCents)} · 整次点击估算上界 {yuan(budget.totalCents)}
         {budget.maxRunCny !== null && ` · 配置的整次预算上限 ¥${budget.maxRunCny.toFixed(2)}`}</p>}

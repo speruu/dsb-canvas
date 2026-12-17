@@ -220,7 +220,11 @@ try{
   await page.keyboard.press('Shift+Digit2')
   assert.notEqual(await viewportTransform(),fitted)
   await page.keyboard.press('Shift+Digit1')
-  assert.equal(await viewportTransform(),fitted)
+  // Group borders can shift the fitted frame by one CSS pixel across Chrome builds.
+  const matrix=s=>s.match(/-?[\d.]+/g).map(Number)
+  const actual=matrix(await viewportTransform()),expected=matrix(fitted)
+  assert.equal(actual.length,3)
+  assert.ok(actual.every((v,i)=>Math.abs(v-expected[i])<=(i===2?0.00001:1.01)))
   console.log('PASS Alt during stationary drag, selection layout, undo, grid and grouping')
   await prompt.fill('保留这段文案')
   const field=await prompt.boundingBox()

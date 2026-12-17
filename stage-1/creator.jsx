@@ -8,14 +8,14 @@ export function quote(kind, params, model) {
   return cents === null ? '价格未核定' : `约 ${yuan(cents)}`
 }
 
-export function ParameterControls({ kind, params, models, onParam, area, disabled }) {
+export function ParameterControls({ kind, params, models, onParam, area, disabled, hasRef }) {
   const select = (caption, value, entries, change) =>
     <select aria-label={`${area}${caption}`} disabled={disabled || !change} value={value} onChange={event => change?.(event.target.value)}>
       {entries.map(([label, option]) => <option key={option} value={option}>{label}</option>)}
     </select>
   const image = kind === 'image'
   const selected=modelFor({[kind]:models},kind,params)
-  const options=controlsFor(kind,selected)
+  const options=controlsFor(kind,selected,hasRef)
   const native=image&&selected?.native, field=image&&selected?.field
   const quick = area === '快捷'
   const modelChoices = quick && models.length ? models.map(({id},i)=>[i?id:id+' · 默认',id]) : [[models.length ? `默认 · ${models[0].id}` : '未配置模型', ''],
@@ -69,14 +69,14 @@ export function Creator({
     : assets
   const model=modelFor(models,kind,params)
   const firstFrame=!photo&&model?.native
-  const limit=photo?(imageReferences?(model?.field?.maxRefs??(model?.native?5:1)):0):firstFrame?1:0
+  const limit=photo?(imageReferences?(model?.field?.maxRefs??model?.edit?.maxRefs??(model?.native?5:1)):0):firstFrame?1:0
   const refs=hasReference?[creation.reference,...(creation.extraRefs||[]).map(id=>
     assets.find(a=>a.id===id)?.reference||{nodeId:null,assetVersionId:id,label:'不可用的参考图'})]:[]
   const used=choice=>refs.some(r=>r.assetVersionId&&r.assetVersionId===choice.reference?.assetVersionId)
   const referenceLocked=refs.length>=limit
   function removeRef(index){
     const remaining=refs.filter((_,i)=>i!==index)
-    changeCreation({prompt:creation.prompt,reference:remaining[0]||null,
+    changeCreation({...(index&&creation.maskId?{maskId:creation.maskId}:{}),prompt:creation.prompt,reference:remaining[0]||null,
       ...(remaining.length>1?{extraRefs:remaining.slice(1).map(r=>r.assetVersionId)}:{}),
       ...(!photo&&remaining.length&&remaining.length<=5?{referenceMode:remaining.length===1?'first':'multi'}:{})})
   }
@@ -129,6 +129,7 @@ export function Creator({
     {lockedKind && <small>选中的是{photo ? '图片' : '视频'}节点，类型跟随节点，不能切换。
       {hasPromptConnection && <span id="creator-prompt-connection"> 手填提示词会断开该节点的上游连线。可用工具栏的「撤销」恢复。</span>}
     </small>}
+    {creation.maskId&&<button disabled={disabled} onClick={()=>{const {maskId,...next}=creation;changeCreation(next)}}>移除局部蒙版</button>}
     <div className="creator-line">
       <div className="creator-reference">
         <button type="button" disabled={disabled || referenceLocked} onClick={() => setPicker(picker?.type === 'assets' ? null : { type: 'assets' })}>
@@ -182,7 +183,7 @@ export function Creator({
         setPicker(null)
       }} />
     <footer>
-      <ParameterControls kind={kind} params={params} models={models[kind]} onParam={changeParam} area="创作条" disabled={disabled} />
+      <ParameterControls kind={kind} hasRef={hasReference} params={params} models={models[kind]} onParam={changeParam} area="创作条" disabled={disabled} />
       <div className="creator-action" title={!blockedBySelection && !creation.prompt.trim() ? '先写明画面描述' : undefined}>
         {missingLabel && (locateMissing
           ? <button type="button" className="creator-missing" title="定位到缺项节点" disabled={busy} onClick={locateMissing}>{missingLabel}</button>

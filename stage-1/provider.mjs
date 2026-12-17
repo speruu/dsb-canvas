@@ -1,3 +1,4 @@
+import { validateMask } from './mask.mjs'
 import { cleanVisualPrompt, unmarkedOutput } from './output-policy.mjs'
 import { enabledModels, imageProblem, videoProblem, ratioForSize } from './capabilities.mjs'
 import { failure, sniff } from './store.mjs'
@@ -109,11 +110,11 @@ export function createProvider({
       if (!value) throw failure(503, '宿主未读到渠道凭据')
       headers.authorization = `Bearer ${value}`
     }
-    if (body !== undefined) headers['content-type'] = 'application/json'
+    if (body !== undefined && !(body instanceof FormData)) headers['content-type'] = 'application/json'
     return fetchImpl(url, {
       method: body === undefined ? 'GET' : 'POST',
       headers,
-      body: body === undefined ? undefined : JSON.stringify(body),
+      body: body instanceof FormData ? body : JSON.stringify(body),
       redirect: 'error',
       signal: AbortSignal.timeout(timeout),
     })
@@ -150,7 +151,7 @@ export function createProvider({
     configurationId: () => fingerprint(JSON.stringify({ channel, state: state(), account: account() })),
     available: () => state() === 'ready',
     standardReferences:channel.imageFormat==='task-content'||channel.state!=='configured',
-    imageReferences: models.image.some(m=>m.native||m.field) || channel.imageFormat === 'task-content' || channel.state !== 'configured',
+    imageReferences: models.image.some(m=>m.native||m.field||m.edit) || channel.imageFormat === 'task-content' || channel.state !== 'configured',
     async reachable() {
       try {
         const response = await request('models', { authenticate: false, timeout: 6000 })
@@ -158,11 +159,37 @@ export function createProvider({
         return true
       } catch { return false }
     },
-    async submitImage({ model, prompt, size, reference, references=reference?[reference]:[], count=1 }) {
+    async submitImage({ model, prompt, size, mask, reference, references=reference?[reference]:[], count=1 }) {
       requireModel('image',model)
       const chosen=models.image.find(m=>m.id===model)
-      const invalid=imageProblem(chosen,{size,count},references.length)
+      const invalid=imageProblem(chosen,{size,count},references.length,mask)
       if(invalid)throw failure(400,invalid)
+      if(mask&&!references.length)throw failure(400,'蒙版缺少底图')
+      if(chosen.edit&&references.length){
+        if(references.some(r=>!Buffer.isBuffer(r.bytes)||r.bytes.length>7*1024*1024||
+          !['image/png','image/jpeg','image/webp'].includes(r.mediaType)||sniff(r.bytes)[1]!==r.mediaType))
+          throw failure(400,'编辑参考图不可用')
+        if(mask)validateMask(references[0].bytes,mask)
+        let body
+        const fields={model,prompt:cleanVisualPrompt(prompt),size}
+        if(chosen.edit.wire==='json'){
+          const image=({mediaType,bytes})=>({image_url:'data:'+mediaType+';base64,'+bytes.toString('base64')})
+          body={...fields,images:references.map(image),...(mask?{mask:image({mediaType:'image/png',bytes:mask})}:{})}
+          if(Buffer.byteLength(JSON.stringify(body))>imageJsonLimit)throw failure(413,'编辑请求超过上限')
+        }else{
+          body=new FormData()
+          for(const [key,val] of Object.entries(fields))body.set(key,val)
+          references.forEach(({mediaType,bytes},i)=>body.append(references.length>1?'image[]':'image',
+            new Blob([bytes],{type:mediaType}),'input-'+i+'.'+mediaType.slice(6)))
+          if(mask)body.append('mask',new Blob([mask],{type:'image/png'}),'mask.png')
+        }
+        const result=await data(await request('images/edits',{body,timeout:180000}),imageJsonLimit)
+        const encoded=result.data?.[0]?.b64_json
+        if(result.data?.length!==1||typeof encoded!=='string')throw failure(502,'未收到单张编辑成品，请核对渠道记录')
+        const bytes=Buffer.from(encoded,'base64')
+        if(bytes.length>20*1024*1024||bytes.toString('base64')!==encoded)throw failure(502,'编辑成品异常')
+        return {media:[media(bytes,'image')]}
+      }
       if(chosen.field){
         if(!prompt?.trim()||references.some(r=>!Buffer.isBuffer(r.bytes)||!r.bytes.length||
           r.bytes.length>7*1024*1024||!['image/png','image/jpeg','image/webp'].includes(r.mediaType)||

@@ -30,6 +30,7 @@ export function settingsRoutes({route,projectRoute,readJson,json,dataRoot,config
         const requested=row.endpoint
         delete row.endpoint
         delete row.limits
+        delete row.edit
         if(evidence && evidence.session===session && evidence.until>now){
           if(evidence.kinds.includes(kind))row.endpoint=verifiedEndpoint(evidence,kind)
           else if(!prior)throw failure(409,'该模型不支持'+labels[kind]+'生成接口')
@@ -37,6 +38,9 @@ export function settingsRoutes({route,projectRoute,readJson,json,dataRoot,config
         else if(!prior||requested)throw failure(409,'请先核验模型接口，再添加到相应分类')
         if(row.endpoint===endpoints[kind]){
           const limits=evidence?.session===session&&evidence.until>now&&evidence.kinds.includes(kind)?evidence.limits:undefined
+          const proof=evidence?.session===session&&evidence.until>now?evidence:null
+          const edit=proof?.checkedEdit?proof.edit:prior?.edit
+          if(kind==='image'&&edit)row.edit=edit
           if(prior?.limits||limits)row.limits={...prior?.limits,...limits}
         }
         if(row.endpoint===imageField&&(!same||!revisionTier(row.id)))throw failure(409,'图片协议未核验')
@@ -89,14 +93,14 @@ export function settingsRoutes({route,projectRoute,readJson,json,dataRoot,config
             throw failure(409,'模型详情与目录不一致，保留原配置')
           if(row.limits&&listed.limits)row.limits={...listed.limits,...row.limits}
           else if(!row.limits&&listed.limits)row.limits=listed.limits
-          proofs.set(id,{...row,session:revision,until:directory.until})
+          proofs.set(id,{...row,checkedEdit:detail===true||!!row.edit,session:revision,until:directory.until})
         }
         if(revision!==(await load()).describe(profile).revision)throw failure(409,'渠道已变化，请重新读取')
         const ids=id==null?[...directory.rows.keys()]:[id]
         const single=id!=null
         const records=ids.flatMap(id=>{
           const p=proofs.get(id)
-          return p&&(p.kinds.length||single)?[{id,kinds:p.kinds,...(p.limits?{limits:p.limits}:{}),...(p.native?{native:p.native}:{})}]:[]
+          return p&&(p.kinds.length||single)?[{id,kinds:p.kinds,...(p.edit?{edit:p.edit}:{}),...(p.limits?{limits:p.limits}:{}),...(p.native?{native:p.native}:{})}]:[]
         })
         const candidates=[...directory.rows.values()].filter(r=>r.outputs?.length&&!proofs.has(r.id)).map(({id,outputs})=>({id,outputs}))
         return json({records,candidates,hidden:ids.length-records.length,skipped,unverified:ids.filter(id=>!proofs.has(id)).length})
