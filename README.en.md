@@ -2,7 +2,7 @@
 
 **Turn a set of assets into product images and narrated short videos in [DS Bot](https://github.com/Fei-Craft/DS-Bot).** Arrange image and text layers, export artboards as PNGs, and edit locally with your own files. Generation services are optional.
 
-**[Download v0.6.7](https://github.com/speruu/dsb-canvas/releases/download/v0.6.7/dsb-canvas-0.6.7.tgz)** · [Release notes and checksum](https://github.com/speruu/dsb-canvas/releases/tag/v0.6.7) · [中文](README.md) · [Roadmap](ROADMAP.md)
+**[Download v0.8.0](https://github.com/speruu/dsb-canvas/releases/download/v0.8.0/dsb-canvas-0.8.0.tgz)** · [Release notes and checksum](https://github.com/speruu/dsb-canvas/releases/tag/v0.8.0) · [中文](README.md) · [Roadmap](ROADMAP.md)
 
 **New in 0.8.0** · Local video editing, workflow narration, and a host-configured CLI adapter protocol. The DS Bot account list is read-only. Antigravity support is experimental and requires explicit configuration.
 
@@ -18,7 +18,7 @@ Import images, MP4, WAV or MP3 files. Open **短片剪辑** in the left toolbar 
 
 ## Install in DS Bot
 
-1. Download `dsb-canvas-0.6.7.tgz` above and leave it compressed. Before upgrading, export important projects and keep your previous package.
+1. Download `dsb-canvas-0.8.0.tgz` above and leave it compressed. Before upgrading, export important projects and keep your previous package.
 2. Open **Settings → Plugins → Add plugin**. Enter `file:` followed by the absolute path of the downloaded file. On Windows you can use forward slashes.
 3. Check the package name and version, approve the plugin when prompted, then open **Design mode** in the sidebar.
 

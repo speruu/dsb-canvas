@@ -30,14 +30,6 @@ jobs:
       - name: Pack check
         run: npm pack --ignore-scripts --pack-destination dist
 
-      - name: Stage the 0.8.0 package
-        if: github.event_name == 'push' && github.event.head_commit.message == 'Release 0.8.0 - local CLI adapters, workflow narration and short film editor'
-        uses: actions/upload-artifact@v4
-        with:
-          name: canvas-080
-          path: dist/dsb-canvas-0.8.0.tgz
-          if-no-files-found: error
-          retention-days: 2
 
   browser:
     name: chromium flows
@@ -55,30 +47,5 @@ jobs:
           node stage-1/browser.test.mjs
           node stage-1/creator.test.mjs
           node stage-1/live-flow.test.mjs
-
           node stage-1/movie.test.mjs
           node scripts/check-scale.mjs
-
-  publish-080:
-    if: github.event_name == 'push' && github.repository == 'speruu/dsb-canvas' && github.ref == 'refs/heads/main' && github.event.head_commit.message == 'Release 0.8.0 - local CLI adapters, workflow narration and short film editor'
-    needs: [node, browser]
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/download-artifact@v4
-        with:
-          name: canvas-080
-      - name: Publish the verified 0.8.0 build
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-        run: |
-          sha256sum dsb-canvas-0.8.0.tgz > SHA256SUMS
-          gh release create v0.8.0 dsb-canvas-0.8.0.tgz SHA256SUMS --target "$GITHUB_SHA" \
-            --title 'DS Bot 无限画布 0.8.0 · 短片剪辑与配音' \
-            --notes '新增分镜、字幕、多轨音频和本地成片导出，支持画板批量出图、工作流渠道配音和本机订阅适配。配音默认模拟，实验 CLI 须单独启用。升级前请导出项目。下载下方 tgz，保留压缩包安装。[安装、兼容性与验证范围](https://github.com/speruu/dsb-canvas/blob/v0.8.0/docs/release.md)'
-          mkdir check
-          gh release download v0.8.0 --dir check
-          cd check
-          sha256sum -c SHA256SUMS
