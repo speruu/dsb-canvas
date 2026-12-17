@@ -1,3 +1,4 @@
+import {own,uniqueId} from './compat.mjs'
 import {useEffect,useLayoutEffect,useRef,useState} from 'react'
 import {newLayer,newSheet,pageSize,paintSheet,presets,resizePage,validSheets} from './sheets.mjs'
 
@@ -82,7 +83,7 @@ export function SheetEditor({saved,selected,versions,url,label,commit,request,cl
   function replace(p,id=layerId){apply(pages.map((item,i)=>i===index?p:item),index,id)}
   function patch(fields){replace({...page,...fields})}
   function update(fields){
-    if(!current||current.locked&&!Object.hasOwn(fields,'locked'))return
+    if(!current||current.locked&&!own(fields,'locked'))return
     patch({layers:layers.map(l=>l.id===layerId?{...l,...fields}:l)})
   }
   function move(delta){
@@ -92,8 +93,8 @@ export function SheetEditor({saved,selected,versions,url,label,commit,request,cl
   }
   function append(l){replace({...page,layers:[...layers,l]},l.id)}
   function copy(){
-    const p={...page,id:crypto.randomUUID(),name:(page.name.slice(0,43)+' 副本'),
-      layers:layers.map(l=>({...l,id:crypto.randomUUID()}))}
+    const p={...page,id:uniqueId(),name:(page.name.slice(0,43)+' 副本'),
+      layers:layers.map(l=>({...l,id:uniqueId()}))}
     apply([...pages,p],pages.length,null)
   }
   function resize(w,h){
@@ -105,7 +106,7 @@ export function SheetEditor({saved,selected,versions,url,label,commit,request,cl
     const rect=canvas.current.getBoundingClientRect()
     const x=(e.clientX-rect.x)/scale,y=(e.clientY-rect.y)/scale
     const resize=e.target.classList.contains('layer-grip')
-    const layer=resize?current:layers.findLast(l=>!l.locked&&x>=l.x&&x<=l.x+l.width&&y>=l.y&&y<=l.y+l.height)
+    const layer=resize?current:[...layers].reverse().find(l=>!l.locked&&x>=l.x&&x<=l.x+l.width&&y>=l.y&&y<=l.y+l.height)
     pick(layer?.id||null)
     if(!layer||layer.locked)return
     e.currentTarget.setPointerCapture(e.pointerId)

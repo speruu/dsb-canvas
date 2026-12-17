@@ -2,7 +2,7 @@ import { imageProblem } from './capabilities.mjs'
 import { validateMask } from './mask.mjs'
 import { createHash, randomUUID } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
-import { checkStructure, creationInputs, graphForRun, isCreative, modelFor, nodeIssues, orderGraph, uuid } from './model.mjs'
+import { checkStructure, creationInputs, graphForRun, billable, modelFor, nodeIssues, orderGraph, uuid } from './model.mjs'
 import { funding } from './budget.mjs'
 import { defaultConcurrency } from './channel.mjs'
 import { addAsset, failure, documentLimit } from './store.mjs'
@@ -142,13 +142,13 @@ export function createGeneration(store, adapter, withSubmitSlot = createSubmissi
     let pending = true
     for (const index of indexes) {
       if (run.channelId !== adapter.channelId) throw failure(409, '账号已变化，请恢复原账号再取件')
-      try { media.push({ index, entry: await adapter.content(remoteId, kind, index) }) }
+      try { media.push({ index, entry: await adapter.content(remoteId, kind, index,step.execution.nativeTask===true) }) }
       catch (error) { remaining.push(index); pending &&= error.status === 409 }
     }
     await saveMedia(runId, step, media, remaining, pending)
   }
   async function saveMedia(runId, step, media, remaining = [], pending = false) {
-    const { kind } = step.execution
+    const kind=step.execution.kind==='speech'?'audio':step.execution.kind
     try {
       await store.transact(async (document, writeOutput) => {
         const run = requireRun(document, runId)
@@ -156,7 +156,7 @@ export function createGeneration(store, adapter, withSubmitSlot = createSubmissi
         if (next.status === 'completed') return
         const values = [...(next.outputs.images ?? [])]
         for (const { index, entry } of media) {
-          const name = kind === 'image' ? '生成图片 ' + (index + 1) : '生成视频'
+          const name = kind === 'image' ? '生成图片 ' + (index + 1) : kind==='audio'?'工作流配音':'生成视频'
           const version = await writeOutput(kind, name, step.id, entry)
           values.push({ kind, assetVersionId: version.id, index })
         }
@@ -174,7 +174,7 @@ export function createGeneration(store, adapter, withSubmitSlot = createSubmissi
         updateRun(document, run)
       })
     } catch {
-      await patchStep(runId, step.id, next => { next.execution.phase = 'download_error' })
+      await patchStep(runId, step.id, next => { next.execution.phase = next.execution.remoteId?'download_error':'submission_unknown' })
     }
   }
 
@@ -250,7 +250,8 @@ export function createGeneration(store, adapter, withSubmitSlot = createSubmissi
       }
       let receipt
       try {
-        receipt = node.kind === 'image'
+        receipt = node.kind==='speech'?await adapter.submitSpeech({model:step.execution.model,text:inputs.text.text,
+          speaker:node.params.speaker,speed:node.params.speed}):node.kind === 'image'
           ? await adapter.submitImage({ model: step.execution.model, prompt: inputs.prompt.text,
             size: node.params.size, count: node.params.count ?? 1, reference:references[0],references,...(mask?{mask}:{}) })
           : { taskId: await adapter.submitVideo({ ...node.params, references, referenceMode:node.creation?.referenceMode??(inputs.reference&&!node.creation?'first':undefined), model: step.execution.model, prompt: inputs.prompt.text }), indexes: [0] }
@@ -263,6 +264,7 @@ export function createGeneration(store, adapter, withSubmitSlot = createSubmissi
         return
       }
       const recorded = await patchStep(runId, step.id, next => {
+        if(node.kind==='video'&&references.length)next.execution.nativeTask=true
         next.execution.remoteId = receipt.taskId
         next.execution.indexes = receipt.indexes
         next.execution.phase = node.kind === 'image' ? 'ready' : 'remote_pending'
@@ -288,7 +290,7 @@ export function createGeneration(store, adapter, withSubmitSlot = createSubmissi
           if (steps.get(id)?.status !== 'waiting' || inFlight.has(id)) return false
           const dependencies = incoming.get(id)
           if (dependencies.some(edge => steps.get(edge.source.nodeId)?.status === 'failed')) return true
-          return (!isCreative(byId.get(id)) || (allowPaid && inFlight.size < limits.concurrency)) &&
+          return (!billable(byId.get(id)) || (allowPaid && inFlight.size < limits.concurrency)) &&
             dependencies.every(edge => steps.get(edge.source.nodeId)?.status === 'completed')
         })
         if (!nodeId) {
@@ -310,7 +312,7 @@ export function createGeneration(store, adapter, withSubmitSlot = createSubmissi
         const node = byId.get(nodeId)
         const inputs = { ...Object.fromEntries(dependencies.map(edge =>
           [edge.target.portId, steps.get(edge.source.nodeId).outputs[edge.source.portId]])), ...creationInputs(node) }
-        if (isCreative(node)) {
+        if (billable(node)) {
           inFlight.set(nodeId, withSubmitSlot(() => submit(runId, node, step, inputs))
             .then(() => ({ nodeId }), error => ({ nodeId, error })))
         } else await local(runId, node, step.id, inputs)
@@ -347,10 +349,11 @@ export function createGeneration(store, adapter, withSubmitSlot = createSubmissi
           throw failure(413, '项目即将达到存储上限，请先导出并新建项目')
         if(wantLive)for(const node of paidNodes){
           const model=modelFor(adapter.models,node.kind,node.params)
-          if(node.kind==='image'){
+          if(node.kind==='speech'&&!adapter.submitSpeech)throw failure(400,'当前渠道不支持工作流配音')
+          if(node.kind==='image'||node.kind==='video'){
             const ids=node.creation?.reference?[node.creation.reference.assetVersionId,...(node.creation.extraRefs||[])]:[]
             const linked=graph.edges.some(e=>e.target.nodeId===node.id&&e.target.portId==='reference')
-            const issue=imageProblem(model,node.params,ids.length||(linked?1:0),node.creation?.maskId)
+            const issue=node.kind==='image'&&imageProblem(model,node.params,ids.length||(linked?1:0),node.creation?.maskId)
             if(issue)throw failure(400,issue)
             if(node.creation?.maskId)ids.push(node.creation.maskId)
             if((model?.field||model?.native||model?.edit?.wire==='json')&&ids.reduce((n,id)=>n+4*Math.ceil((document.assetVersions.find(v=>v.id===id)?.byteLength||0)/3),0)>32*1024*1024-32768)
@@ -398,7 +401,7 @@ export function createGeneration(store, adapter, withSubmitSlot = createSubmissi
           for (const node of graph.nodes.filter(item => item.kind !== 'group')) {
             document.nodeRuns.push({ id: randomUUID(), projectId: run.projectId, runId: run.id, nodeId: node.id,
               status: 'waiting', inputs: {}, outputs: {},
-              ...(isCreative(node) ? { execution: { phase: 'waiting', kind: node.kind,
+              ...(billable(node) ? { execution: { phase: 'waiting', kind: node.kind,
                 model: modelFor(adapter.models, node.kind, node.params).id } } : {}) })
           }
           run.status = 'running'
@@ -434,7 +437,7 @@ export function createGeneration(store, adapter, withSubmitSlot = createSubmissi
       if (action === 'query') {
         if (step.execution.kind !== 'video') throw failure(400, '只有视频节点支持查询')
         let observed
-        try { observed = await adapter.status(step.execution.remoteId) } catch { observed = 'progress_unavailable' }
+        try { observed = await adapter.status(step.execution.remoteId,step.execution.nativeTask===true) } catch { observed = 'progress_unavailable' }
         await patchStep(runId, step.id, next => {
           next.execution.phase = observed === 'pending' ? 'remote_pending' : observed
           if (observed === 'failed') next.status = 'failed'

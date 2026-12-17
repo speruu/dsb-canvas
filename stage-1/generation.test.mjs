@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { readFile, writeFile } from 'node:fs/promises'
 import test from 'node:test'
 import { createStore } from './store.mjs'
+import { createProvider } from './provider.mjs'
 import { createGeneration } from './generation.mjs'
 import { createStudioRoutes } from './http.mjs'
 import { loadChannel, parseChannel } from './channel.mjs'
@@ -478,4 +479,31 @@ test('speech-only configuration uses a model selector without requesting upstrea
   assert.equal(completed.document.runs[0].mode, 'mock')
   assert.equal(completed.document.assetVersions[0].source.kind, 'mock')
   assert.deepEqual(observations.visits, [])
+})
+
+test('opt-in workflow narration charges only confirmed text and never replays ambiguous delivery',async()=>{
+  for(const lost of [false,true]){
+    const {store,graph,branches:[speech]}=await setupBranches(['speech'])
+    Object.assign(speech.node.params,{delivery:'live',speaker:'alloy',speed:1.1})
+    const saved=await store.save({graph,draftSeq:1})
+    const op=randomUUID(),calls=[]
+    const provider=createProvider({channel:parseChannel(withSpeech),readCredential:()=>String(42),
+      fetchImpl:async(url,init)=>{
+        if(init.method==='GET')return Response.json({})
+        assert.equal(url.pathname,'/v1/audio/speech')
+        calls.push(JSON.parse(init.body))
+        if(lost)throw Error('timeout')
+        return new Response(Buffer.concat([Buffer.from('ID3'),Buffer.alloc(200)]))
+      }})
+    const run=()=>createGeneration(store,provider).confirm(saved.graph.headRevisionId,op)
+    const result=await run()
+    assert.equal(result.document.runs[0].budget.totalCents,1)
+    if(lost)assert.equal(step(result,speech.node).execution.phase,'submission_unknown')
+    else{
+      assert.equal(step(result,speech.output).inputs.media.kind,'audio')
+      assert.equal(result.document.assetVersions[0].mediaType,'audio/mpeg')
+    }
+    await run()
+    assert.deepEqual(calls,[{input:graph.nodes[0].params.text,voice:'alloy',speed:1.1,response_format:'mp3',model:'fixture-speech'}])
+  }
 })

@@ -1,3 +1,4 @@
+import {uniqueId} from './compat.mjs'
 import { useEffect, useRef, useState } from 'react'
 import { hostAgents } from './host-agents.mjs'
 import { ability } from './capabilities.mjs'
@@ -157,11 +158,12 @@ export function ChannelPanel({desktop,tools,field:writeDraft,request,close,refre
   useEffect(()=>{
     if(!desktop)return
     const controller=new AbortController()
+    const timer=setTimeout(()=>controller.abort(),10000)
     let active=true
     setAgents(null)
-    hostAgents(globalThis.fetch,AbortSignal.any([controller.signal,AbortSignal.timeout(10000)]))
+    hostAgents(globalThis.fetch,controller.signal)
       .then(list=>{if(active)setAgents(list)},()=>{if(active)setAgents({failed:true})})
-    return ()=>{active=false;controller.abort()}
+    return ()=>{active=false;clearTimeout(timer);controller.abort()}
   },[desktop,scan])
   const localBox=<section className="local-box">
     <div className="config-row"><b>本地订阅</b>
@@ -170,7 +172,7 @@ export function ChannelPanel({desktop,tools,field:writeDraft,request,close,refre
       }}>{checking?'检测中…':'重新检测'}</button></div>
     {subscriptions.map(p=><div className="account-line" key={p.id}>
       <i data-on={p.available}/><div><b>{p.name}</b>
-      <small>{p.available?ability('image',p).billing+' · '+ability('image',p).input:p.reason||'未连接'}</small></div></div>)}
+      <small>{p.experimental?p.reason:p.available?ability('image',p).billing+' · '+ability('image',p).input:p.reason||'未连接'}</small></div></div>)}
     {!subscriptions.length&&<small>{localStatus.checking?'正在检测…':'暂未发现本地订阅'}</small>}
     {desktop&&<details className="host-cli"><summary>DS Bot 本地 CLI · {agents?.failed?'暂不可读':agents?agents.items.length+' 项':'读取中…'}</summary>
       {agents?.failed?<p>宿主未返回列表，仍可独立检测本机订阅。</p>:agents&&<>
@@ -180,7 +182,7 @@ export function ChannelPanel({desktop,tools,field:writeDraft,request,close,refre
       </>}
     </details>}
     <details><summary>如何添加订阅？</summary>
-      <p>使用本机 CLI 登录订阅。独立登录目录和已授权的图片桥接服务可由宿主配置，重启后检测。登录状态不保证生图权限。</p></details>
+      <p>使用本机 CLI 登录订阅。独立登录目录和图片桥接服务可由宿主配置。兼容 dsb-image-v1 的订阅程序通过 DSB_IMAGE_CLI_别名 接入。Antigravity 实验接口需设置 DSB_AGY_CLI 和 DSB_AGY_ARTIFACTS，分别指向程序与会话产物根目录。重启后检测。登录状态不保证生图权限。</p></details>
   </section>
   const controlsDisabled=busy||!snapshot||snapshot.invalid
   const saveDisabled=controlsDisabled||!name.trim()||!changed||!priced||config.maxRunCny==null||config.maxRunCny<0||!config.baseUrl||!config.credentialEnv
@@ -278,7 +280,7 @@ export function ChannelPanel({desktop,tools,field:writeDraft,request,close,refre
         <p>{[...line].length} 字符 · 约 {Math.ceil([...line.trim()].length/(4*speed))} 秒（中文估算） · 预估 ¥{cost??'未知'} · MP3</p>
         {verify?<><p>将向 {snapshot.name}（{config.baseUrl}） 发送以上文本并计费，请确认允许外发。</p>
           <button disabled={busy} onClick={()=>setVerify(null)}>取消</button> <button className="primary" disabled={busy} onClick={create}>确认付费提交</button></>:
-          <button className="primary" disabled={busy||!line.trim()||cost===null||!speechVoice.trim()} onClick={()=>{say('');setVerify(crypto.randomUUID())}}>合成语音</button>}</>}
+          <button className="primary" disabled={busy||!line.trim()||cost===null||!speechVoice.trim()} onClick={()=>{say('');setVerify(uniqueId())}}>合成语音</button>}</>}
       </div>
     </div>
     <footer className="config-foot">

@@ -1,5 +1,5 @@
 import { cleanVisualPrompt } from './output-policy.mjs'
-import { spawn } from 'node:child_process'
+import { invoke as runCLI } from './cli-runtime.mjs'
 import { access, mkdir, mkdtemp, readdir, lstat, writeFile, readFile, unlink, rmdir, realpath } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join, resolve, delimiter, isAbsolute } from 'node:path'
@@ -40,21 +40,8 @@ async function executable() {
 }
 
 // No inherited provider keys. CLI reads its own login using the normal account mechanism.
-function invoke([bin,...prefix],args,cwd,input='',timeout=12000,profileHome){
-  return new Promise((accept,reject)=>{
-    const env=Object.fromEntries(Object.entries(process.env).filter(([k]) =>
-      /^(path|home|userprofile|systemroot|windir|localappdata|appdata|programdata|temp|tmp|lang|username|comspec|codex_home|https?_proxy|all_proxy|no_proxy|systemdrive|homedrive|homepath|pathext|programfiles|ssl_cert_file|term)$/i.test(k)))
-    if(profileHome) env.CODEX_HOME=profileHome
-    const child=spawn(bin,[...prefix,...args],{cwd,env,windowsHide:true,shell:false,timeout,stdio:['pipe','pipe','pipe']})
-    let output='',diagnostic=''
-    child.stdout.setEncoding('utf8');child.stderr.setEncoding('utf8')
-    child.stdout.on('data',s=>{if(output.length<2000000)output+=s})
-    child.stderr.on('data',s=>{if(diagnostic.length<1200)diagnostic+=s})
-    child.stdin.on('error',()=>{})
-    child.once('error',()=>reject(Error('CLI launch failed')))
-    child.once('close',code=>accept({code,output,diagnostic}))
-    child.stdin.end(input)
-  })
+function invoke(cmd,args,cwd,input,timeout,profileHome){
+  return runCLI(cmd,args,cwd,input,timeout,profileHome||process.env.CODEX_HOME)
 }
 
 async function signedIn(cmd,profileHome){

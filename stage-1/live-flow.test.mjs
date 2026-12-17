@@ -40,7 +40,7 @@ try {
   await button('运行记录').click()
   await button('确认生成').click()
   const dialog = page.getByRole('dialog', { name: '确认渠道生成' })
-  await dialog.getByText(/语音渠道未验证/).waitFor()
+  await dialog.getByText(/未开启渠道配音/).waitFor()
   await dialog.getByText(/并发上限 2.*整次点击估算上界/).waitFor()
   assert.equal(observations.video, 0)
   await button('确认提交').click()

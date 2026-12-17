@@ -30,10 +30,11 @@ function list(value, copy) {
 function graphCopy(graph) {
   require(record(graph), '缺少图')
   return {
+    ...(graph.movie===undefined?{}:{movie:structuredClone(graph.movie)}),
     ...(graph.sheets===undefined?{}:{sheets:structuredClone(graph.sheets)}),
     nodes: list(graph.nodes, node => ({
       ...flat(node, 'id kind version title parentId'), position: flat(node.position, 'x y'),
-      params: flat(node.params, 'text assetVersionId size count duration resolution aspectRatio voice format label modelId width height'),
+      params: flat(node.params, 'text assetVersionId size count duration resolution aspectRatio voice format delivery speaker speed label modelId width height'),
       ...(node.creation === undefined ? {} : { creation: {
         ...flat(node.creation, 'prompt referenceMode maskId'),
         ...(node.creation.extraRefs===undefined?{}:{extraRefs:list(node.creation.extraRefs,id=>{require(uuid(id),'参考图编号无效');return id})}),

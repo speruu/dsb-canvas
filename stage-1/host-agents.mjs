@@ -1,6 +1,7 @@
+import {timeoutSignal} from './compat.mjs'
 // DS Bot's read-only catalog. Never retain account details, paths, quotas,
 // commands or environment fields, and never turn a catalog entry into an executable.
-export async function hostAgents(transport=globalThis.fetch,signal=AbortSignal.timeout(10000)){
+export async function hostAgents(transport=globalThis.fetch,signal=timeoutSignal(10000)){
   const response=await transport('/api/bot',{method:'POST',credentials:'same-origin',redirect:'error',
     headers:{'content-type':'application/json'},body:JSON.stringify({endpoint:'local-agents',payload:{}}),signal})
   if(!response.ok)throw Error('客户端未提供 CLI 列表')

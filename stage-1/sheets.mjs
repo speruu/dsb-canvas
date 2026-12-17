@@ -1,3 +1,4 @@
+import {uniqueId} from './compat.mjs'
 // Artboards are part of the saved graph, separate from executable workflow nodes.
 // The allow-list also applies to imported project archives.
 const exact=(obj,keys)=>obj&&typeof obj==='object'&&!Array.isArray(obj)&&
@@ -30,7 +31,7 @@ export function validSheets(sheets,versions){
     }))&&JSON.stringify(sheets).length<=240000
 }
 
-const id=()=>globalThis.crypto.randomUUID()
+const id=()=>uniqueId()
 export const presets=[['商品主图',2000,2000],['场景图',2000,1500],['详情页',1464,2400],['横幅',1464,600],['竖版',1080,1920]]
 export function newSheet(index=0){
   const [name,width,height]=presets[index]

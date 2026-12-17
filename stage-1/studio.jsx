@@ -184,7 +184,8 @@ export function QuickDock({generating,tools,field,project,request,versions,url,l
   const channel=project.generation.available && !!models.image?.length
   const kind=mode==='video'?'video':'image'
   // Pin the first usable source. Losing a subscription must never silently switch to a paid channel.
-  const first=sources.length?'local:'+sources[0].id:channel?'channel':''
+  const preferred=sources.find(p=>!p.experimental)
+  const first=preferred?'local:'+preferred.id:channel?'channel':''
   useEffect(()=>{if(!choice&&!status.checking&&first)choose(first)},[choice,first,status.checking])
   const source=choice||(!status.checking?first:'')
   const provider=sources.find(p=>'local:'+p.id===source)
@@ -225,7 +226,7 @@ export function QuickDock({generating,tools,field,project,request,versions,url,l
     if(mask&&!caps.mask){warn('当前来源不支持局部蒙版，请先移除蒙版或选择已核验的编辑模型');return}
     if(!prompt.trim()){text.current?.focus();return}
     if(videoInput&&videoMode!=='text'&&!validFrames(videoMode,refs.length)){warn(videoMode==='pair'?'请依次添加首帧和尾帧':'请先添加参考图');return}
-    if(model?.field&&refs.reduce((s,id)=>s+4*Math.ceil((usable.find(v=>v.id===id)?.byteLength||0)/3),0)>32*1024*1024-32768){warn('参考图编码后超过 32 MiB，请减少图片或压缩后重试');return}
+    if((model?.field||model?.native||model?.edit?.wire==='json')&&refs.reduce((s,id)=>s+4*Math.ceil((usable.find(v=>v.id===id)?.byteLength||0)/3),0)>32*1024*1024-32768){warn('参考图编码后超过 32 MiB，请减少图片或压缩后重试');return}
     if(refs.some(id=>!usable.some(v=>v.id===id))){warn('参考图不可用，请重新选择');return}
     if(refs.length>max){warn('请先移除超出当前渠道限制的参考图');return}
     const issue=!local&&(kind==='image'?imageProblem(model,form.image,refs.length,mask):
@@ -259,8 +260,8 @@ export function QuickDock({generating,tools,field,project,request,versions,url,l
       <Tool name="star" label="提示词灵感" aria-expanded={inspire} disabled={disabled} onClick={()=>{pick(false);toggleIdeas(!inspire)}}>灵感</Tool>
       <div className="source-select">
         {kind==='image'&&<>
-        {first?<label className="source-picker" data-paid={source==='channel'}>
-          <span>来源</span><select aria-label="图片来源" title={source==='channel'?(project.generation.channelName||'自定义渠道')+' · 按生成张数计费，提交前确认费用':provider?.bridge?'本机桥接服务':'使用本地订阅额度'} disabled={disabled||status.checking} value={source} onChange={e=>{
+        {first||sources.length?<label className="source-picker" data-paid={source==='channel'}>
+          <span>来源</span><select aria-label="图片来源" title={source==='channel'?(project.generation.channelName||'自定义渠道')+' · 按生成张数计费，提交前确认费用':provider?.experimental?'实验接口 · 账号及费用待核验':provider?.bridge?'本机桥接服务':'使用本地订阅额度'} disabled={disabled||status.checking} value={source} onChange={e=>{
           if(e.target.value==='settings'){settings('image');return}
           choose(e.target.value);pick(false);warn('')
         }}>
@@ -325,7 +326,7 @@ export function QuickDock({generating,tools,field,project,request,versions,url,l
     <footer>
       {local?<><select aria-label="目标画幅" value={ratio} onChange={e=>setRatio(e.target.value)} disabled={disabled}>
         {ratios.map(r=><option key={r} value={r}>{r}</option>)}</select>
-        <small className="source-caption"><i/>{provider.bridge?'费用以桥接服务为准':'使用订阅额度'}</small>
+        <small className="source-caption"><i/>{provider.experimental?'实验接口 · 请核对费用':provider.bridge?'费用以桥接服务为准':'使用订阅额度'}</small>
         <small className="resolution-info">原生尺寸随模型 · 可放大导出</small></>:channelReady?
         <ParameterControls kind={kind} area="快捷" hasRef={!!refs.length} params={form[kind]} models={models[kind]} onParam={(k,v)=>{
           warn('')

@@ -10,15 +10,16 @@ const ratios = new Set(['1:1', '3:2', '2:3', '4:5', '16:9', '9:16'])
 // Only trusted host adapters are registered here. Never accept commands or paths from the UI.
 export function localRoutes({ route, projectRoute, readJson, json, dataRoot, local = subscriptionSources() }) {
   const providers = (Array.isArray(local) ? local : [local]).map(p => ({
-    id:p.id ?? 'codex', name:p.name ?? 'Codex', bridge:p.bridge===true, maxRefs:p.maxRefs ?? 5, status:p.status, generate:p.generate,
+    id:p.id ?? 'codex', name:p.name ?? 'Codex', experimental:p.experimental===true, bridge:p.bridge===true, maxRefs:p.maxRefs ?? 5, status:p.status, generate:p.generate,
   }))
   if (new Set(providers.map(p=>p.id)).size !== providers.length ||
       providers.some(p => !/^[a-z0-9-]{1,40}$/.test(p.id) || !Number.isInteger(p.maxRefs) || p.maxRefs<0 || p.maxRefs>5))
     throw Error('Invalid image adapter')
-  const describe = async ({ id,name,maxRefs,bridge,status }) => {
+  const describe = async ({ id,name,maxRefs,bridge,experimental,status }) => {
     try {
       const result = await status()
-      return { id,name,maxRefs,bridge,available:result.available===true,reason:result.reason }
+      if(result.maxRefs!==undefined&&(!Number.isInteger(result.maxRefs)||result.maxRefs<0||result.maxRefs>5))throw Error('Invalid capability')
+      return { id,name,maxRefs:result.maxRefs??maxRefs,bridge,...(experimental?{experimental}:{}),available:result.available===true,reason:result.reason }
     } catch { return { id,name,maxRefs,available:false,reason:'暂时无法检测登录状态' } }
   }
   async function inspect() {
@@ -44,8 +45,9 @@ export function localRoutes({ route, projectRoute, readJson, json, dataRoot, loc
       if (!prompt || prompt.length > 4000 || !revisionId || current.graph.headRevisionId !== revisionId)
         throw failure(409, '项目已变化，请重新确认画面')
       const provider = providers.find(p=>p.id===body.providerId)
-      if (!provider || !(await describe(provider)).available) throw failure(409, '原订阅不可用，请重新选择图片来源')
-      if (refs.length>provider.maxRefs) throw failure(400, '参考图超过当前来源限制')
+      const currentSource=provider&&await describe(provider)
+      if (!currentSource?.available||provider.experimental&&body.experimental!==true) throw failure(409, '原订阅不可用，请重新选择图片来源')
+      if (refs.length>currentSource.maxRefs) throw failure(400, '参考图超过当前来源限制')
       if (Buffer.byteLength(JSON.stringify(current)) > documentLimit - 64000) throw failure(413, '存储空间不足，先导出备份并新建项目')
       const references = []
       for (const id of refs) {
