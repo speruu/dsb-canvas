@@ -1,3 +1,5 @@
+import {imageRequest,videoRequest,audioRequest,extractImage} from './media-wire.mjs'
+import {audioIssue,authTypes,contract} from './media-library.mjs'
 import { validateMask } from './mask.mjs'
 import { cleanVisualPrompt, unmarkedOutput } from './output-policy.mjs'
 import { enabledModels, imageProblem, referenceProblem, videoProblem, ratioForSize } from './capabilities.mjs'
@@ -99,7 +101,7 @@ export function createProvider({
   }
   const account = () => fingerprint(JSON.stringify([channel.channelId, channel.credentialEnv, credential()]))
   const state = () => channel.state !== 'configured' ? channel.state : credential() ? 'ready' : 'credential_missing'
-  async function request(path, { body, authenticate = true, timeout = 90_000 } = {}) {
+  async function request(path, { body, authenticate = true, auth='bearer', timeout = 90_000 } = {}) {
     if (channel.state !== 'configured') throw failure(503, '还没配置渠道')
     const url = endpoint(path)
     if (url.origin !== endpoint('').origin || url.username || url.password || url.hash)
@@ -108,7 +110,9 @@ export function createProvider({
     if (authenticate) {
       const value = credential()
       if (!value) throw failure(503, '宿主未读到渠道凭据')
-      headers.authorization = `Bearer ${value}`
+      if(auth==='bearer')headers.authorization = `Bearer ${value}`
+      else if(Object.hasOwn(authTypes,auth))headers[authTypes[auth]]=value
+      else throw failure(400,'鉴权方式无效')
     }
     if (body !== undefined && !(body instanceof FormData)) headers['content-type'] = 'application/json'
     return fetchImpl(url, {
@@ -136,8 +140,8 @@ export function createProvider({
     if (!(kind === 'video' ? validMp4(bytes) : validPng(bytes))) throw failure(502, '媒体文件不完整或格式不匹配')
     return { bytes, mediaType: kind === 'video' ? 'video/mp4' : 'image/png' }
   }
-  async function fetchMedia(path, kind) {
-    const response = await request(path, { authenticate: false, timeout: 60_000 })
+  async function fetchMedia(path, kind, auth) {
+    const response = await request(path, { authenticate: !!auth, auth, timeout: 60_000 })
     const mediaType = kind === 'video' ? 'video/mp4' : 'image/png'
     if (!response.ok || response.headers.get('content-type')?.split(';')[0].trim().toLowerCase() !== mediaType) {
       await response.body?.cancel().catch(() => {})
@@ -170,11 +174,16 @@ export function createProvider({
     }else throw failure(502,'缺少图片')
     if(bytes.length>32&&bytes.readUInt16BE()===0xffd8&&bytes.readUInt16BE(bytes.length-2)===0xffd9)
       return {media:[{bytes,mediaType:'image/jpeg'}]}
+    if(bytes.length>32&&bytes.toString('ascii',8,12)==='WEBP'&&bytes.toString('ascii',0,4)==='RIFF'&&bytes.readUInt32LE(4)+8===bytes.length)return {media:[{bytes,mediaType:'image/webp'}]}
     return {media:[media(bytes,'image')]}
   }
-  async function videoStatus(taskId,native){
+  async function videoStatus(taskId,native,auth,protocol,variant){
     const id=encodeURIComponent(checkId(taskId))
-    const result=await data(await request((native?'content_generation/tasks/':'videos/')+id,{timeout:15000}))
+    const prefix=typeof variant==='string'&&/^[a-zA-Z0-9_-]{1,32}$/.test(variant)?variant+'/':''
+    const path=protocol==='dimensions'?'video/generations/':protocol==='framesV2'?'/'+prefix+'v2/video_generation/':native?'content_generation/tasks/':'videos/'
+    const payload=await data(await request(path+id,{timeout:protocol==='pictureTask'?60000:15000,auth}),protocol==='pictureTask'?90*1024*1024:jsonLimit)
+    const result=protocol==='framesV2'?payload.task:payload
+    if(!result)throw failure(502,'未收到任务状态')
     if((result.id??result.task_id??taskId)!==taskId)throw failure(502,'视频任务编号不匹配')
     return result
   }
@@ -184,7 +193,7 @@ export function createProvider({
     configurationId: () => fingerprint(JSON.stringify({ channel, state: state(), account: account() })),
     available: () => state() === 'ready',
     standardReferences:channel.imageFormat==='task-content'||channel.state!=='configured',
-    imageReferences: models.image.some(m=>m.native||m.field||m.edit) || channel.imageFormat === 'task-content' || channel.state !== 'configured',
+    imageReferences: models.image.some(m=>m.recipe?.refs||m.native||m.field||m.edit) || channel.imageFormat === 'task-content' || channel.state !== 'configured',
     async reachable() {
       try {
         const response = await request('models', { authenticate: false, timeout: 6000 })
@@ -192,14 +201,27 @@ export function createProvider({
         return true
       } catch { return false }
     },
-    async submitImage({ model, prompt, size, mask, reference, references=reference?[reference]:[], count=1 }) {
+    async submitImage({ model, prompt, size, tier, quality, mask, reference, references=reference?[reference]:[], count=1 }) {
       requireModel('image',model)
       const chosen=models.image.find(m=>m.id===model)
-      const invalid=imageProblem(chosen,{size,count},references.length,mask)
+      const invalid=imageProblem(chosen,{size,count,tier,quality},references.length,mask)
       if(invalid)throw failure(400,invalid)
       if(mask&&!references.length)throw failure(400,'蒙版缺少底图')
       const overflow=referenceProblem(chosen,[...references.map(r=>r.bytes?.length||0),mask?.length||0])
       if(overflow)throw failure(413,overflow)
+      if(chosen.recipe){
+        const {recipe}=chosen
+        if(!prompt?.trim()||references.some(r=>!Buffer.isBuffer(r.bytes)||r.bytes.length>7*1024*1024||
+           !['image/png','image/jpeg','image/webp'].includes(r.mediaType)||sniff(r.bytes)[1]!==r.mediaType))
+          throw failure(400,'提示词或参考图无效')
+        if(mask)validateMask(references[0].bytes,mask)
+        if(recipe.type==='parts'&&(!/^[\w.-]+$/.test(model)||recipe.path.startsWith('v1beta/')&&endpoint('').pathname!=='/v1/'))throw failure(400,'原生模型路径无效')
+        const {path,body}=imageRequest(recipe,{model,prompt,size,tier,quality,references,mask})
+        const result=await data(await request(path,{body,timeout:180000,auth:recipe.auth}),90*1024*1024)
+        if(recipe.type==='pictureTask'&&!result.data?.[0]&&!result.content?.image_url)
+          return {taskId:checkId(result.id??result.task_id),indexes:[0],pending:true}
+        return singleImage(extractImage(result),recipe.type==='array')
+      }
       const inline=chosen.edit?.inlinePng?{response_format:'b64_json',output_format:'png'}:{}
       if(chosen.edit&&references.length){
         if(references.some(r=>!Buffer.isBuffer(r.bytes)||r.bytes.length>7*1024*1024||
@@ -233,11 +255,11 @@ export function createProvider({
         return singleImage(result,chosen.field.array)
       }
       if(chosen.native){
-        const aspectRatio=ratioForSize(size)
-        if(!aspectRatio||count!==1||references.length>5||!/^[a-zA-Z0-9._-]+$/.test(model)||new URL(channel.baseUrl).pathname!=='/v1')
+        const aspectRatio=size==='auto'?undefined:ratioForSize(size)
+        if(!aspectRatio&&size!=='auto'||count!==1||references.length>5||!/^[a-zA-Z0-9._-]+$/.test(model)||new URL(channel.baseUrl).pathname!=='/v1')
           throw failure(400,'原生图片请求参数无效')
         const parts=[{text:cleanVisualPrompt(prompt)},...references.map(r=>({inlineData:{mimeType:r.mediaType,data:r.bytes.toString('base64')}}))]
-        const body={contents:[{role:'user',parts}],generationConfig:{responseModalities:['IMAGE'],imageConfig:{aspectRatio}}}
+        const body={contents:[{role:'user',parts}],generationConfig:{responseModalities:['IMAGE'],...(aspectRatio?{imageConfig:{aspectRatio}}:{})}}
         const result=await data(await request('/v1beta/models/'+encodeURIComponent(model)+':generateContent',{body,timeout:180_000}),imageJsonLimit)
         const images=result.candidates?.[0]?.content?.parts?.filter(p=>p.inlineData&&!p.thought)
         const part=images?.[0]?.inlineData
@@ -295,20 +317,54 @@ export function createProvider({
       if (new Set(indexes).size !== indexes.length) throw failure(502, '图片返回重复产物编号')
       return { taskId, indexes: indexes.sort((left, right) => left - right) }
     },
-    async submitSpeech({model,text,speaker,speed=1}){
+    async transcribe({model,bytes,mediaType}){
       requireModel('speech',model)
-      if(typeof text!=='string'||!text.trim()||[...text].length>3000||typeof speaker!=='string'||
-         !/^[\w.-]{1,50}$/.test(speaker)||![.8,.9,1,1.1,1.2].includes(speed))throw failure(400,'配音参数不正确')
-      const response=await request('audio/speech',{body:{model,input:text,voice:speaker,response_format:'mp3',...(speed===1?{}:{speed})}})
-      if(!response.ok)throw failure(502,'配音服务未交付')
-      const bytes=await boundedBytes(response,20*1024*1024)
-      if(sniff(bytes)[1]!=='audio/mpeg')throw failure(502,'未收到 MP3 音频')
-      return {media:[{bytes,mediaType:'audio/mpeg'}]}
+      const recipe=models.speech.find(m=>m.id===model)?.recipe
+      if(recipe?.type!=='transcript'||!Buffer.isBuffer(bytes)||bytes.length>20*1024*1024||
+        !['audio/mpeg','audio/wav'].includes(mediaType)||sniff(bytes)[1]!==mediaType)throw failure(400,'请选择 20 MiB 以内的 MP3 或 WAV')
+      const body=new FormData()
+      body.set('model',model)
+      body.set('file',new Blob([bytes],{type:mediaType}),mediaType==='audio/wav'?'input.wav':'input.mp3')
+      const result=await data(await request(recipe.path,{body,auth:recipe.auth,timeout:180000}))
+      if(typeof result.text!=='string'||!result.text.trim()||result.text.length>100000)throw failure(502,'未收到有效转写内容')
+      return result.text
     },
-    async submitVideo({ model, prompt, duration, resolution, aspectRatio, references=[], referenceMode }) {
-      requireModel('video',model)
-      const issue=videoProblem(models.video.find(m=>m.id===model),{duration,resolution,aspectRatio},references.length,referenceMode)
+    async submitSpeech(input){
+      const {model,format='mp3'}=input
+      requireModel('speech',model)
+      const chosen=models.speech.find(m=>m.id===model)
+      const issue=audioIssue(chosen,input)
       if(issue)throw failure(400,issue)
+      const {path,body}=audioRequest(chosen.recipe,input)
+      const response=await request(path,{body,auth:chosen.recipe?.auth,timeout:180000})
+      if(!response.ok){await response.body?.cancel().catch(()=>{});throw failure(response.status,'音频服务未交付')}
+      let bytes
+      if(['hex','music'].includes(chosen.recipe?.type)){
+        const result=await data(response,42*1024*1024)
+        const audio=result.data?.audio
+        if(result.base_resp?.status_code||typeof audio!=='string'||audio.length%2||!/^[a-f0-9]+$/i.test(audio))throw failure(502,'音频编码无效')
+        bytes=Buffer.from(audio,'hex')
+      }else bytes=await boundedBytes(response,20*1024*1024)
+      const mediaType=format==='wav'?'audio/wav':'audio/mpeg'
+      if(bytes.length>20*1024*1024||sniff(bytes)[1]!==mediaType)throw failure(502,'音频格式不符合请求')
+      return {media:[{bytes,mediaType}]}
+    },
+    async submitVideo({ model, prompt, duration, resolution, aspectRatio, references=[], referenceMode, soundtrack,sources=[] }) {
+      requireModel('video',model)
+      const selected=models.video.find(m=>m.id===model)
+      const issue=videoProblem(selected,{duration,resolution,aspectRatio,soundtrack},references.length,referenceMode)
+      if(issue)throw failure(400,issue)
+      const spec=contract(selected.recipe)
+      if(sources.length&&(!spec?.mixed||sources.length>2||references.length&&referenceMode!=='multi'||sources.some(s=>
+        !['audio','video'].includes(s.kind)||!Buffer.isBuffer(s.bytes)||sniff(s.bytes)[0]!==s.kind||sniff(s.bytes)[1]!==s.mediaType)))
+        throw failure(400,'此协议或参考模式不接受音视频素材')
+      if(spec){
+        if(references.some(r=>!Buffer.isBuffer(r.bytes)||r.bytes.length>7*1024*1024||sniff(r.bytes)[0]!=='image'||sniff(r.bytes)[1]!==r.mediaType)||
+          referenceProblem(selected,[...references,...sources].map(r=>r.bytes.length)))throw failure(400,'参考素材超限或格式不正确')
+        const {path,body}=videoRequest(spec,{model,prompt,duration,resolution,aspectRatio,references,referenceMode,soundtrack,sources})
+        const result=await data(await request(path,{body,auth:spec.auth,timeout:60000}))
+        return checkId(result.id??result.task_id??result.data?.task_id)
+      }
       if(references.length || referenceMode){
         if(references.some(r=>!Buffer.isBuffer(r.bytes)||r.bytes.length>7*1024*1024||sniff(r.bytes)[0]!=='image'||sniff(r.bytes)[1]!==r.mediaType)||
           references.reduce((n,r)=>n+4*Math.ceil(r.bytes.length/3),0)>imageJsonLimit-32768)throw failure(400,'参考帧不符合视频输入限制')
@@ -323,22 +379,35 @@ export function createProvider({
       const response = await data(await request('video/generations', { body, timeout: 30_000 }))
       return checkId(response.id ?? response.task_id)
     },
-    async status(taskId,native=false) {
-      const response=await videoStatus(taskId,native)
+    async status(taskId,native=false,auth,protocol,variant) {
+      const response=await videoStatus(taskId,native,auth,protocol,variant)
       if (['completed', 'succeeded'].includes(response.status)) return 'ready'
       if (['failed', 'canceled', 'cancelled'].includes(response.status)) return 'failed'
       if (['queued', 'in_progress', 'processing', 'running'].includes(response.status)) return 'pending'
       return 'progress_unavailable'
     },
-    async content(taskId,kind,index=0,native=false){
+    async content(taskId,kind,index=0,native=false,auth,secure=false,protocol,variant){
+      if(kind==='image'&&native){
+        const result=await videoStatus(taskId,true,auth,protocol,variant)
+        if(['queued','running','in_progress','processing'].includes(result.status))throw failure(409,'图片生成中')
+        if(!['completed','succeeded'].includes(result.status))throw failure(502,'未取得图片结果')
+        return (await singleImage(extractImage(result))).media[0]
+      }
+      if(kind==='video'&&['framesV2','dimensions'].includes(protocol)){
+        const info=await videoStatus(taskId,native,auth,protocol,variant)
+        if(['queued','running','in_progress','processing'].includes(info.status))throw failure(409,'等待视频完成')
+        const url=info.content?.url??info.url
+        if(!['completed','succeeded'].includes(info.status)||typeof url!=='string'||!url)throw failure(502,'缺少视频成品')
+        return fetchMedia(url,kind)
+      }
       if(kind==='video'&&native){
-        const info=await videoStatus(taskId,true)
+        const info=await videoStatus(taskId,true,auth)
         if(['queued','running','in_progress','processing'].includes(info.status))throw failure(409,'等待视频完成')
         if(!['completed','succeeded'].includes(info.status)||typeof info.content?.video_url!=='string'||!info.content.video_url)
           throw failure(502,'未找到视频成品')
         return fetchMedia(info.content.video_url,kind)
       }
-      return fetchMedia(contentPath(taskId,index),kind)
+      return fetchMedia(contentPath(taskId,index),kind,secure?auth||'bearer':undefined)
     },
   }
 }

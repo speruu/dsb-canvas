@@ -72,3 +72,11 @@
  .config-body h3{font-size:15px}
  .settings-panel .config-foot .primary{padding-inline:10px}
 }
+
+.protocol-tools{margin:12px 0;border:1px solid var(--line);border-radius:10px;padding:10px}
+.protocol-tools summary{font-weight:600;cursor:pointer}
+.protocol-fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(190px,100%),1fr));gap:8px;margin:10px 0}
+.protocol-fields label{display:grid;gap:4px;font-size:12px;min-width:0}
+.protocol-fields :is(select,input){min-width:0;width:100%;max-width:100%;box-sizing:border-box}
+.protocol-tools p{line-height:1.6;font-size:12px}
+.settings-panel .transcript-result{width:100%;min-height:140px;resize:vertical;box-sizing:border-box}

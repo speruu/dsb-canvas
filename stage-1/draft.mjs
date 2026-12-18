@@ -1,3 +1,4 @@
+import { validExtra } from './media-library.mjs'
 import { checkStructure, contracts, uuid, validModelId } from './model.mjs'
 
 const pick=(value,options)=>options.includes(value)?value:options[0]
@@ -13,6 +14,7 @@ function cleanForm(form){
     const item=form?.[k], c=contracts[k]
     const result={...c.defaults}
     if(item&&!c.validate(item))for(const key of Object.keys(result))result[key]=item[key]??result[key]
+    for(const key of ['tier','quality','soundtrack'])if(validExtra(key,item?.[key]))result[key]=item[key]
     if(validModelId(item?.modelId))result.modelId=item.modelId
     return [k,result]
   }))

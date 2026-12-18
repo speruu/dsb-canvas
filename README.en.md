@@ -4,6 +4,8 @@
 
 **[Download v0.8.0](https://github.com/speruu/dsb-canvas/releases/download/v0.8.0/dsb-canvas-0.8.0.tgz)** · [Release notes and checksum](https://github.com/speruu/dsb-canvas/releases/tag/v0.8.0) · [中文](README.md) · [Roadmap](ROADMAP.md)
 
+**Source update 0.9.0** · Share a prompt across product images, run selected branches and copy connected nodes between projects. Browse thumbnails by origin and configure image, video and audio models through 24 protocol templates. Tests use simulated services. The download above is still v0.8.0.
+
 **New in 0.8.0** · Local video editing, workflow narration, and a host-configured CLI adapter protocol. The DS Bot account list is read-only. Antigravity support is experimental and requires explicit configuration.
 
 ![Local movie editor with captions, two shots and a timed soundtrack](docs/assets/movie.jpg)

@@ -1,3 +1,4 @@
+import { audioIssue,contract } from './media-library.mjs'
 import { imageProblem, videoProblem } from './capabilities.mjs'
 import { billable, isNarration, modelFor } from './model.mjs'
 
@@ -16,7 +17,9 @@ export function narration(graph,node){
   const edge=graph.edges.find(e=>e.target.nodeId===node.id&&e.target.portId==='text')
   return graph.nodes.find(n=>n.kind==='text'&&n.id===edge?.source.nodeId)?.params.text||''
 }
-function estimatedCents(kind, params, rate) {
+function estimatedCents(kind, params, rate, recipe) {
+  if(['call','ceiling'].includes(recipe?.charge))return cents(rate,1)
+  if(kind==='video'&&recipe?.charge==='minute'&&Number.isInteger(params.duration)&&params.duration>0)return (cents(rate,params.duration)+59n)/60n
   if(kind==='speech'){
     const length=[...(params.text||'')].length
     return length>0&&length<=3000?(cents(rate,length)+999n)/1000n:null
@@ -27,7 +30,7 @@ function estimatedCents(kind, params, rate) {
 
 export function submissionQuote(kind, params, model) {
   if (model?.cnyPerUnit == null) return null
-  const cost = estimatedCents(kind, params, model.cnyPerUnit)
+  const cost = estimatedCents(kind, params, model.cnyPerUnit, model.recipe)
   return cost !== null && cost <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(cost) : null
 }
 
@@ -44,18 +47,21 @@ export function funding(graph, { available, models, concurrency, maxRunCny }) {
   for(const [index,node] of paidNodes.entries()){
     if(isNarration(node)){
       const text=narration(graph,node)
-      if(!text.trim()||[...text].length>3000||!(/^[\w.-]{1,50}$/).test(node.params.speaker||''))
-        return {paidNodes,eligible,issue:'请连接 1 至 3000 字的配音文案并设置音色'}
+      const issue=audioIssue(prices[index],{...node.params,text})
+      if(issue)return {paidNodes,eligible,issue}
       continue
     }
     const linked=graph.edges?.some(edge=>edge.target.nodeId===node.id&&edge.target.portId==='reference')
-    const count=node.creation?.reference?1+(node.creation.extraRefs?.length||0):linked?1:0
+    const count=node.creation?.reference?1+(node.creation.extraRefs?.length||0):linked?node.params.slots||1:0
+    const mixed=graph.edges?.some(e=>e.target.nodeId===node.id&&['audioRef','videoRef'].includes(e.target.portId))
+    if(mixed&&(!contract(prices[index].recipe)?.mixed||linked&&node.params.frameMode!=='multi'))
+      return {paidNodes,eligible,issue:'音视频素材需使用支持混合参考的视频模板，配图请选择多图参考'}
     const issue=node.kind==='video'
-      ?videoProblem(prices[index],node.params,count,node.creation?.referenceMode??(linked?'first':undefined))
-      :imageProblem(prices[index],node.params,count,node.creation?.maskId)
+      ?videoProblem(prices[index],node.params,count,node.creation?.referenceMode??(linked?node.params.frameMode||(count===2?'pair':count>2?'multi':'first'):undefined))
+      :imageProblem(prices[index],node.params,count,node.creation?.maskId||node.params.useMask==='on')
     if(issue)return {paidNodes,eligible,issue}
   }
-  const costs = paidNodes.map((node, index) => estimatedCents(node.kind, isNarration(node)?{text:narration(graph,node)}:node.params, prices[index].cnyPerUnit))
+  const costs = paidNodes.map((node, index) => estimatedCents(node.kind, isNarration(node)?{text:narration(graph,node)}:node.params, prices[index].cnyPerUnit,prices[index].recipe))
   if (costs.some(cost => cost === null)) return { paidNodes, eligible, issue: '请检查付费节点的张数或时长' }
   const total = costs.reduce((sum, value) => sum + value, 0n)
   const peak = costs.reduce((highest, value) => value > highest ? value : highest, 0n)

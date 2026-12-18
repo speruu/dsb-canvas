@@ -1,3 +1,6 @@
+import {ProtocolPanel, AudioOptions} from './protocol-panel.jsx'
+import {contract,modes,charges,audioIssue} from './media-library.mjs'
+import {submissionQuote,yuan} from './budget.mjs'
 import {uniqueId} from './compat.mjs'
 import { useEffect, useRef, useState } from 'react'
 import { hostAgents } from './host-agents.mjs'
@@ -13,8 +16,12 @@ const icons={image:'image',video:'video',speech:'sound'}
 const views=[['models','assets','模型管理'],['connect','settings','服务连接'],['speech','sound','语音合成']]
 const amount=e=>e.target.value===''?null:Number(e.target.value)
 
-export function ChannelPanel({desktop,tools,field:writeDraft,request,close,refresh,onAudio,initialTab,localStatus,checkLocal}){
+export function ChannelPanel({desktop,assets=[],tools,field:writeDraft,request,close,refresh,onAudio,initialTab,localStatus,checkLocal}){
   const dialog=useRef(null)
+  const [custom,setCustom]=useState([])
+  const [extras,setExtras]=useState({})
+  const [transcript,setTranscript]=useState('')
+  const [assetId,setAssetId]=useState('')
   const [snapshot,setSnapshot]=useState(null)
   const [name,rename]=useState('')
   const [decision,decide]=useState('')
@@ -39,10 +46,14 @@ export function ChannelPanel({desktop,tools,field:writeDraft,request,close,refre
   const subscriptions=localStatus.sources||[]
   const speech=config.models.speech.filter(m=>m.endpoint===endpoints.speech)
   const active=model?speech.find(m=>m.id===model):speech[0]
+  const sound=contract(active?.recipe)
+  const mode=sound?.mode||'speech'
+  const isText=mode==='transcript'
   const speechVoice=voice||(/^speech-/.test(active?.id)?'female-shaonv':'alloy')
   const candidates=suggestions.filter(m=>m.outputs.includes(kind==='speech'?'audio':kind)&&!usedIds(m.id)&&m.id.toLowerCase().includes(search.trim().toLowerCase()))
   function usedIds(id){return kinds.some(k=>config.models[k].some(m=>m.id===id))}
-  const cost=active?.cnyPerUnit!=null?Math.ceil([...line].length*active.cnyPerUnit/10)/100:null
+  const cost=submissionQuote('speech',{text:line},active)
+  const audioError=isText?!assetId&&'请选择已导入的音频':audioIssue(active,{text:line,speaker:speechVoice,speed,...extras})
   const pending=kinds.flatMap(k=>config.models[k]).filter(r=>!r.endpoint).length
   const priced=kinds.every(k=>config.models[k].every(row=>row.cnyPerUnit!=null&&row.cnyPerUnit>=0))
   const items=(catalog||[]).filter(m=>m.kinds.includes(kind)&&m.id.toLowerCase().includes(search.trim().toLowerCase()))
@@ -56,6 +67,7 @@ export function ChannelPanel({desktop,tools,field:writeDraft,request,close,refre
     },()=>say('渠道读取失败，请检查插件版本'))
   },[request,initialTab])
   function receive(r){
+    setCustom([]);setExtras({});setAssetId('');setTranscript('')
     setSnapshot(r);rename(r.name||'');edit(r.config||blank)
     index(null);suggest([]);setUnverified(0);query('');setVerify(null);ask(false);decide('')
   }
@@ -93,7 +105,7 @@ export function ChannelPanel({desktop,tools,field:writeDraft,request,close,refre
   function defaultModel(i){models(kind,[rows[i],...rows.filter((_,n)=>n!==i)])}
   function add(id){
     if(used.has(id)||!catalog?.some(m=>m.id===id&&m.kinds.includes(kind)))return
-    models(kind,[...rows,{id,endpoint:verifiedEndpoint(catalog.find(m=>m.id===id),kind),field:catalog.find(m=>m.id===id).field,limits:catalog.find(m=>m.id===id).limits,edit:catalog.find(m=>m.id===id).edit,cnyPerUnit:null}])
+    models(kind,[...rows,{id,endpoint:verifiedEndpoint(catalog.find(m=>m.id===id),kind),recipe:catalog.find(m=>m.id===id).recipe,field:catalog.find(m=>m.id===id).field,limits:catalog.find(m=>m.id===id).limits,edit:catalog.find(m=>m.id===id).edit,cnyPerUnit:null}])
     query('');say('请核对单价后保存。')
   }
   const requested=useRef(false)
@@ -103,11 +115,11 @@ export function ChannelPanel({desktop,tools,field:writeDraft,request,close,refre
     requested.current=true
     if(rows.some(row=>row.id===id))lookup(id,undefined,true)
   },[initialTab,snapshot,canRead,busy])
-  async function lookup(id,filter,detail=false){
+  async function lookup(id,filter,detail=false,section){
     if(busy||!canRead)return
     setBusy(true);say('')
     try{
-      const {records,hidden,unverified,skipped,candidates}=await request('/model-catalog',{revision:snapshot.revision,profile:snapshot.id,id,filter,detail})
+      const {records,hidden,unverified,skipped,candidates}=await request('/model-catalog',{revision:snapshot.revision,profile:snapshot.id,id,filter,detail,section})
       suggest(candidates||[])
       if(!id)setUnverified(unverified)
       ask(false)
@@ -117,8 +129,8 @@ export function ChannelPanel({desktop,tools,field:writeDraft,request,close,refre
       for(const k of kinds){
         updated[k]=config.models[k].map(row=>{
           const record=byId.get(row.id)
-          if(!record)return row
-          if(record.kinds.includes(k))return {...row,endpoint:verifiedEndpoint(record,k),field:record.field,edit:record.edit??(detail?undefined:row.edit),...(record.limits?{limits:{...row.limits,...record.limits}}:{})}
+          if(!record||custom.includes(row.id)||!detail&&row.recipe)return row
+          if(record.kinds.includes(k))return {...row,endpoint:verifiedEndpoint(record,k),recipe:record.recipe??(detail?undefined:row.recipe),field:record.field,edit:record.edit??(detail?undefined:row.edit),...(record.limits?{limits:{...row.limits,...record.limits}}:{})}
           if(row.endpoint)return {...row,endpoint:undefined}
           return row
         })
@@ -128,7 +140,7 @@ export function ChannelPanel({desktop,tools,field:writeDraft,request,close,refre
         const matches=records[0]?.kinds||[]
         if(detail&&kind==='image'&&matches.includes(kind)){
           const row=records[0]
-          const max=row.edit?.maxRefs??row.field?.maxRefs??(row.native?5:0)
+          const max=row.recipe?.refs??row.edit?.maxRefs??row.field?.maxRefs??(row.native?5:0)
           say(max?'已核验，最多参考 '+max+' 张。请保存模型。':'未找到兼容的参考图接口，请核对模型 ID 和渠道授权。')
           return
         }
@@ -151,7 +163,7 @@ export function ChannelPanel({desktop,tools,field:writeDraft,request,close,refre
     }
     setBusy(true)
     try{
-      const r=await request('/save-settings',{id:snapshot.id,name:name.trim(),revision:snapshot.revision,config})
+      const r=await request('/save-settings',{id:snapshot.id,name:name.trim(),revision:snapshot.revision,config,manual:custom})
       receive(r)
       if(r.id===r.active){pick('');await refresh()}
       if(r.ready)go('models')
@@ -162,8 +174,9 @@ export function ChannelPanel({desktop,tools,field:writeDraft,request,close,refre
     if(!verify||busy||changed||!active)return
     setBusy(true)
     try{
-      const result=await request('/speech',{text:line,voice:speechVoice,speed,model:active.id,operationId:verify,confirmed:true,revision:snapshot.revision})
-      onAudio(result)
+      const result=await request('/speech',{...extras,assetId:isText?assetId:undefined,text:isText?'':line,voice:speechVoice,speed,model:active.id,operationId:verify,confirmed:true,revision:snapshot.revision})
+      if(isText){setTranscript(result.transcript);say('转写完成，可复制文本或保存为文案。')}
+      else onAudio(result)
     }catch(e){say(e.message+' 本次操作已停止。')}finally{setBusy(false);setVerify(null)}
   }
   const [agents,setAgents]=useState(null)
@@ -238,12 +251,21 @@ export function ChannelPanel({desktop,tools,field:writeDraft,request,close,refre
         {!canRead&&<div className="info-box">{snapshot?.invalid?'原配置异常，已禁止覆盖。':!connected?'请先保存渠道连接。':'宿主未检测到渠道凭据。'}
           <button className="text-action" onClick={()=>navigate('connect')}>检查连接</button></div>}
         <fieldset disabled={controlsDisabled}>
-          <div className="config-row list-head"><b>已添加 · {labels[kind]}</b><small>单价（{unit[kind]}）</small></div>
+          {kind!=='speech'&&canRead&&<button className="text-action" disabled={busy} onClick={()=>lookup(undefined,undefined,false,kind)}>读取{labels[kind]}专用目录</button>}
+          <ProtocolPanel request={request} key={kind+snapshot?.id} kind={kind} rows={rows} initial={search.trim()} enabled={canRead} apply={(id,recipe)=>{
+            if(used.has(id)&&!rows.some(r=>r.id===id)){say('该 ID 已用于其他分类');return false}
+            const next={id,endpoint:endpoints[kind],recipe,cnyPerUnit:null}
+            models(kind,rows.some(r=>r.id===id)?rows.map(r=>r.id===id?next:r):[...rows,next])
+            setCustom(old=>[...new Set([...old,id])]);say('已应用，请核对计费单位，填入单价并保存模型。')
+            return true
+          }}/>
+          <div className="config-row list-head"><b>已添加 · {labels[kind]}</b><small>{rows.some(r=>r.recipe?.charge&&r.recipe.charge!=='default')?'单价（元 · 见模型单位）':'单价（'+unit[kind]+'）'}</small></div>
           {rows.length===0&&<div className="empty-rows">尚未添加{labels[kind]}模型{kind==='image'&&subscriptions.some(p=>p.available)?'，可直接使用本地订阅':''}</div>}
           {rows.map((row,i)=><div className="model-entry" key={row.id}>
             <div><b title={row.id}>{row.id}</b>{row.endpoint&&row.endpoint===native[kind]&&<small className="native-tag">{kind==='video'?'首帧 · 首尾帧 · 多图':'10 种画幅 · 最多参考 5 张'}</small>}
               {kind==='image'&&row.endpoint===imageField&&<small className="native-tag">输出 1 张 · 最多参考 {row.field?.maxRefs??14} 张</small>}
-              {row.endpoint===endpoints[kind]&&<small className="native-tag">{ability(kind,row,config.imageFormat==='task-content').input} · {ability(kind,row).billing}{row.edit?' · 编辑每次 1 张':''}</small>}
+              {row.recipe&&<small className="native-tag">{contract(row.recipe).title} · {row.recipe.charge!=='default'?charges[row.recipe.charge]:unit[kind]}{row.recipe.refs?' · 最多参考 '+row.recipe.refs+' 张':''}</small>}
+              {!row.recipe&&row.endpoint===endpoints[kind]&&<small className="native-tag">{ability(kind,row,config.imageFormat==='task-content').input} · {ability(kind,row).billing}{row.edit?' · 编辑每次 1 张':''}</small>}
               {row.endpoint&&row.limits&&<small className="native-tag">已按接口说明限制可选参数</small>}
               {kind!=='speech'&&(row.endpoint===endpoints[kind]||row.endpoint===imageField)&&<button className="check-id" disabled={!canRead} onClick={()=>lookup(row.id,undefined,true)}>核验参数与参考图</button>}
               {!row.endpoint?<button className="check-id" disabled={!canRead} onClick={()=>lookup(row.id)}>待核验 · 检查接口</button>:
@@ -283,17 +305,23 @@ export function ChannelPanel({desktop,tools,field:writeDraft,request,close,refre
       </>:snapshot&&snapshot.id!==snapshot.active?<p>请先切换到此渠道，或选择当前使用的渠道合成语音。</p>:!snapshot?.ready||!active||changed?<><h3>语音合成</h3>
         <p>请先添加通过核验的配音模型、保存单价并确认渠道凭据可用。</p>
         <button onClick={()=>{select('speech');navigate('models')}}>管理语音模型</button></>:
-        <><h3>语音合成</h3>
+        <><h3>{mode==='speech'?'语音合成':modes[mode]}</h3>
         <fieldset disabled={busy||!!verify} className="connection-form">
-          <label>语音模型<select value={active.id} onChange={e=>{pick(e.target.value);setVoice('')}}>{speech.map(m=><option key={m.id}>{m.id}</option>)}</select></label>
-          <label>音色 ID<input value={speechVoice} onChange={e=>setVoice(e.target.value)} placeholder="输入服务商音色 ID"/></label>
-          <label>语速<select value={speed} onChange={e=>setSpeed(Number(e.target.value))}>{[0.8,0.9,1,1.1,1.2].map(n=><option key={n} value={n}>{n}×</option>)}</select></label>
-          <label>配音文案<textarea rows="8" maxLength={3000} value={line} onChange={e=>write(e.target.value)}/></label>
+          <label>语音模型<select value={active.id} onChange={e=>{pick(e.target.value);setVoice('');setExtras({});setTranscript('');setAssetId('')}}>{speech.map(m=><option key={m.id}>{m.id}</option>)}</select></label>
+          {mode==='speech'&&<><label>音色 ID<input value={speechVoice} onChange={e=>setVoice(e.target.value)} placeholder="输入服务商音色 ID"/></label>
+          <label>语速<select value={speed} onChange={e=>setSpeed(Number(e.target.value))}>{[0.8,0.9,1,1.1,1.2].map(n=><option key={n} value={n}>{n}×</option>)}</select></label></>}
+          <AudioOptions choice={active} values={extras} onChange={(key,v)=>setExtras(old=>({...old,[key]:v}))}/>
+          {isText?<label>待转写音频<select aria-label="待转写音频" value={assetId} onChange={e=>{setAssetId(e.target.value);setTranscript('')}}>
+            <option value="">选择已导入的 MP3 或 WAV</option>{assets.map(a=><option key={a.id} value={a.id}>{a.label}</option>)}</select></label>:
+          <label>{mode==='speech'?'配音文案':modes[mode]+'描述'}<textarea rows="8" maxLength={3000} value={line} onChange={e=>write(e.target.value)}/></label>}
         </fieldset>
-        <p>{[...line].length} 字符 · 约 {Math.ceil([...line.trim()].length/(4*speed))} 秒（中文估算） · 预估 ¥{cost??'未知'} · MP3</p>
-        {verify?<><p>将向 {snapshot.name}（{config.baseUrl}） 发送以上文本并计费，请确认允许外发。</p>
+        <p>{!isText&&<>{[...line].length} 字符 · {mode==='speech'?'约 '+Math.ceil([...line.trim()].length/(4*speed))+' 秒（中文估算） · ':''}{(extras.format||'mp3').toUpperCase()} · </>}{active.recipe?.charge==='ceiling'?'预算上界':'预估'} {cost===null?'未知':yuan(cost)}</p>
+        {audioError&&(line||isText)&&<p className="warn">{audioError}</p>}
+        {isText&&transcript&&<><textarea aria-label="转写内容" className="transcript-result" readOnly value={transcript}/>
+          {!line&&transcript.length<=3000&&<button onClick={()=>{write(transcript);say('已填入文案，请切换到配音模型')}}>填入配音文案</button>}</>}
+        {verify?<><p>将向 {snapshot.name}（{config.baseUrl}） 发送{isText?'所选音频':'以上文本'}并计费，请确认允许外发。</p>
           <button disabled={busy} onClick={()=>setVerify(null)}>取消</button> <button className="primary" disabled={busy} onClick={create}>确认付费提交</button></>:
-          <button className="primary" disabled={busy||!line.trim()||cost===null||!speechVoice.trim()} onClick={()=>{say('');setVerify(uniqueId())}}>合成语音</button>}</>}
+          <button className="primary" disabled={busy||!!audioError||cost===null} onClick={()=>{say('');setVerify(uniqueId())}}>{mode==='speech'?'合成语音':isText?'转写音频':'生成'+modes[mode]}</button>}</>}
       </div>
     </div>
     <footer className="config-foot">

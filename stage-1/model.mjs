@@ -1,3 +1,4 @@
+import {validExtra} from './media-library.mjs'
 import {own,uniqueId} from './compat.mjs'
 import { validMovie } from './timeline.mjs'
 import { validSheets } from './sheets.mjs'
@@ -23,21 +24,21 @@ export const contracts = {
   import: {
     title: '导入素材', defaults: { assetVersionId: '' }, inputs: [], outputs: [],
     fields: [{ id: 'assetVersionId', label: '素材版本', asset: true }],
-    validate: ({ assetVersionId }, versions) => versions.some(asset => asset.id === assetVersionId && asset.source.kind === 'import')
+    validate: ({ assetVersionId }, versions) => versions.some(asset => asset.id === assetVersionId && (asset.source.kind === 'import'||!!asset.sha256))
       ? null : '请选择已导入的素材版本',
   },
   image: {
     title: '生图（模拟）', defaults: { size: imageSizes[0], count: 1 },
     inputs: [input('prompt', ['text']), input('reference', ['image'], false)], outputs: [output('image', 'image')],
     fields: [option('size', '尺寸', imageSizes), { id: 'count', label: '张数', min: 1, max: 4 }],
-    validate: ({ size, count = 1 }) => (imageSizes.includes(size)||((['1K','1.5K','2K','3K','4K','2048x2048','4096x4096'].includes(size)||nativeRatios.some(([,v])=>v===size))&&count===1)) && Number.isInteger(count) && count >= 1 && count <= 4 ? null : '请选择有效尺寸，张数为 1–4',
+    validate: ({ size, count = 1 }) => (imageSizes.includes(size)||((['auto','1:1','3:2','2:3','1K','1.5K','2K','3K','4K','2048x2048','4096x4096'].includes(size)||nativeRatios.some(([,v])=>v===size))&&count===1)) && Number.isInteger(count) && count >= 1 && count <= 4 ? null : '请选择有效尺寸，张数为 1–4',
   },
   video: {
     title: '生视频（模拟）', defaults: { duration: 5, resolution: '720p', aspectRatio: '16:9' },
     inputs: [input('prompt', ['text']), input('reference', ['image'], false)], outputs: [output('video', 'video')],
     fields: [{ id: 'duration', label: '秒数', min: 4, max: 15 }, option('resolution', '分辨率', videoResolutions), option('aspectRatio', '比例', ratios)],
     validate: ({ duration, resolution, aspectRatio }) => Number.isInteger(duration) && duration >= 4 && duration <= 15
-      && videoResolutions.includes(resolution) && ratios.includes(aspectRatio) ? null : '时长须为 4–15 秒整数，且分辨率和比例须有效',
+      && [...videoResolutions,'768P','2K'].includes(resolution) && [...ratios,'21:9','4:3','3:4'].includes(aspectRatio) ? null : '时长须为 4–15 秒整数，且分辨率和比例须有效',
   },
   speech: {
     title: '语音（模拟）', defaults: { voice: voices[0], format: formats[0] },
@@ -72,8 +73,15 @@ export function ports(node, versions) {
   if (!node || !own(contracts, node.kind)) return { inputs: [], outputs: [] }
   const contract = contracts[node.kind]
   if (isCreative(node) && node.creation) return { ...contract, inputs: [] }
+  if(isCreative(node)&&(node.params.slots>1||node.params.mixed==='on'||node.params.useMask==='on')){
+    const count=Math.min(node.kind==='image'?16:5,node.params.slots||1)
+    const extra=Array.from({length:count-1},(_,i)=>input('reference'+(i+2),['image']))
+    if(node.params.mixed==='on')extra.push(input('videoRef',['video'],false),input('audioRef',['audio'],false))
+    if(node.params.useMask==='on')extra.push(input('mask',['image']))
+    return {...contract,inputs:[contract.inputs[0],input('reference',['image'],count>1||node.params.useMask==='on'),...extra]}
+  }
   if (node.kind !== 'import') return contract
-  const selected = versions.find(item => item.id === node.params.assetVersionId && item.source.kind === 'import')
+  const selected = versions.find(item => item.id === node.params.assetVersionId && (item.source.kind === 'import'||!!item.sha256))
   return { ...contract, outputs: selected ? [output('media', selected.kind)] : [] }
 }
 
@@ -109,6 +117,9 @@ export function checkStructure(graph, versions) {
         typeof node.title !== 'string' || !node.title.trim() || node.title.length > 100 ||
         !record(node.position) || !['x', 'y'].every(axis => Number.isFinite(node.position[axis]) && Math.abs(node.position[axis]) <= 1e8) ||
         !(node.parentId === null || uuid(node.parentId)) || !record(node.params)) return '节点字段无效或 ID 重复'
+    if(node.batchIds!==undefined&&(node.kind!=='image'||node.creation||node.params.useMask==='on'||!Array.isArray(node.batchIds)||
+       node.batchIds.length!==node.params.slots||node.batchIds.length<2||node.batchIds[0]!==node.id||!node.batchIds.every(uuid)))return '逐图批量配置无效'
+    if(node.snapshot!==undefined&&(!billable(node)||!versions.some(v=>v.id===node.snapshot&&v.sha256&&v.kind===(node.kind==='speech'?'audio':node.kind))))return '复制的成品无效'
     if (node.creation !== undefined &&
         (!isCreative(node) || !record(node.creation) || typeof node.creation.prompt !== 'string' ||
          node.creation.prompt.length > 4000 || !validReferenceShape(node.creation.reference) ||
@@ -125,7 +136,9 @@ export function checkStructure(graph, versions) {
          speed!==undefined&&![.8,.9,1,1.1,1.2].includes(speed))return '配音选项无效'
     }
     const expected = node.kind === 'group' ? ['width', 'height'] : Object.keys(contracts[node.kind].defaults)
-    if (Object.keys(node.params).some(key => !(node.kind==='speech'&&['delivery','speaker','speed'].includes(key)||expected.includes(key) || ((isCreative(node) || node.kind === 'speech') && key === 'modelId'))) ||
+    const extras={image:['tier','quality','slots','useMask'],video:['soundtrack','slots','frameMode','mixed'],speech:['style','emotion','similarity']}[node.kind]||[]
+    if(node.params.slots>(node.kind==='image'?16:5))return '参考端口数量无效'
+    if (Object.keys(node.params).some(key => !(extras.includes(key)&&validExtra(key,node.params[key])||node.kind==='speech'&&['delivery','speaker','speed'].includes(key)||expected.includes(key) || ((isCreative(node) || node.kind === 'speech') && key === 'modelId'))) ||
         (own(node.params, 'modelId') && node.params.modelId !== '' && !validModelId(node.params.modelId)) ||
         !expected.every(key => {
       if (node.kind === 'image' && key === 'count' && !own(node.params, key)) return true
@@ -135,10 +148,12 @@ export function checkStructure(graph, versions) {
     if (node.kind === 'group' && (node.parentId !== null || !expected.every(key =>
       Number.isFinite(node.params[key]) && node.params[key] >= 60 && node.params[key] <= 1e8))) return '编组不能嵌套，且尺寸必须有效'
     if (node.kind === 'import' && node.params.assetVersionId !== '' &&
-        !versions.some(item => item.id === node.params.assetVersionId && item.source.kind === 'import')) return '无法访问所选素材版本'
+        !versions.some(item => item.id === node.params.assetVersionId && (item.source.kind === 'import'||!!item.sha256))) return '无法访问所选素材版本'
     nodes.set(node.id, node)
   }
   if (graph.nodes.some(node => node.parentId !== null && nodes.get(node.parentId)?.kind !== 'group')) return '父组不存在'
+  const expandedIds=graph.nodes.flatMap(n=>n.batchIds||[n.id])
+  if(new Set(expandedIds).size!==expandedIds.length||expandedIds.length>300)return '批量展开后节点重复或超过 300 个'
   const usedInputs = new Set()
   const edgeIds = new Set()
   for (const edge of graph.edges) {
@@ -203,11 +218,41 @@ export function writeCreation(graph, nodeId, creation) {
   }
 }
 
-export function graphForRun(graph, targetNodeId = null) {
-  if (targetNodeId === null) return graph
-  if (!isCreative(graph.nodes.find(node => node.id === targetNodeId))) return null
-  const selected = new Set([targetNodeId])
-  const queue = [targetNodeId]
+// The editor keeps a single card. The ledger, budgets and retries use stable per-input IDs.
+export function expandBatches(graph){
+  if(!graph.nodes.some(n=>n.batchIds))return graph
+  const batches=new Map(graph.nodes.filter(n=>n.batchIds).map(n=>[n.id,n.batchIds]))
+  return {...graph,nodes:graph.nodes.flatMap(n=>{
+    if(!n.batchIds)return [n]
+    const {batchIds,...base}=n
+    return batchIds.map((id,i)=>({...base,id,title:'逐图生成 '+(i+1),params:{...n.params,slots:1}}))
+  }),edges:graph.edges.flatMap(e=>{
+    const ids=batches.get(e.target.nodeId)
+    if(!ids)return [e]
+    if(e.target.portId==='prompt')return ids.map((nodeId,i)=>({...e,id:i?nodeId:e.id,target:{nodeId,portId:'prompt'}}))
+    const index=Number(e.target.portId.slice(9)||1)-1
+    return [{...e,target:{nodeId:ids[index],portId:'reference'}}]
+  })}
+}
+
+export function graphForRun(graph, targetNodeId = null, pins=null) {
+  const compact=graph
+  graph=expandBatches(graph)
+  const targets=Array.isArray(targetNodeId)?targetNodeId:targetNodeId===null?null:[targetNodeId]
+  if(!targets){
+    if(compact.nodes.some(n=>n.batchIds&&compact.edges.filter(e=>e.target.nodeId===n.id&&e.target.portId.startsWith('reference')).length!==n.batchIds.length))return compact
+    return graph
+  }
+  if(!targets.length||targets.some(id=>!graph.nodes.some(n=>n.id===id&&billable(n))))return null
+  if(targets.some(id=>compact.nodes.some(n=>n.batchIds?.includes(id))&&!graph.edges.some(e=>e.target.nodeId===id&&e.target.portId==='reference')))return null
+  // Project a single execution without changing the saved graph or its edges.
+  if(pins){
+    const pinned=id=>Object.hasOwn(pins,id)
+    graph={nodes:graph.nodes.map(n=>pinned(n.id)?{...n,kind:'import',params:{assetVersionId:pins[n.id]},creation:undefined}:n),
+      edges:graph.edges.filter(e=>!pinned(e.target.nodeId)).map(e=>pinned(e.source.nodeId)?{...e,source:{...e.source,portId:'media'}}:e)}
+  }
+  const selected = new Set(targets)
+  const queue = [...targets]
   const incoming = new Map()
   for (const edge of graph.edges) incoming.set(edge.target.nodeId, [...(incoming.get(edge.target.nodeId) ?? []), edge.source.nodeId])
   for (let index = 0; index < queue.length; index += 1) {

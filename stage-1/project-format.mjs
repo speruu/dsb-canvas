@@ -33,8 +33,9 @@ function graphCopy(graph) {
     ...(graph.movie===undefined?{}:{movie:structuredClone(graph.movie)}),
     ...(graph.sheets===undefined?{}:{sheets:structuredClone(graph.sheets)}),
     nodes: list(graph.nodes, node => ({
-      ...flat(node, 'id kind version title parentId'), position: flat(node.position, 'x y'),
-      params: flat(node.params, 'text assetVersionId size count duration resolution aspectRatio voice format delivery speaker speed label modelId width height'),
+      ...flat(node, 'id kind version title parentId snapshot'),
+      ...(node.batchIds===undefined?{}:{batchIds:list(node.batchIds,id=>{require(uuid(id),'批量编号无效');return id})}), position: flat(node.position, 'x y'),
+      params: flat(node.params, 'text assetVersionId size count duration resolution aspectRatio voice format delivery speaker speed label modelId width height slots mixed useMask frameMode quality tier soundtrack emotion style similarity'),
       ...(node.creation === undefined ? {} : { creation: {
         ...flat(node.creation, 'prompt referenceMode maskId'),
         ...(node.creation.extraRefs===undefined?{}:{extraRefs:list(node.creation.extraRefs,id=>{require(uuid(id),'参考图编号无效');return id})}),
@@ -50,7 +51,7 @@ function graphCopy(graph) {
 function portValues(values) {
   require(record(values), '缺少端口值')
   const copy = value => flat(value, 'kind text assetVersionId')
-  return Object.fromEntries(['text', 'media', 'prompt', 'reference', 'image', 'images', 'video', 'audio']
+  return Object.fromEntries(['text', 'media', 'prompt', 'reference', 'mask', 'videoRef', 'audioRef', ...Array.from({length:15},(_,i)=>'reference'+(i+2)), 'image', 'images', 'video', 'audio']
     .filter(port => Object.hasOwn(values, port))
     .map(port => [port, port === 'images' ? list(values[port], copy) : copy(values[port])]))
 }
@@ -127,7 +128,7 @@ export function portableDocument(raw) {
       (revision.parentRevisionId === null ? revision.seq === 1 : revisions.get(revision.parentRevisionId)?.seq === revision.seq - 1),
     '图版本链无效')
     require(!checkStructure(revision.graph, document.assetVersions), `图版本 v${revision.seq} 的结构无效`)
-    revisionNodes.set(revision.id, new Set(revision.graph.nodes.map(node => node.id)))
+    revisionNodes.set(revision.id, new Set(revision.graph.nodes.flatMap(node => node.batchIds||[node.id])))
   }
   for (const run of runs.values()) {
     const nodes = revisionNodes.get(run.revisionId)
