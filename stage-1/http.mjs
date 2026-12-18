@@ -121,7 +121,7 @@ export async function createStudioRoutes({ dataRoot, configFile, adapter, local 
       return json({ ...payload, document: view(payload.document) })
     }),
     projectRoute('POST', '/confirm', async (request, { generation, decorate }) => {
-      const { revisionId, operationId, targetNodeId, configurationId, allowSimulation, background } = await readJson(request)
+      const { revisionId, operationId, targetNodeId, configurationId, allowSimulation, background, pins } = await readJson(request)
       generation.checkConfiguration(configurationId)
       const args=[revisionId,operationId,targetNodeId,allowSimulation!==false,configurationId]
       if(background===true){
@@ -135,10 +135,10 @@ export async function createStudioRoutes({ dataRoot, configFile, adapter, local 
           const finish=()=>{pending.delete(operationId);active--}
           job.then(finish,finish)
           accept(json({...receipt,document:decorate(receipt.document)},202))
-        })
+        },pins)
         return Promise.race([started,job.then(receipt=>json({...receipt,document:decorate(receipt.document)}))])
       }
-      const payload=await generation.confirm(...args)
+      const payload=await generation.confirm(...args,null,pins)
       return json({ ...payload, document: decorate(payload.document) })
     }),
     projectRoute('POST', '/action', async (request, { generation, decorate }) => {

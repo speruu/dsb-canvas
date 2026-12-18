@@ -1,5 +1,7 @@
+import {AssetGrid,referenceCopy} from './asset-grid.jsx'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { MaskEditor } from './mask-editor.jsx'
+import { charges } from './media-library.mjs'
 import { ability, fitParams, imageProblem, referenceProblem, videoProblem } from './capabilities.mjs'
 import { ParameterControls, quote } from './creator.jsx'
 import { modelFor, validFrames } from './model.mjs'
@@ -140,7 +142,7 @@ const ideas={
   ]
 }
 
-export function QuickDock({generating,tools,field,project,request,versions,url,label,settings,execute,mode,setMode,busy,prompt,setPrompt,status,refresh,selected}) {
+export function QuickDock({attachRef,preview,generating,tools,field,project,request,versions,url,label,settings,execute,mode,setMode,busy,prompt,setPrompt,status,refresh,selected}) {
   const dock=useRef(null), {fold,ratio,imageRefs,videoRefs,videoMode,form,choice}=tools
   const set=k=>v=>field(k,v), collapse=set('fold'), setRatio=set('ratio'), setImages=set('imageRefs'), setVideos=set('videoRefs'), changeVideoMode=set('videoMode'), setForm=set('form'),choose=set('choice')
   useEffect(()=>{
@@ -196,16 +198,17 @@ export function QuickDock({generating,tools,field,project,request,versions,url,l
   useLayoutEffect(()=>{
     if(!channelReady||!model)return
     const current=form[kind]
-    if(!current.modelId||model.edit||model.field){
+    if(!current.modelId||model.edit||model.field||model.recipe){
       const next=fitParams(kind,model,{...current,modelId:model.id},!!refs.length)
-      if(current.modelId===next.modelId&&current.size===next.size&&current.count===next.count)return
+      if(JSON.stringify(current)===JSON.stringify(next))return
       setForm(old=>({...old,[kind]:next}))
     }
   },[channelReady,model,kind,form,refs.length])
-  const usable=versions.filter(v=>v.kind==='image' && !!v.sha256 && v.byteLength<=7*1024*1024)
+  const usable=versions.filter(v=>v.kind==='image'&&!!v.sha256)
+  const oversized=usable.filter(v=>refs.includes(v.id)&&v.byteLength>7*1024*1024)
   const videoInput=kind==='video'&&model?.native
   const caps=ability(kind,local?provider:model,project.generation.standardReferences??project.generation.imageReferences)
-  const max=local?provider.maxRefs:!ready?0:kind==='video'?videoInput?({first:1,pair:2,multi:5}[videoMode]||0):0:
+  const max=local?provider.maxRefs:!ready?0:kind==='video'?videoInput?Math.min(caps.maxRefs,({first:1,pair:2,multi:5}[videoMode]||0)):0:
     caps.maxRefs
   const frameLabel=i=>videoInput&&['first','pair'].includes(videoMode)?(i?'尾帧':'首帧'):'参考图 '+(i+1)
   const disabled=busy||reading
@@ -218,7 +221,33 @@ export function QuickDock({generating,tools,field,project,request,versions,url,l
     const timer=setTimeout(()=>rememberClear(null),8000)
     return ()=>clearTimeout(timer)
   },[cleared,kind,prompt,refs,source,model?.id,videoMode])
-  const add=v=>{if(!refs.includes(v.id))setRefs([...refs,v.id]);pick(false);warn('')}
+  function attach(items){
+    if(disabled)return
+    const next=[...new Set([...refs,...items.map(v=>v.id)])]
+    collapse(false)
+    if(next.length>max&&max){warn('当前最多使用 '+max+' 张，请减少选择或更换模型');return}
+    if(next.length>(kind==='video'?5:16)){warn('超过可选参考图数量');return}
+    setRefs(next);pick(false);warn('')
+  }
+  useLayoutEffect(()=>{attachRef.current=attach;return ()=>{attachRef.current=null}})
+  async function shrink(){
+    if(disabled||!oversized.length)return
+    setReading(true)
+    try{
+      const next=[...refs]
+      for(const v of oversized){
+        const response=await fetch(url(v))
+        if(!response.ok)throw Error('本地原图无法读取，请检查文件')
+        const blob=await referenceCopy(await response.blob())
+        if(!dock.current)return
+        const result=await request('/upload?name='+encodeURIComponent('参考副本-'+v.id.slice(0,6)+(blob.type==='image/jpeg'?'.jpg':'.png')),undefined,
+          {method:'POST',headers:{'content-type':'application/octet-stream'},body:blob})
+        refresh(result.document)
+        next[next.indexOf(v.id)]=result.versionId
+      }
+      setRefs(next);warn('')
+    }catch(e){warn(e.message)}finally{setReading(false)}
+  }
   const submit=()=>{
     if(disabled||generating)return
     if(!ready){settings(kind);return}
@@ -226,9 +255,10 @@ export function QuickDock({generating,tools,field,project,request,versions,url,l
     if(mask&&!caps.mask){warn('当前来源不支持局部蒙版，请先移除蒙版或选择已核验的编辑模型');return}
     if(!prompt.trim()){text.current?.focus();return}
     if(videoInput&&videoMode!=='text'&&!validFrames(videoMode,refs.length)){warn(videoMode==='pair'?'请依次添加首帧和尾帧':'请先添加参考图');return}
+    if(oversized.length){warn('请先制作参考副本，原图会保留');return}
     const overflow=!local&&referenceProblem(model,[...refs.map(id=>usable.find(v=>v.id===id)?.byteLength||0),mask?.byteLength||0])
     if(overflow){warn(overflow);return}
-    if(refs.some(id=>!usable.some(v=>v.id===id))){warn('参考图不可用，请重新选择');return}
+    if(refs.some(id=>!usable.some(v=>v.id===id))){warn('项目中缺少该图片版本，请从素材库重新添加');return}
     if(refs.length>max){warn(max?'已选 '+refs.length+' 张，当前模型最多支持 '+max+' 张。请移除 '+(refs.length-max)+' 张或切换模型。':kind==='image'&&!local?'参考图接口尚未核验。请到生成设置 → 模型管理，核验参数与参考图并保存。':'当前模式不接收参考图，请切换模式或移除参考图。');return}
     const issue=!local&&(kind==='image'?imageProblem(model,form.image,refs.length,mask):
       videoProblem(model,form.video,refs.length,videoMode==='text'?undefined:videoMode))
@@ -242,7 +272,7 @@ export function QuickDock({generating,tools,field,project,request,versions,url,l
     warn('');setReading(true)
     try{
       for(const f of list){
-        if(!['image/png','image/jpeg','image/webp'].includes(f.type)||f.size>7*1024*1024)throw Error('请使用 7 MiB 以内的 PNG、JPEG 或 WebP')
+        if(!['image/png','image/jpeg','image/webp'].includes(f.type)||f.size>20*1024*1024)throw Error('请使用 20 MiB 以内的 PNG、JPEG 或 WebP')
         if(!dock.current)break
         const payload=await request('/upload?name='+encodeURIComponent(f.name),undefined,{method:'POST',headers:{'content-type':'application/octet-stream'},body:f})
         refresh(payload.document)
@@ -257,7 +287,7 @@ export function QuickDock({generating,tools,field,project,request,versions,url,l
     <div className="q-tabs" role="group" aria-label="创作工具">
       {[['image','image','图片'],['video','video','视频']].map(([key,icon,caption])=>
       <Tool name={icon} key={key} label={caption} disabled={disabled} aria-pressed={mode===key} onClick={()=>{setMode(key);warn('');pick(false);toggleIdeas(false)}}>{caption}</Tool>)}
-      <Tool name="sound" label="语音合成" onClick={()=>settings('speech')} disabled={disabled}>语音</Tool>
+      <Tool name="sound" label="语音合成" onClick={()=>settings('speech')} disabled={disabled}>{project.generation.models.speech?.some(m=>['music','sound','transcript'].includes(m.recipe?.type))?'音频':'语音'}</Tool>
       <Tool name="star" label="提示词灵感" aria-expanded={inspire} disabled={disabled} onClick={()=>{pick(false);toggleIdeas(!inspire)}}>灵感</Tool>
       <div className="source-select">
         {kind==='image'&&<>
@@ -268,7 +298,7 @@ export function QuickDock({generating,tools,field,project,request,versions,url,l
         }}>
           {!local&&!channelReady&&<option value={source} disabled>请选择来源</option>}
           {sources.map(p=><option key={p.id} value={'local:'+p.id}>{p.bridge?'本机桥接':'本地订阅'} · {p.name}</option>)}
-          {channel&&<option value="channel">按张付费 · {project.generation.channelName||'自定义渠道'}</option>}
+          {channel&&<option value="channel">{model?.recipe?.charge&&model.recipe.charge!=='default'?charges[model.recipe.charge]:'按张付费'} · {project.generation.channelName||'自定义渠道'}</option>}
           <option value="settings">管理生成来源…</option>
         </select></label>:<button disabled={disabled||status.checking} onClick={()=>settings('image')}>{status.checking?'检测中…':'连接图片服务'}</button>}
       </>}
@@ -276,8 +306,8 @@ export function QuickDock({generating,tools,field,project,request,versions,url,l
         <Tool name="down" label="收起创作栏" onClick={()=>{pick(false);toggleIdeas(false);collapse(true)}} disabled={disabled}/>
       </div>
     </div>
-    {kind==='video'&&project.generation.channelName&&<small className="source-caption">视频来源 · 按秒付费 · {project.generation.channelName}</small>}
-    {videoInput&&<div className="frame-switch">{[['text','文生视频'],['first','首帧'],['pair','首尾帧'],['multi','多图参考']].map(([id,title])=>
+    {kind==='video'&&project.generation.channelName&&<small className="source-caption">视频来源 · {model?.recipe?.charge&&model.recipe.charge!=='default'?charges[model.recipe.charge]:'按秒付费'} · {project.generation.channelName}</small>}
+    {videoInput&&<div className="frame-switch">{[['text','文生视频'],['first','首帧'],['pair','首尾帧'],['multi','多图参考']].filter(([id])=>caps.maxRefs>1||id==='text'||id==='first').map(([id,title])=>
       <button key={id} aria-pressed={videoMode===id} disabled={disabled} onClick={()=>{if(id!==videoMode){changeVideoMode(id);setVideos([]);pick(false);warn('')}}}>{title}</button>)}</div>}
     <div className="q-fields" onDragOver={e=>{if(max&&e.dataTransfer.types.includes('Files')){e.preventDefault();e.stopPropagation()}}}
       onDrop={e=>{if(max&&e.dataTransfer.files.length){e.preventDefault();e.stopPropagation();if(!disabled)void upload(Array.from(e.dataTransfer.files))}}}>
@@ -310,8 +340,10 @@ export function QuickDock({generating,tools,field,project,request,versions,url,l
     </div>}
     {painting&&<MaskEditor src={url({id:refs[0]})} close={()=>paint(false)} save={useMask}/>}
     {kind==='image'&&ready&&!max&&!local&&<small className="source-caption">暂未核验参考图 · <button className="mask-link" type="button" disabled={disabled||generating} onClick={()=>{warn('');settings({verifyImage:model.id})}}>核验当前模型</button></small>}
+    {model?.recipe&&kind==='image'&&max>0&&!refs.length&&<small className="source-caption">最多参考 {max} 张{caps.mask?' · 支持蒙版':''}</small>}
     {model?.edit&&<small className="source-caption">参考图 {refs.length} / {max} · {caps.mask?'支持蒙版 · ':''}编辑输出 1 张</small>}
     {model?.field&&<small className="source-caption">可拖入或粘贴参考图 · 按添加顺序发送 · 在描述中指定画幅</small>}
+    {oversized.length>0&&<small className="warn">{oversized.length} 张超过 7 MiB · 保留原图，按比例缩小 <button className="mask-link" disabled={disabled} onClick={shrink}>制作参考副本</button></small>}
     {warning&&<small className="warn" role="alert">{warning}</small>}
     {inspire&&<section className="ref-menu idea-box"><div><strong>{kind==='image'?'商品与材质':'运镜与转场'}</strong><Tool name="close" label="关闭灵感" onClick={()=>toggleIdeas(false)}/></div>
       <small>点击追加到描述，可继续修改。不会自动生成。</small>
@@ -320,9 +352,9 @@ export function QuickDock({generating,tools,field,project,request,versions,url,l
       }}><b>{name}</b><small>{body}</small></button>)}</section>}
     {menu&&max>0&&<div className="ref-menu"><div><strong>选择参考图 · 最多 {max} 张</strong><Tool name="close" label="关闭参考面板" onClick={()=>pick(false)}/></div>
       <button onClick={()=>files.current.click()} disabled={reading}>从电脑上传</button>
-      {selected && usable.includes(selected)&&!refs.includes(selected.id)&&<button onClick={()=>add(selected)}>使用画布选中图片</button>}
-      <section>{usable.slice().reverse().map(v=><button key={v.id} title={label(v)} disabled={refs.includes(v.id)||reading} onClick={()=>add(v)}><img src={url(v)} alt={label(v)}/></button>)}</section>
-      <small>支持粘贴或拖入图片，每张不超过 7 MiB</small>
+      {selected && usable.includes(selected)&&!refs.includes(selected.id)&&<button onClick={()=>attach([selected])}>使用画布选中图片</button>}
+      <AssetGrid project={project.project.id} items={usable} url={url} label={label} preview={preview} apply={attach} picker used={refs} limit={max} disabled={disabled}/>
+      <small>支持粘贴或拖入图片，超过 7 MiB 可制作参考副本</small>
     </div>}
     <input ref={files} hidden type="file" multiple={max>1} accept="image/png,image/jpeg,image/webp" aria-label="选择多张参考图" onChange={e=>{void upload(Array.from(e.target.files));e.target.value=''}}/>
     <footer>

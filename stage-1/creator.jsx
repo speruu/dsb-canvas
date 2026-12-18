@@ -2,10 +2,11 @@ import { useEffect, useRef, useState } from 'react'
 import { canUseReference, contracts, modelFor } from './model.mjs'
 import { submissionQuote, yuan } from './budget.mjs'
 
+import { contract } from './media-library.mjs'
 import { controlsFor, ratioForSize } from './capabilities.mjs'
 export function quote(kind, params, model) {
   const cents = submissionQuote(kind, params, model)
-  return cents === null ? '价格未核定' : `约 ${yuan(cents)}`
+  return cents === null ? '价格未核定' : (model?.recipe?.charge==='ceiling'?'预算 ':'约 ')+yuan(cents)
 }
 
 export function ParameterControls({ kind, params, models, onParam, area, disabled, hasRef }) {
@@ -16,6 +17,7 @@ export function ParameterControls({ kind, params, models, onParam, area, disable
   const image = kind === 'image'
   const selected=modelFor({[kind]:models},kind,params)
   const options=controlsFor(kind,selected,hasRef)
+  const spec=contract(selected?.recipe)
   const native=image&&selected?.native, field=image&&selected?.field
   const quick = area === '快捷'
   const modelChoices = quick && models.length ? models.map(({id},i)=>[i?id:id+' · 默认',id]) : [[models.length ? `默认 · ${models[0].id}` : '未配置模型', ''],
@@ -23,7 +25,7 @@ export function ParameterControls({ kind, params, models, onParam, area, disable
   if (params.modelId && !models.some(model => model.id === params.modelId))
     modelChoices.push([`${params.modelId} · 已移出配置`, params.modelId])
   function list(key,caption,format=v=>v){
-    const value=params[key]??contracts[kind].defaults[key]
+    const value=params[key]??contracts[kind].defaults[key]??'default'
     const values=options[key]
     const entries=values.map(v=>[format(v),v])
     if(!values.includes(value))entries.unshift([values.length?'请重选':'不兼容',value])
@@ -31,17 +33,21 @@ export function ParameterControls({ kind, params, models, onParam, area, disable
   }
   return <div className="creator-params">
     <label>模型{select('模型', params.modelId || (quick && models[0]?.id) || '', modelChoices, models.length ? value => onParam('modelId', value) : null)}</label>
-    {image?<>{field?<label>原生尺寸{list('size','尺寸')}</label>:native?
-      <label>画幅{list('size','比例',ratioForSize)}</label>:
+    {image&&spec?<><label>{spec.tiers?'画幅':'尺寸'}{list('size','尺寸',v=>v==='auto'?(hasRef?'跟随参考图':'自动'):v.replace('x',' × '))}</label>
+      {options.tier&&<label>分辨率{list('tier','分辨率',v=>v==='default'?'默认':v)}</label>}
+      {options.quality&&<label>画质{list('quality','画质',v=>({default:'默认',low:'快速',medium:'标准',high:'高清'})[v])}</label>}
+    </>:image?<>{field?<label>原生尺寸{list('size','尺寸')}</label>:native?
+      <label>画幅{list('size','比例',v=>v==='auto'&&hasRef?'跟随参考图':ratioForSize(v))}</label>:
       <label>尺寸{list('size',quick?'尺寸':'分辨率',size=>ratioForSize(size)+' · '+size.replace('x',' × '))}</label>}
       {native||field?<small className="output-limit"><span>输出 1 张</span><span>最多参考 {field?.maxRefs??5} 张</span></small>:
         <label>张数{list('count','张数')}</label>}
     </>:<>
       <label>比例{list('aspectRatio','比例')}</label>
       <label>分辨率{list('resolution','分辨率')}</label>
-      <label>秒数{selected?.limits?.duration?list('duration','秒数'):
+      <label>秒数{selected?.limits?.duration||spec?list('duration','秒数'):
         <input type="number" aria-label={`${area}秒数`} min={4} max={15} disabled={disabled} value={params.duration}
           onChange={event => onParam('duration', event.target.value === '' ? '' : Number(event.target.value))} />}</label>
+      {options.soundtrack&&<label>声音{list('soundtrack','声音',v=>({default:'默认',on:'有声',off:'静音'})[v])}</label>}
     </>}
   </div>
 }
@@ -52,7 +58,7 @@ function queryAt(text, caret) {
 }
 
 export function Creator({
-  collapsed, onCollapse, targetKey, lockedKind, selectionError, selectionNotice, hasPromptConnection, kind, params, models, creation, imageReferences, liveAvailable,
+  renderAssets,collapsed, onCollapse, targetKey, lockedKind, selectionError, selectionNotice, hasPromptConnection, kind, params, models, creation, imageReferences, liveAvailable,
   changeKind, changeParam, changeCreation, addReference, referenceError, missingFields, locateMissing, nodes, assets, uploadReference, onCreate, pending, busy,
 }) {
   const [picker, setPicker] = useState(null)
@@ -69,7 +75,7 @@ export function Creator({
     : assets
   const model=modelFor(models,kind,params)
   const firstFrame=!photo&&model?.native
-  const limit=photo?(imageReferences?(model?.field?.maxRefs??model?.edit?.maxRefs??(model?.native?5:1)):0):firstFrame?1:0
+  const limit=photo?(imageReferences?(model?.recipe?.refs??model?.field?.maxRefs??model?.edit?.maxRefs??(model?.native?5:1)):0):firstFrame?1:0
   const refs=hasReference?[creation.reference,...(creation.extraRefs||[]).map(id=>
     assets.find(a=>a.id===id)?.reference||{nodeId:null,assetVersionId:id,label:'不可用的参考图'})]:[]
   const used=choice=>refs.some(r=>r.assetVersionId&&r.assetVersionId===choice.reference?.assetVersionId)
@@ -164,15 +170,16 @@ export function Creator({
     {referenceError && <p role="alert" className="warn">{referenceError}</p>}
     {picker && !blockedBySelection && <div className="creator-picker" aria-label={picker.type === 'nodes' ? '节点搜索' : '参考素材'}>
       <div className="creator-picker-head">
-        <strong>{picker.type === 'nodes' ? '节点搜索' : '选择一张参考图'}</strong>
+        <strong>{picker.type === 'nodes' ? '节点搜索' : '选择参考图'}</strong>
         <button type="button" aria-label="关闭参考菜单" onClick={() => setPicker(null)}>×</button>
       </div>
       {referenceLocked ? <small>{!photo&&!firstFrame ? '该模型暂不支持视频参考图'
         : limit ? '已达参考图上限，请先移除当前参考' : '当前图片协议未开放参考图'}</small> : <>
         {picker.type === 'assets' && <button type="button" onClick={() => fileInput.current?.click()}>上传本地图片</button>}
+        {picker.type==='assets'&&renderAssets?renderAssets(refs,limit,()=>setPicker(null)):<>
         {!choices.length && <small>没有符合条件的素材或节点</small>}
         {choices.map(choice => <button type="button" key={choice.id} disabled={!choice.reference||used(choice)}
-          onClick={() => choose(choice)}>{choice.label}{choice.hint ? ` · ${choice.hint}` : ''}{choice.reason ? ` · ${choice.reason}` : ''}</button>)}
+          onClick={() => choose(choice)}>{choice.label}{choice.hint ? ` · ${choice.hint}` : ''}{choice.reason ? ` · ${choice.reason}` : ''}</button>)}</>}
       </>}
     </div>}
     <input ref={fileInput} type="file" hidden disabled={blockedBySelection} aria-label="上传参考图片" accept="image/png,image/jpeg,image/webp"

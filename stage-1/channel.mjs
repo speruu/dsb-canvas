@@ -1,3 +1,5 @@
+import {familyOf} from './families.mjs'
+import { cleanRecipe } from './media-library.mjs'
 import { createHash } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import { revisionTier } from './image-revisions.mjs'
@@ -21,7 +23,7 @@ export function parseChannel(value) {
   try { base = new URL(value.baseUrl) } catch { return disabled('config_invalid') }
   const pathname = base.pathname.replace(/\/$/, '')
   if (base.protocol !== 'https:' || base.username || base.password || base.search || base.hash ||
-      !/\/v1$/.test(pathname)) return disabled('config_invalid')
+      !/\/v(?:1(?:beta)?|2|3)$/.test(pathname)) return disabled('config_invalid')
   const imagePath = value.imagePath ?? 'images/generations'
   const imageFormat = value.imageFormat ?? 'standard'
   const concurrency = value.concurrency ?? defaultConcurrency
@@ -39,10 +41,15 @@ export function parseChannel(value) {
         (entry.cnyPerUnit != null && (!Number.isFinite(entry.cnyPerUnit) || entry.cnyPerUnit < 0 || entry.cnyPerUnit > Number.MAX_SAFE_INTEGER / 15))))
       return disabled('config_invalid')
     if (new Set(entries.map(entry => entry.id)).size !== entries.length) return disabled('config_invalid')
-    models[kind] = entries.map(({ id, cnyPerUnit, endpoint, limits, edit }) => {
+    models[kind] = entries.map(({ id, cnyPerUnit, endpoint, limits, edit, recipe }) => {
+      const family=familyOf(id)
+      const migration=kind==='image'&&endpoint==='generateContent'&&/^[\w.-]+$/.test(id)&&['flash','pro','small','layered'].includes(family)&&pathname==='/v1'
+        ?{type:'parts',path:'v1beta/models/{model}:generateContent',family,refs:family==='small'?3:14}:undefined
+      const chosen=cleanRecipe(kind,recipe||migration)
+      if(recipe&&!chosen)return {id,cnyPerUnit:null}
       const bounds=cleanLimits(kind,limits)
       const spec=kind==='image'&&endpoint==='images/generations'&&cleanEdit(edit)
-      return { id, ...(kind==='image'&&endpoint===imageField&&revisionTier(id)?{field:imageProfile(revisionTier(id))}:{}), cnyPerUnit:cnyPerUnit??null,...(spec?{edit:spec}:{}), ...(bounds?{limits:bounds}:{}),
+      return { id, ...(chosen?{recipe:chosen}:{}), ...(kind==='image'&&endpoint===imageField&&revisionTier(id)?{field:imageProfile(revisionTier(id))}:{}), cnyPerUnit:cnyPerUnit??null,...(spec?{edit:spec}:{}), ...(bounds?{limits:bounds}:{}),
         ...(allowedRoute(kind,endpoint)&&(endpoint!==imageField||revisionTier(id))?{endpoint}:{}) }
     })
   }

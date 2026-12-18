@@ -1,3 +1,5 @@
+import {familyOf} from './families.mjs'
+import {cleanRecipe,templates} from './media-library.mjs'
 import {revisionTier,editProfile} from './image-revisions.mjs'
 import { endpointKinds, imageField, native, schemaLimits, editEvidence, editSizes, imageProfile } from './capabilities.mjs'
 import { validModelId } from './model.mjs'
@@ -42,10 +44,60 @@ function inspectImage(row,listed,routes){
     ...(profile||{mask:false,maxRefs:1})}
 }
 
-export async function readCatalog(baseUrl, credential, id, transport=globalThis.fetch, listed=null) {
+function discover(row,listed,routes,baseUrl){
+  if(!listed||listed.id!==row.id||row.edit||row.native&&row.native!==native.image&&row.native!==native.video)return
+  const family=familyOf(row.id)
+  const image=listed.outputs?.includes('image')
+  const video=listed.outputs?.includes('video')
+  const paths=routes.filter(r=>r?.method==='POST'&&typeof r.endpoint==='string'&&
+    (!r.model||r.model===row.id)&&(!r.model_id||r.model_id===row.id)).map(r=>r.endpoint.replace(/^\/?(?:v1\/)?/,''))
+  const find=suffix=>paths.find(p=>p===suffix||p.endsWith('/'+suffix))
+  function set(type,path,props={}){
+    const t=templates[type]
+    const recipe=cleanRecipe(t.kind,{type,path,family,...props})
+    if(!recipe)return
+    if(!row.kinds.includes(t.kind))row.kinds.push(t.kind)
+    row.recipe=recipe
+    delete row.native
+  }
+  if(image&&!listed.noImages){
+    const refs=family==='small'?3:['flash','pro','layered'].includes(family)?14:5
+    if(paths.includes('v1beta/models/{model}:generateContent')&&new URL(baseUrl).pathname==='/v1'&&/^[\w.-]+$/.test(row.id)&&family)
+      return set('parts','v1beta/models/{model}:generateContent',{refs})
+    if(paths.includes('models/{model}:generateContent')&&/^[\w.-]+$/.test(row.id))return set('parts',undefined,{refs})
+    if(paths.includes('content_generation/tasks')&&family==='layered')return set('pictureTask',undefined,{refs})
+    if(paths.includes('images/generations')&&['flash','pro','small','layered'].includes(family))return set('ratio',undefined,{refs})
+    if(find('images'))return set('unified',find('images'),{refs:listed.inputCount??(find('images')==='images'?0:2),tiers:listed.tiers,ratios:listed.ratios,minRefs:listed.minRefs})
+    if(paths.includes('chat/completions'))return set('chat',undefined,{refs})
+    if(paths.includes('responses'))return set('response')
+  }
+  if(video&&find('v2/video_generation')&&new URL(baseUrl).pathname==='/v1'){
+    const variant=find('v2/video_generation').split('/')
+    if(variant.length<=3)return set('framesV2',undefined,{variant:variant.length===3?variant[0]:undefined})
+  }
+  if(video&&paths.includes('content_generation/tasks')&&(!row.native||family==='frames'))return set('frames')
+  if(find('videos')&&(video||!listed.outputs?.length)){
+    if(family==='movie'||routes.some(r=>r?.requestBody?.content?.['multipart/form-data']&&r.endpoint?.endsWith('/videos')))return set('seconds',find('videos'))
+    return set('clips',find('videos'),{refs:listed.frames??(listed.noImages?0:5)})
+  }
+  if(!row.native&&paths.includes('video/generations')){
+    const r=routes.find(r=>r?.method==='POST'&&r.endpoint?.endsWith?.('video/generations'))
+    const fields=(r?.requestBody?.content?.['application/json']?.schema??r?.request_schema)?.properties
+    if(fields?.width&&fields.height&&fields.image)return set('dimensions')
+    if(video&&listed.inputImages&&(fields?.frame_images||fields?.input_references))return set('clipJson')
+  }
+  if(paths.includes('t2a_v2'))return set('hex')
+  if(paths.some(p=>/^text-to-speech\/{voice(?:_id)?}$/.test(p)))return set('voice')
+  if(find('audio/speech')&&(find('audio/speech')!=='audio/speech'||family==='narrate'))return set(family==='narrate'?'directed':'say',find('audio/speech'))
+  if(paths.includes('music_generation'))return set('music')
+  if(paths.includes('sound-generation'))return set('sound')
+  if(paths.includes('audio/transcriptions')&&!row.kinds.length&&listed.outputs?.includes('text'))return set('transcript')
+}
+
+export async function readCatalog(baseUrl, credential, id, transport=globalThis.fetch, listed=null, section=null) {
   if (id!=null && (!validModelId(id) || id.split('/').some(s=>!s||s==='.'||s==='..')))
     throw failure(400,'模型 ID 格式无效')
-  const path = id==null ? 'models' : id.includes('/') ? 'models/endpoints?model='+encodeURIComponent(id)
+  const path = id==null ? (section==='image'?'images/models':section==='video'?'videos/models':'models') : id.includes('/') ? 'models/endpoints?model='+encodeURIComponent(id)
     : 'models/'+encodeURIComponent(id)+'/endpoints'
   // baseUrl only comes from a previously saved connection, never from a discovery request.
   const headers={accept:'application/json'}
@@ -89,12 +141,16 @@ export async function readCatalog(baseUrl, credential, id, transport=globalThis.
           kinds.includes('video') && info.some(item=>item.method==='POST'&&item.endpoint==='/v1/content_generation/tasks'&&
             item.wire_endpoint==='content_generation.create_task'))row.native=native.video
     }
-    if(!row.native&&(data?.model===id||info?.model===id||info?.id===id||data?.id===id||data?.model_id===id))
-      inspectImage(row,listed,routesOf(info))
+    if((data?.model===id||info?.model===id||info?.id===id||data?.id===id||data?.model_id===id))
+      {
+        if(!row.native)inspectImage(row,listed,routesOf(info))
+        discover(row,listed,routesOf(info),baseUrl)
+      }
     if(kinds.length===1&&!row.native){
       const limits=schemaLimits(kinds[0],Array.isArray(info)?info:Array.isArray(info?.endpoints)?info.endpoints:[info])
       if(limits)row.limits=limits
     }
+    if(listed?.limits&&!row.limits)row.limits=listed.limits
     return [row]
   }
   const entries=Array.isArray(data)?data:data?.data??data?.models
@@ -104,15 +160,34 @@ export async function readCatalog(baseUrl, credential, id, transport=globalThis.
     const key=typeof entry==='string'?entry:entry?.id
     if(!validModelId(key))continue
     const kinds=endpointKinds(typeof entry==='object'?entry:null)
-    const outputs=['image','video','audio'].filter(k=>Array.isArray(entry?.output_modalities)&&entry.output_modalities.includes(k))
+    const modes=key=>{const list=entry[key]??entry.architecture?.[key];return Array.isArray(list)?list.map(m=>m?.type??m):[]}
+    const inputs=modes('input_modalities'),out=modes('output_modalities')
+    const outputs=section?[section]:['image','video','audio','text'].filter(k=>out.includes(k))
     const prior=records.get(key)
-    const imageInput=revisionTier(key)&&Array.isArray(entry?.input_modalities)&&['text','image'].every(x=>entry.input_modalities.includes(x))&&(!prior||prior.imageInput)
-    const routes=routesOf(entry)
-    const noImages=prior?.noImages||[entry.input_modalities,entry.output_modalities].some(m=>Array.isArray(m)&&m.length&&!m.includes('image'))
+    const imageInput=revisionTier(key)&&['text','image'].every(x=>inputs.includes(x))&&(!prior||prior.imageInput)
+    const routes=section?[{method:'POST',endpoint:section==='image'?'images':'videos'}]:routesOf(entry)
+    const noImages=prior?.noImages||inputs.length>0&&!inputs.includes('image')
     const limits=kinds.length===1&&Array.isArray(routes)?schemaLimits(kinds[0],routes):undefined
     const row={id:key,imageInput,...(noImages?{noImages:true}:{}),...(limits||prior?.limits?{limits:limits||prior.limits}:{}),kinds:prior?prior.kinds.filter(k=>kinds.includes(k)):kinds,
       outputs:prior?prior.outputs.filter(k=>outputs.includes(k)):outputs}
-    if(!prior)inspectImage(row,row,routes)
+    if(inputs.includes('image'))row.inputImages=true
+    if(!prior){
+      const p=entry.supported_parameters??entry.output_modalities?.find?.(m=>m?.type==='image')?.supported_parameters
+      if(p?.input_references?.min===1)row.minRefs=1
+      if(Array.isArray(p?.aspect_ratio?.values))row.ratios=p.aspect_ratio.values.filter(r=>typeof r==='string'&&/^\d+:\d+$/.test(r))
+      if(Number.isInteger(p?.input_references?.max))row.inputCount=Math.max(0,Math.min(16,p.input_references.max))
+      if(Array.isArray(p?.resolution?.values))row.tiers=p.resolution.values.filter(v=>['1K','2K','4K','8K'].includes(v))
+      if(outputs.includes('video')){
+        const limits=schemaLimits('video',[{method:'POST',endpoint:'video/generations',request_schema:{properties:{
+          duration:{enum:entry.supported_durations},resolution:{enum:entry.supported_resolutions},aspect_ratio:{enum:entry.supported_aspect_ratios}
+        }}}])
+        if(limits)row.limits=limits
+        if(Array.isArray(entry.supported_frame_images))row.frames=Math.min(2,entry.supported_frame_images.length)
+        if(section==='video'&&row.frames==null&&!inputs.includes('image'))row.frames=0
+      }
+      inspectImage(row,row,routes)
+      discover(row,row,routes,baseUrl)
+    }
     records.set(key,row)
   }
   return [...records.values()].map(({id,kinds,outputs,imageInput,limits,...evidence})=>({id,kinds,...evidence,...(limits?{limits}:{}),...(imageInput?{imageInput:true}:{}),...(outputs.length?{outputs}:{})}))

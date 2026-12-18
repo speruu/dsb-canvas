@@ -1,3 +1,4 @@
+import {contract,modelOptions,recipeIssue,modes} from './media-library.mjs'
 import { validModelId, nativeRatios, validFrames } from './model.mjs'
 
 // Only the generation routes actually implemented by this host. Input modalities,
@@ -38,7 +39,7 @@ export function enabledModels(channel) {
   return Object.fromEntries(kinds.map(kind=>[kind,channel.models[kind].filter(row=>
     validModelId(row.id) && allowedRoute(kind,row.endpoint) &&
     (kind!=='image'||channel.imagePath===endpoints.image)
-  ).map(({id,cnyPerUnit,endpoint,limits,edit,field})=>({id,cnyPerUnit,...(kind==='image'&&endpoint===endpoints.image&&edit?{edit}:{}),...(limits&&endpoint===endpoints[kind]?{limits}:{}),...(endpoint===imageField?{field:field||imageProfile()}:endpoint===native[kind]?{native:true}:{})}))]))
+  ).map(({id,cnyPerUnit,endpoint,limits,edit,field,recipe})=>({id,cnyPerUnit,...(recipe?{recipe,...(kind==='video'&&recipe.refs?{native:true}:{})}:{}),...(kind==='image'&&endpoint===endpoints.image&&edit?{edit}:{}),...(limits&&endpoint===endpoints[kind]?{limits}:{}),...(endpoint===imageField?{field:field||imageProfile()}:endpoint===native[kind]?{native:true}:{})}))]))
 }
 
 export function sameConnection(a,b) {
@@ -53,15 +54,17 @@ export function imageProfile(tier){
   return {sizes:sizes[tier]||sizes.flex,maxRefs:14,maxCount:1}
 }
 export function referenceProblem(model,lengths){
-  const multipart=model?.edit?.wire==='multipart'
-  if(!multipart&&!model?.field&&!model?.native&&model?.edit?.wire!=='json')return null
-  const limit=multipart?64:model?.field?.array?10:32
+  const spec=contract(model?.recipe)
+  const multipart=spec?spec.type==='files'||spec.type==='seconds':model?.edit?.wire==='multipart'
+  if(!spec&&!multipart&&!model?.field&&!model?.native&&model?.edit?.wire!=='json')return null
+  const limit=multipart?64:model?.field?.array||['array','unified'].includes(spec?.type)?10:32
   const bytes=lengths.reduce((sum,n)=>sum+(multipart?n:4*Math.ceil(n/3)),0)
   return bytes>limit*1024*1024-32768?'参考图加请求内容超过 '+limit+' MiB，请减少图片或压缩后重试':null
 }
 export const verifiedEndpoint=(row,kind)=>kind==='image'&&row?.native===imageField?imageField:
   row?.native===native[kind]&&native[kind]?native[kind]:endpoints[kind]
 export function imageProblem(model,params,n,mask=false){
+  if(model?.recipe)return recipeIssue(model,params,n,mask)
   if(mask&&(!model?.edit?.mask||!n))return '此模型未核验蒙版编辑，或缺少底图'
   if(n&&model?.edit){
     if(n>model.edit.maxRefs)return '已超过编辑接口参考图上限'
@@ -106,15 +109,18 @@ export function cleanLimits(kind,limits){
   return entries.length?Object.fromEntries(entries.map(([key,values])=>[key,values.filter(v=>limits[key].includes(v))])):undefined
 }
 export function controlsFor(kind,model,hasRef=false){
+  if(model?.recipe&&kind!=='speech')return modelOptions(model,hasRef)
   if(kind==='image'&&model?.edit?.inlinePng&&!hasRef)return {size:model.limits?.size??model.edit.sizes,count:model.limits?.count?.filter(n=>n===1)??[1]}
   if(kind==='image'&&hasRef&&model?.edit)return {size:model.edit.sizes,count:[1]}
   if(kind==='image'&&model?.field)return {size:model.field.sizes,count:[1]}
-  if(kind==='image'&&model?.native)return {size:nativeRatios.map(([,v])=>v),count:[1]}
+  if(kind==='image'&&model?.native)return {size:['auto',...nativeRatios.map(([,v])=>v)],count:[1]}
   return {...supported[kind],...model?.limits}
 }
 export function fitParams(kind,model,params,hasRef=false){
   const next={...params}
-  for(const [key,list] of Object.entries(controlsFor(kind,model,hasRef))){
+  const options=controlsFor(kind,model,hasRef)
+  for(const k of ['tier','quality','soundtrack'])if(!options[k])delete next[k]
+  for(const [key,list] of Object.entries(options)){
     if(!list.includes(params[key])&&list.length)next[key]=list[0]
   }
   return next
@@ -123,7 +129,9 @@ export function videoProblem(model,params,n,mode){
   const options=controlsFor('video',model)
   if(!options.duration.includes(params.duration)||!options.resolution.includes(params.resolution)||!options.aspectRatio.includes(params.aspectRatio))
     return '请检查此模型支持的时长、分辨率和画幅'
-  if((n||mode)&&(!model?.native||!validFrames(mode,n)))return '当前视频模型或参考图组合不支持此模式'
+  if(n>(model?.recipe?.refs??5))return '当前视频模型参考帧数量超限'
+  if(model?.recipe){const issue=recipeIssue(model,params,n);if(issue)return issue}
+  if((n||mode)&&(!(model?.native||model?.recipe?.refs)||!validFrames(mode,n)))return '当前视频模型或参考图组合不支持此模式'
   return null
 }
 
@@ -164,13 +172,14 @@ export function cleanEdit(spec){
 export function ability(kind,model,standard=false){
   if(!model)return {maxRefs:0,mask:false,billing:'待核验'}
   const local=typeof model.available==='boolean'
-  const maxRefs=local?(model.available?model.maxRefs:0):kind==='image'?
+  const spec=contract(model.recipe)
+  const maxRefs=spec?spec.maxRefs:local?(model.available?model.maxRefs:0):kind==='image'?
     model.field?.maxRefs??model.edit?.maxRefs??(model.native?5:standard?1:0):kind==='video'&&model.native?5:0
-  const mask=kind==='image'&&!local&&model.edit?.mask===true
+  const mask=kind==='image'&&!local&&(spec?!!spec.mask:model.edit?.mask===true)
   const billing=local?(model.bridge?'桥接服务计费':'订阅额度'):({image:'按张',video:'按秒',speech:'按千字符'})[kind]
-  const input=kind==='speech'?'文本配音':kind==='video'?(maxRefs?'文生视频 · 首帧 · 首尾帧 · 多图参考':'文生视频'):
+  const input=kind==='speech'?(modes[spec?.mode]||'文本配音'):kind==='video'?(maxRefs===1?'文生视频 · 首帧':maxRefs?'文生视频 · 首帧 · 首尾帧 · 多图参考':'文生视频'):
     '文生图'+(maxRefs?' · 最多参考 '+maxRefs+' 张':'')+(mask?' · 蒙版编辑':'')
   return {maxRefs,mask,billing,input,options:local?{count:[1]}:controlsFor(kind,model)}
 }
 
-export const ratioForSize=size=>['2048x2048','4096x4096'].includes(size)?'1:1':nativeRatios.find(([,v])=>v===size)?.[0]
+export const ratioForSize=size=>size==='auto'?'自动':['2048x2048','4096x4096'].includes(size)?'1:1':nativeRatios.find(([,v])=>v===size)?.[0]

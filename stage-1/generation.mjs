@@ -2,7 +2,7 @@ import { imageProblem, referenceProblem } from './capabilities.mjs'
 import { validateMask } from './mask.mjs'
 import { createHash, randomUUID } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
-import { checkStructure, creationInputs, graphForRun, billable, modelFor, nodeIssues, orderGraph, uuid } from './model.mjs'
+import { expandBatches, checkStructure, creationInputs, graphForRun, billable, modelFor, nodeIssues, orderGraph, uuid } from './model.mjs'
 import { funding } from './budget.mjs'
 import { defaultConcurrency } from './channel.mjs'
 import { addAsset, failure, documentLimit } from './store.mjs'
@@ -17,14 +17,27 @@ function requireRun(document, runId) {
   return run
 }
 
-function requireGraph(document, revisionId, targetNodeId = null) {
+function requireGraph(document, revisionId, targetNodeId = null,pins=null) {
   const revision = document.revisions.find(item => item.id === revisionId && item.projectId === document.project.id && item.graphId === document.graph.id)
   if (!revision) throw failure(404, '找不到已保存的图版本')
   const problem = checkStructure(revision.graph, document.assetVersions)
   if (problem) throw failure(400, problem)
-  const graph = graphForRun(revision.graph, targetNodeId)
+  const targets=Array.isArray(targetNodeId)?targetNodeId:[targetNodeId]
+  if(Array.isArray(targetNodeId)&&(!pins||!targets.length||targets.length>300||new Set(targets).size!==targets.length||!targets.every(uuid)))throw failure(400,'批量目标无效')
+  if(pins){
+    if(!targetNodeId||typeof pins!=='object'||Array.isArray(pins))throw failure(400,'复用目标无效')
+    for(const [id,assetId] of Object.entries(pins)){
+      const version=document.assetVersions.find(v=>v.id===assetId)
+      const source=document.nodeRuns.find(s=>s.id===version?.source.nodeRunId)
+      if(!uuid(id)||!version?.sha256||source?.nodeId!==id||source.status!=='completed'||
+        targets.includes(id)||!expandBatches(revision.graph).edges.some(e=>e.source.nodeId===id&&targets.includes(e.target.nodeId)&&e.source.portId===version.kind))
+        throw failure(409,'无法复用此版本，请核对上游素材')
+    }
+  }
+  const graph = graphForRun(revision.graph, targetNodeId,pins)
+  if(pins&&graph?.nodes.filter(billable).length!==targets.length)throw failure(409,'上游还没有可复用的成品')
   if (!graph) throw failure(400, '创作目标不存在或不是生图／生视频节点')
-  const issues = Object.values(nodeIssues(graph, document.assetVersions, revision.graph))
+  const issues = Object.entries(nodeIssues(graph, document.assetVersions, revision.graph)).filter(([id])=>!pins||!Object.hasOwn(pins,id)).map(([,v])=>v)
   const invalid = issues.find(issue => issue.invalid)
   if (invalid) throw failure(400, invalid.invalid)
   if (!issues.length || issues.some(issue => issue.missing.length)) throw failure(400, '请先修复图中的红色项目')
@@ -142,7 +155,7 @@ export function createGeneration(store, adapter, withSubmitSlot = createSubmissi
     let pending = true
     for (const index of indexes) {
       if (run.channelId !== adapter.channelId) throw failure(409, '账号已变化，请恢复原账号再取件')
-      try { media.push({ index, entry: await adapter.content(remoteId, kind, index,step.execution.nativeTask===true) }) }
+      try { media.push({ index, entry: await adapter.content(remoteId, kind, index,step.execution.nativeTask===true,step.execution.auth,step.execution.secure,step.execution.protocol,step.execution.variant) }) }
       catch (error) { remaining.push(index); pending &&= error.status === 409 }
     }
     await saveMedia(runId, step, media, remaining, pending)
@@ -200,11 +213,20 @@ export function createGeneration(store, adapter, withSubmitSlot = createSubmissi
   }
 
   async function submit(runId, node, step, inputs) {
-    const references=[]
+    const references=[],sources=[]
     let mask
-    if (inputs.reference) {
+    if (inputs.reference||inputs.videoRef||inputs.audioRef) {
       try {
-        for(const id of [inputs.reference.assetVersionId,...(node.creation?.extraRefs||[])]){
+        for(const [name,kind] of [['audioRef','audio'],['videoRef','video']]){
+          if(!inputs[name])continue
+          const {version,filePath}=await store.getMedia(inputs[name].assetVersionId)
+          if(version.kind!==kind||version.byteLength>20*1024*1024)throw failure(400,'音视频参考素材无效')
+          const bytes=await readFile(filePath)
+          if(createHash('sha256').update(bytes).digest('hex')!==version.sha256)throw failure(409,'参考素材已变化')
+          sources.push({kind,mediaType:version.mediaType,bytes})
+        }
+        const linked=Array.from({length:(node.params.slots||1)-1},(_,i)=>inputs['reference'+(i+2)]?.assetVersionId)
+        for(const id of inputs.reference?[inputs.reference.assetVersionId,...(node.creation?.extraRefs||linked)]:[]){
         const { version, filePath } = await store.getMedia(id)
         if (version.kind !== 'image' || version.byteLength > maxImageReferenceBytes) throw failure(400, '参考图超过传输限制')
         const bytes = await readFile(filePath)
@@ -212,8 +234,8 @@ export function createGeneration(store, adapter, withSubmitSlot = createSubmissi
         if(createHash('sha256').update(bytes).digest('hex')!==version.sha256)throw failure(409,'参考图已变化')
         references.push({ mediaType: version.mediaType, bytes })
         }
-        if(node.creation?.maskId){
-          const {version,filePath}=await store.getMedia(node.creation.maskId)
+        if(node.creation?.maskId||inputs.mask){
+          const {version,filePath}=await store.getMedia(node.creation?.maskId||inputs.mask.assetVersionId)
           mask=await readFile(filePath)
           if(createHash('sha256').update(mask).digest('hex')!==version.sha256)throw failure(409,'蒙版已变化')
           validateMask(references[0].bytes,mask)
@@ -250,13 +272,16 @@ export function createGeneration(store, adapter, withSubmitSlot = createSubmissi
       }
       let receipt
       try {
-        receipt = node.kind==='speech'?await adapter.submitSpeech({model:step.execution.model,text:inputs.text.text,
+        receipt = node.kind==='speech'?await adapter.submitSpeech({...node.params,model:step.execution.model,text:inputs.text.text,
           speaker:node.params.speaker,speed:node.params.speed}):node.kind === 'image'
-          ? await adapter.submitImage({ model: step.execution.model, prompt: inputs.prompt.text,
+          ? await adapter.submitImage({ ...node.params,model: step.execution.model, prompt: inputs.prompt.text,
             size: node.params.size, count: node.params.count ?? 1, reference:references[0],references,...(mask?{mask}:{}) })
-          : { taskId: await adapter.submitVideo({ ...node.params, references, referenceMode:node.creation?.referenceMode??(inputs.reference&&!node.creation?'first':undefined), model: step.execution.model, prompt: inputs.prompt.text }), indexes: [0] }
-      } catch {
-        await patchStep(runId, step.id, next => { next.execution.phase = 'submission_unknown' })
+          : { taskId: await adapter.submitVideo({ ...node.params, references,sources, referenceMode:node.creation?.referenceMode??(inputs.reference&&!node.creation?node.params.frameMode||(references.length===2?'pair':references.length>2?'multi':'first'):undefined), model: step.execution.model, prompt: inputs.prompt.text }), indexes: [0] }
+      } catch (error) {
+        await patchStep(runId, step.id, next => {
+          next.execution.phase = 'submission_unknown'
+          if([400,401,403,404,413,422,429,502,503,504].includes(error?.status))next.execution.responseStatus=error.status
+        })
         return
       }
       if (receipt.media) {
@@ -264,12 +289,17 @@ export function createGeneration(store, adapter, withSubmitSlot = createSubmissi
         return
       }
       const recorded = await patchStep(runId, step.id, next => {
-        if(node.kind==='video'&&references.length)next.execution.nativeTask=true
+        const recipe=adapter.models[node.kind].find(m=>m.id===step.execution.model)?.recipe
+        if(receipt.pending||node.kind==='video'&&(recipe?recipe.type==='frames':references.length))next.execution.nativeTask=true
+        if(recipe?.auth)next.execution.auth=recipe.auth
+        if(recipe?.type)next.execution.protocol=recipe.type
+        if(recipe?.variant)next.execution.variant=recipe.variant
+        if(recipe?.type==='seconds'||recipe?.type==='clips'&&recipe.path==='videos')next.execution.secure=true
         next.execution.remoteId = receipt.taskId
         next.execution.indexes = receipt.indexes
-        next.execution.phase = node.kind === 'image' ? 'ready' : 'remote_pending'
+        next.execution.phase = node.kind === 'image'&&!receipt.pending ? 'ready' : 'remote_pending'
       })
-      if (node.kind === 'image') await take(runId, recorded)
+      if (node.kind === 'image'&&!receipt.pending) await take(runId, recorded)
     } finally {
       submissions.delete(step.id)
     }
@@ -278,7 +308,7 @@ export function createGeneration(store, adapter, withSubmitSlot = createSubmissi
   async function advance(runId, allowPaid) {
     const initial = await store.read()
     const run = requireRun(initial, runId)
-    const graph = requireGraph(initial, run.revisionId, run.targetNodeId)
+    const graph = requireGraph(initial, run.revisionId, run.targetIds??run.targetNodeId,run.pins)
     const byId = new Map(graph.nodes.map(node => [node.id, node]))
     const incoming = incomingEdges(graph)
     const ordered = orderGraph(graph)
@@ -322,28 +352,28 @@ export function createGeneration(store, adapter, withSubmitSlot = createSubmissi
     }
   }
 
-  async function confirm(revisionId, operationId, targetNodeId = null, allowSimulation = true, expected = adapter.configurationId(), accepted = null) {
-    if (!uuid(operationId) || (targetNodeId !== null && !uuid(targetNodeId))) throw failure(400, '确认标识无效')
+  async function confirm(revisionId, operationId, targetNodeId = null, allowSimulation = true, expected = adapter.configurationId(), accepted = null,pins=null) {
+    if (!uuid(operationId) || (targetNodeId !== null && !Array.isArray(targetNodeId) && !uuid(targetNodeId))) throw failure(400, '确认标识无效')
     return serialize(operationId, async () => {
       const reserved = await store.transact(document => {
         checkConfiguration(expected)
         const existing = document.runs.find(item => item.id === operationId)
         if (existing) {
-          if (existing.revisionId !== revisionId || (existing.targetNodeId ?? null) !== targetNodeId)
+          if (existing.revisionId !== revisionId || JSON.stringify(existing.targetIds??existing.targetNodeId??null)!==JSON.stringify(targetNodeId))
             throw failure(409, '确认与图版本或目标不匹配')
           return { runId: existing.id, start: false }
         }
         const active = document.runs.find(item => item.revisionId === revisionId && item.mode === 'live' && !item.archived &&
-          ((item.targetNodeId ?? null) === targetNodeId || !item.targetNodeId || !targetNodeId) &&
+          (Array.isArray(targetNodeId)||(item.targetNodeId ?? null) === targetNodeId || !item.targetNodeId || !targetNodeId) &&
           (item.status === 'running' || (item.status === 'preflight' && actions.has(item.id))))
         if (active) {
           if ((active.targetNodeId ?? null) !== targetNodeId) throw failure(409, '同一版本已有重叠的运行，请先处理原记录')
           return { runId: active.id, start: false }
         }
         if(accepted&&document.runs.some(run=>actions.has(run.id)&&run.id!==operationId&&
-          (run.status==='preflight'||run.status==='running')&&(!targetNodeId||!run.targetNodeId||run.targetNodeId===targetNodeId)))
+          (run.status==='preflight'||run.status==='running')&&(Array.isArray(targetNodeId)||!targetNodeId||!run.targetNodeId||run.targetNodeId===targetNodeId)))
           throw failure(409,'已有重叠的生成任务。可继续编辑，请稍后再提交。')
-        const graph = requireGraph(document, revisionId, targetNodeId)
+        const graph = requireGraph(document, revisionId, targetNodeId,pins)
         const { paidNodes, eligible: wantLive, budget, issue } = funding(graph, {
           available: adapter.available(), models: adapter.models, ...limits,
         })
@@ -356,15 +386,20 @@ export function createGeneration(store, adapter, withSubmitSlot = createSubmissi
           if(node.kind==='image'||node.kind==='video'){
             const ids=node.creation?.reference?[node.creation.reference.assetVersionId,...(node.creation.extraRefs||[])]:[]
             const linked=graph.edges.some(e=>e.target.nodeId===node.id&&e.target.portId==='reference')
-            const issue=node.kind==='image'&&imageProblem(model,node.params,ids.length||(linked?1:0),node.creation?.maskId)
+            const issue=node.kind==='image'&&imageProblem(model,node.params,ids.length||(linked?node.params.slots||1:0),node.creation?.maskId||node.params.useMask==='on')
             if(issue)throw failure(400,issue)
+            if(!node.creation)for(const edge of graph.edges.filter(e=>e.target.nodeId===node.id&&e.target.portId.startsWith('reference'))){
+              const id=graph.nodes.find(n=>n.id===edge.source.nodeId)?.params.assetVersionId
+              if(id)ids.push(id)
+            }
+            if(ids.some(id=>document.assetVersions.find(v=>v.id===id)?.byteLength>maxImageReferenceBytes))throw failure(413,'参考图超过 7 MiB，请在素材库制作参考副本后再连接')
             if(node.creation?.maskId)ids.push(node.creation.maskId)
             const overflow=referenceProblem(model,ids.map(id=>document.assetVersions.find(v=>v.id===id)?.byteLength||0))
             if(overflow)throw failure(413,overflow)
           }
-          if(!model?.field&&!model?.native&&!model?.edit && (node.creation?.extraRefs?.length||node.creation?.referenceMode))
+          if(!model?.recipe&&!model?.field&&!model?.native&&!model?.edit && (node.creation?.extraRefs?.length||node.creation?.referenceMode))
             throw failure(400,'模型不支持当前参考模式，请重新选择')
-          if(!model?.field&&!model?.native&&!model?.edit && node.kind==='image' && adapter.standardReferences===false &&
+          if(!model?.recipe&&!model?.field&&!model?.native&&!model?.edit && node.kind==='image' && adapter.standardReferences===false &&
              (node.creation?.reference||graph.edges.some(e=>e.target.nodeId===node.id&&e.target.portId==='reference')))
             throw failure(400,'当前图片模型尚未核验参考图，请在生成设置中核验参数与参考图并保存')
         }
@@ -376,7 +411,7 @@ export function createGeneration(store, adapter, withSubmitSlot = createSubmissi
           revisionId, mode: 'live', status: 'preflight', createdAt: clock(), finishedAt: null,
           channelId: adapter.channelId, configurationId: adapter.configurationId(),
           ...(budget ? { budget } : {}),
-          ...(targetNodeId ? { targetNodeId } : {}),
+          ...(Array.isArray(targetNodeId)?{targetIds:targetNodeId}:targetNodeId ? { targetNodeId } : {}),...(pins?{pins}:{}),
         }
         document.runs.push(run)
         const fallback = !paidNodes.length ? 'no_paid_nodes'
@@ -387,7 +422,7 @@ export function createGeneration(store, adapter, withSubmitSlot = createSubmissi
       preflights.add(operationId)
       try {
         if (!reserved.wantLive || !await adapter.reachable()) {
-          if (!allowSimulation) {
+          if (!allowSimulation||Array.isArray(targetNodeId)) {
             await store.transact(doc => {
               const run = requireRun(doc, operationId)
               run.status = 'blocked'
@@ -400,7 +435,7 @@ export function createGeneration(store, adapter, withSubmitSlot = createSubmissi
         }
         await store.transact(document => {
           const run = requireRun(document, operationId)
-          const graph = requireGraph(document, run.revisionId, run.targetNodeId)
+          const graph = requireGraph(document, run.revisionId, run.targetIds??run.targetNodeId,run.pins)
           for (const node of graph.nodes.filter(item => item.kind !== 'group')) {
             document.nodeRuns.push({ id: randomUUID(), projectId: run.projectId, runId: run.id, nodeId: node.id,
               status: 'waiting', inputs: {}, outputs: {},
@@ -438,9 +473,9 @@ export function createGeneration(store, adapter, withSubmitSlot = createSubmissi
       if (step?.status === 'completed') return result(runId)
       if (!step?.execution?.remoteId || !recoverable.has(step.execution.phase)) throw failure(409, '该节点没有可恢复的远端任务')
       if (action === 'query') {
-        if (step.execution.kind !== 'video') throw failure(400, '只有视频节点支持查询')
+        if (step.execution.kind !== 'video'&&!step.execution.nativeTask) throw failure(400, '只有视频节点支持查询')
         let observed
-        try { observed = await adapter.status(step.execution.remoteId,step.execution.nativeTask===true) } catch { observed = 'progress_unavailable' }
+        try { observed = await adapter.status(step.execution.remoteId,step.execution.nativeTask===true,step.execution.auth,step.execution.protocol,step.execution.variant) } catch { observed = 'progress_unavailable' }
         await patchStep(runId, step.id, next => {
           next.execution.phase = observed === 'pending' ? 'remote_pending' : observed
           if (observed === 'failed') next.status = 'failed'

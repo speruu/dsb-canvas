@@ -26,7 +26,9 @@ const adapter=createProvider({channel,readCredential:()=>String(17),fetchImpl:as
   calls.push(body)
   return Response.json({candidates:[{content:{parts:[{inlineData:{mimeType:'image/png',data:bytes.toString('base64')}}]}}]})
 }})
-assert.equal(controlsFor('image',adapter.models.image[0]).size.length,10)
+const ratios=controlsFor('image',adapter.models.image[0]).size
+assert.equal(ratios[0],'auto')
+assert.equal(ratios.slice(1).length,10)
 assert.ok(imageProblem({}, {size:'4:5'},0))
 assert.ok(videoProblem(movie,{duration:5,resolution:'720p',aspectRatio:'9:16'},0))
 const valid=fitParams('video',movie,{duration:5,resolution:'480p',aspectRatio:'1:1'})
@@ -35,6 +37,8 @@ await assert.rejects(adapter.submitVideo({...valid,model:'clip',duration:15}),{s
 assert.equal(calls.length,0)
 await adapter.submitImage({model:'picture',prompt:'demo',size:'4:5'})
 assert.equal(calls[0].generationConfig.imageConfig.aspectRatio,'4:5')
+await adapter.submitImage({model:'picture',prompt:'demo',size:'auto',references:[{mediaType:'image/png',bytes}]})
+assert.equal(calls.pop().generationConfig.imageConfig,undefined)
 const v=newNode('video',{x:0,y:0}),a=newNode('import',{x:0,y:0})
 v.params=valid
 const graph=withEdge({nodes:[v,a],edges:[]},{nodeId:a.id,portId:'media'},{nodeId:v.id,portId:'reference'})
@@ -170,6 +174,15 @@ try{
   assert.equal(await page.locator('.snap-guide').count(),0)
   await page.mouse.up()
   await page.keyboard.up('Alt')
+  assert.equal(await cards.count(),3)
+  assert.ok(Math.abs((await cards.nth(1).boundingBox()).y-firstCard.y)<1)
+  assert.ok(Math.abs((await cards.last().boundingBox()).y-firstCard.y)>1)
+  await button('撤销操作').click()
+  assert.equal(await cards.count(),2)
+  await page.mouse.move(sx+64,firstCard.y+18)
+  await page.mouse.down()
+  await page.mouse.move(sx+88,firstCard.y+43,{steps:6})
+  await page.mouse.up()
   assert.ok(Math.abs((await cards.nth(1).boundingBox()).y-firstCard.y)>1)
   assert.equal(await hint.count(),0)
   const selectPair=async()=>{
@@ -242,7 +255,10 @@ try{
   await button('展开创作输入条').click()
   const choose=async index=>{
     await button('+ 参考').click()
-    await page.locator('.creator-picker>button').nth(index).click()
+    const grid=page.locator('.creator-picker .asset-browser')
+    await grid.getByText('全部',{exact:true}).click()
+    await grid.locator('.asset-thumb').nth(index-1).click()
+    await grid.getByRole('button',{name:'用作参考图 · 1'}).click()
   }
   await choose(1)
   await choose(2)

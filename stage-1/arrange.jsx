@@ -23,7 +23,7 @@ const alignments=[
   ['centerY','垂直居中','M2 12h4m4 0h4m4 0h4M6 4h4v16H6zM14 7h4v10h-4z'],
   ['bottom','底对齐','M3 20h18M6 4h4v13H6zM14 9h4v8h-4z']
 ]
-export function ArrangeBar({nodes,selected,apply,group,ungroup,busy}){
+export function ArrangeBar({actions,nodes,selected,apply,group,ungroup,busy}){
   const roots=layoutRoots(nodes,selected)
   const count=roots.length
   const canGroup=count>1&&roots.every(n=>!n.parentId&&n.kind!=='group')
@@ -43,13 +43,14 @@ export function ArrangeBar({nodes,selected,apply,group,ungroup,busy}){
       window.removeEventListener('focusin',close,true)
     }
   },[open])
-  if(!canArrange&&!canUngroup)return null
+  if(!actions&&!canArrange&&!canUngroup)return null
   function act(action,options){
     if(apply(action,options)){setOpen(false);trigger.current?.focus({preventScroll:true})}
   }
   return <div ref={bar} className="arrange-bar" role="group" aria-label="选区排版" onKeyDown={e=>{
     if(e.key==='Escape'&&open){e.stopPropagation();setOpen(false);trigger.current?.focus()}
   }}>
+    {actions}
     {canArrange&&<>
       <span>{count} 项</span>
       <button className="tidy" disabled={busy} title="按从上到下、从左到右的顺序排成网格" onClick={()=>act('grid')}>一键整理</button>
