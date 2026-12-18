@@ -2,7 +2,7 @@ import { writeFile, mkdir } from 'node:fs/promises'
 import { join } from 'node:path'
 import { parseChannel } from './channel.mjs'
 import { profiles } from './profiles.mjs'
-import {revisionTier} from './image-revisions.mjs'
+import {revisionTier,editProfile} from './image-revisions.mjs'
 import { endpoints, verifiedEndpoint, imageField, allowedRoute, kinds, enabledModels, sameConnection, labels } from './capabilities.mjs'
 import { readCatalog } from './catalog.mjs'
 import { failure, sniff, uploadLimit } from './store.mjs'
@@ -13,6 +13,8 @@ export function settingsRoutes({route,projectRoute,readJson,json,dataRoot,config
   const load=()=>profiles(configFile)
   let saving=false, speaking=false, querying=false
   const proofs=new Map()
+  const needsDetails=row=>!row.native&&!row.edit&&!row.noImages&&
+    (revisionTier(row.id)||editProfile(row.id)||row.imageInput)
   let directory
   const credential=c=>process.env[c.credentialEnv]?.trim()
   function checkedConfig(old,next,session){
@@ -70,8 +72,11 @@ export function settingsRoutes({route,projectRoute,readJson,json,dataRoot,config
           if(!current())proofs.clear()
           directory={session:revision,until:Date.now()+15*60*1000,rows:new Map(list.map(m=>[m.id,m]))}
           for(const [key,proof] of proofs)if(!directory.rows.has(key)||proof.until<=Date.now())proofs.delete(key)
-          for(const row of list)if(row.kinds.length&&!revisionTier(row.id))
-            proofs.set(row.id,{...row,session:revision,until:directory.until})
+          for(const row of list){
+            if(proofs.get(row.id)?.checkedEdit&&!row.noImages)continue
+            if(row.kinds.length&&!needsDetails(row))
+              proofs.set(row.id,{...row,checkedEdit:!!(row.edit||row.noImages),session:revision,until:directory.until})
+          }
         }
         // For name-only catalogs, probe a small user-selected batch. Never infer capabilities from the search.
         let skipped=0
@@ -81,26 +86,26 @@ export function settingsRoutes({route,projectRoute,readJson,json,dataRoot,config
           for(let i=0;i<batch.length;i+=3)await Promise.all(batch.slice(i,i+3).map(async name=>{
             try{
               const [row]=await readCatalog(channel.baseUrl,key,name,globalThis.fetch,directory.rows.get(name))
-              proofs.set(row.id,{...row,session:revision,until:directory.until})
+              proofs.set(row.id,{...row,checkedEdit:true,session:revision,until:directory.until})
             }catch{skipped++}
           }))
         }
         if(id!=null){
           if(!directory.rows.has(id))throw failure(409,'当前账号的模型目录中没有此 ID')
           const listed=directory.rows.get(id)
-          const row=detail!==true&&listed.kinds.length&&!revisionTier(id)?listed:(await readCatalog(channel.baseUrl,key,id,globalThis.fetch,listed))[0]
+          const row=detail!==true&&listed.kinds.length&&!needsDetails(listed)?listed:(await readCatalog(channel.baseUrl,key,id,globalThis.fetch,listed))[0]
           if(detail===true&&listed.kinds.length&&!row.kinds.some(k=>listed.kinds.includes(k)))
             throw failure(409,'模型详情与目录不一致，保留原配置')
           if(row.limits&&listed.limits)row.limits={...listed.limits,...row.limits}
           else if(!row.limits&&listed.limits)row.limits=listed.limits
-          proofs.set(id,{...row,checkedEdit:detail===true||!!row.edit,session:revision,until:directory.until})
+          proofs.set(id,{...row,checkedEdit:row!==listed||!!row.edit||!!row.noImages,session:revision,until:directory.until})
         }
         if(revision!==(await load()).describe(profile).revision)throw failure(409,'渠道已变化，请重新读取')
         const ids=id==null?[...directory.rows.keys()]:[id]
         const single=id!=null
         const records=ids.flatMap(id=>{
           const p=proofs.get(id)
-          return p&&(p.kinds.length||single)?[{id,kinds:p.kinds,...(p.edit?{edit:p.edit}:{}),...(p.limits?{limits:p.limits}:{}),...(p.native?{native:p.native}:{})}]:[]
+          return p&&(p.kinds.length||single)?[{id,kinds:p.kinds,...(p.field?{field:p.field}:{}),...(p.edit?{edit:p.edit}:{}),...(p.limits?{limits:p.limits}:{}),...(p.native?{native:p.native}:{})}]:[]
         })
         const candidates=[...directory.rows.values()].filter(r=>r.outputs?.length&&!proofs.has(r.id)).map(({id,outputs})=>({id,outputs}))
         return json({records,candidates,hidden:ids.length-records.length,skipped,unverified:ids.filter(id=>!proofs.has(id)).length})

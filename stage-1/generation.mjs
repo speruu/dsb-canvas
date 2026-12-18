@@ -1,4 +1,4 @@
-import { imageProblem } from './capabilities.mjs'
+import { imageProblem, referenceProblem } from './capabilities.mjs'
 import { validateMask } from './mask.mjs'
 import { createHash, randomUUID } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
@@ -340,6 +340,9 @@ export function createGeneration(store, adapter, withSubmitSlot = createSubmissi
           if ((active.targetNodeId ?? null) !== targetNodeId) throw failure(409, '同一版本已有重叠的运行，请先处理原记录')
           return { runId: active.id, start: false }
         }
+        if(accepted&&document.runs.some(run=>actions.has(run.id)&&run.id!==operationId&&
+          (run.status==='preflight'||run.status==='running')&&(!targetNodeId||!run.targetNodeId||run.targetNodeId===targetNodeId)))
+          throw failure(409,'已有重叠的生成任务。可继续编辑，请稍后再提交。')
         const graph = requireGraph(document, revisionId, targetNodeId)
         const { paidNodes, eligible: wantLive, budget, issue } = funding(graph, {
           available: adapter.available(), models: adapter.models, ...limits,
@@ -356,14 +359,14 @@ export function createGeneration(store, adapter, withSubmitSlot = createSubmissi
             const issue=node.kind==='image'&&imageProblem(model,node.params,ids.length||(linked?1:0),node.creation?.maskId)
             if(issue)throw failure(400,issue)
             if(node.creation?.maskId)ids.push(node.creation.maskId)
-            if((model?.field||model?.native||model?.edit?.wire==='json')&&ids.reduce((n,id)=>n+4*Math.ceil((document.assetVersions.find(v=>v.id===id)?.byteLength||0)/3),0)>32*1024*1024-32768)
-              throw failure(413,'参考图编码后超过请求上限，请减少图片或压缩后重试')
+            const overflow=referenceProblem(model,ids.map(id=>document.assetVersions.find(v=>v.id===id)?.byteLength||0))
+            if(overflow)throw failure(413,overflow)
           }
           if(!model?.field&&!model?.native&&!model?.edit && (node.creation?.extraRefs?.length||node.creation?.referenceMode))
             throw failure(400,'模型不支持当前参考模式，请重新选择')
           if(!model?.field&&!model?.native&&!model?.edit && node.kind==='image' && adapter.standardReferences===false &&
              (node.creation?.reference||graph.edges.some(e=>e.target.nodeId===node.id&&e.target.portId==='reference')))
-            throw failure(400,'当前图片协议未开放参考图，请移除参考或更换渠道配置')
+            throw failure(400,'当前图片模型尚未核验参考图，请在生成设置中核验参数与参考图并保存')
         }
         if (wantLive && !adapter.imageReferences && paidNodes.some(node => node.kind === 'image' &&
             (node.creation?.reference || graph.edges.some(edge => edge.target.nodeId === node.id && edge.target.portId === 'reference'))))

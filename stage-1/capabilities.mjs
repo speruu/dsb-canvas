@@ -38,7 +38,7 @@ export function enabledModels(channel) {
   return Object.fromEntries(kinds.map(kind=>[kind,channel.models[kind].filter(row=>
     validModelId(row.id) && allowedRoute(kind,row.endpoint) &&
     (kind!=='image'||channel.imagePath===endpoints.image)
-  ).map(({id,cnyPerUnit,endpoint,limits,edit})=>({id,cnyPerUnit,...(kind==='image'&&endpoint===endpoints.image&&edit?{edit}:{}),...(limits&&endpoint===endpoints[kind]?{limits}:{}),...(endpoint===imageField?{field:imageProfile(id)}:endpoint===native[kind]?{native:true}:{})}))]))
+  ).map(({id,cnyPerUnit,endpoint,limits,edit,field})=>({id,cnyPerUnit,...(kind==='image'&&endpoint===endpoints.image&&edit?{edit}:{}),...(limits&&endpoint===endpoints[kind]?{limits}:{}),...(endpoint===imageField?{field:field||imageProfile()}:endpoint===native[kind]?{native:true}:{})}))]))
 }
 
 export function sameConnection(a,b) {
@@ -47,8 +47,17 @@ export function sameConnection(a,b) {
 
 // Documented image-field protocol. The ID alone never enables this adapter.
 export const imageField='images/generations#image'
-export function imageProfile(id){
-  return {sizes:id.endsWith('5.5')?['2K']:['2K','1.5K','1K'],maxRefs:10,maxCount:1}
+export function imageProfile(tier){
+  if(tier==='pixels')return {sizes:[...supported.image.size,'2048x2048'],maxRefs:3,maxCount:1,array:true}
+  const sizes={fixed:['2K'],high:['2K','3K','4K'],large:['2K','1K','4K'],flex:['2K','1.5K','1K']}
+  return {sizes:sizes[tier]||sizes.flex,maxRefs:14,maxCount:1}
+}
+export function referenceProblem(model,lengths){
+  const multipart=model?.edit?.wire==='multipart'
+  if(!multipart&&!model?.field&&!model?.native&&model?.edit?.wire!=='json')return null
+  const limit=multipart?64:model?.field?.array?10:32
+  const bytes=lengths.reduce((sum,n)=>sum+(multipart?n:4*Math.ceil(n/3)),0)
+  return bytes>limit*1024*1024-32768?'参考图加请求内容超过 '+limit+' MiB，请减少图片或压缩后重试':null
 }
 export const verifiedEndpoint=(row,kind)=>kind==='image'&&row?.native===imageField?imageField:
   row?.native===native[kind]&&native[kind]?native[kind]:endpoints[kind]
@@ -97,6 +106,7 @@ export function cleanLimits(kind,limits){
   return entries.length?Object.fromEntries(entries.map(([key,values])=>[key,values.filter(v=>limits[key].includes(v))])):undefined
 }
 export function controlsFor(kind,model,hasRef=false){
+  if(kind==='image'&&model?.edit?.inlinePng&&!hasRef)return {size:model.limits?.size??model.edit.sizes,count:model.limits?.count?.filter(n=>n===1)??[1]}
   if(kind==='image'&&hasRef&&model?.edit)return {size:model.edit.sizes,count:[1]}
   if(kind==='image'&&model?.field)return {size:model.field.sizes,count:[1]}
   if(kind==='image'&&model?.native)return {size:nativeRatios.map(([,v])=>v),count:[1]}
@@ -117,7 +127,8 @@ export function videoProblem(model,params,n,mode){
   return null
 }
 
-// Only a model-bound POST with a declared wire format can opt into editing.
+export const editSizes=[...supported.image.size,'2048x2048','4096x4096']
+// An explicit schema takes precedence over any documented defaults.
 export function editEvidence(records,id){
   for(const item of records){
     if(item?.method!=='POST'||!['/v1/images/edits','/images/edits','images/edits'].includes(item.endpoint??item.path))continue
@@ -129,22 +140,24 @@ export function editEvidence(records,id){
       if(!p?.prompt||!p.model||!p.size||p.model.enum&&(!Array.isArray(p.model.enum)||!p.model.enum.includes(id)))continue
       if(p.size.enum&&!Array.isArray(p.size.enum)||schema.required&&!Array.isArray(schema.required))continue
       if(p.model.const!==undefined&&p.model.const!==id)continue
-      const json=wire==='json',image=json?p.images:p.image
+      const json=wire==='json',arrayKey=!json&&!p.image&&!!p['image[]']
+      const image=json?p.images:arrayKey?p['image[]']:p.image
       const list=image?.type==='array'
       if(json?(!list||!image.items?.properties?.image_url):(list?image.items:image)?.format!=='binary')continue
-      if(schema.required?.some(k=>!['prompt','model','size',json?'images':'image'].includes(k)))continue
+      if(schema.required?.some(k=>!['prompt','model','size',json?'images':arrayKey?'image[]':'image'].includes(k)))continue
       if(list&&(image.minItems>1||image.maxItems<1))continue
       const sizes=supported.image.size.filter(s=>(!p.size.enum||p.size.enum.includes(s))&&(!p.size.const||p.size.const===s))
       if(!sizes.length)continue
-      const maxRefs=list&&Number.isInteger(image.maxItems)?Math.min(image.maxItems,5):1
-      return {wire,maxRefs,sizes,mask:json?!!p.mask?.properties?.image_url:p.mask?.format==='binary'}
+      const maxRefs=list&&Number.isInteger(image.maxItems)?Math.min(image.maxItems,16):1
+      return {wire,maxRefs,sizes,...(arrayKey?{arrayKey}:{}),mask:json?!!p.mask?.properties?.image_url:p.mask?.format==='binary'}
     }
   }
 }
 export function cleanEdit(spec){
-  if(!spec||!['json','multipart'].includes(spec.wire)||!Number.isInteger(spec.maxRefs)||spec.maxRefs<1||spec.maxRefs>5)return
-  const sizes=supported.image.size.filter(s=>Array.isArray(spec.sizes)&&spec.sizes.includes(s))
-  if(sizes.length)return {wire:spec.wire,maxRefs:spec.maxRefs,sizes,mask:spec.mask===true}
+  if(!spec||!['json','multipart'].includes(spec.wire)||!Number.isInteger(spec.maxRefs)||spec.maxRefs<1||spec.maxRefs>16)return
+  const sizes=editSizes.filter(s=>Array.isArray(spec.sizes)&&spec.sizes.includes(s))
+  if(sizes.length)return {wire:spec.wire,maxRefs:spec.maxRefs,sizes,mask:spec.mask===true,
+    ...(spec.arrayKey===true?{arrayKey:true}:{}),...(spec.inlinePng===true?{inlinePng:true}:{})}
 }
 
 // Shared by the dock, workflow and confirmation checks. A bridge has its own billing.
@@ -160,4 +173,4 @@ export function ability(kind,model,standard=false){
   return {maxRefs,mask,billing,input,options:local?{count:[1]}:controlsFor(kind,model)}
 }
 
-export const ratioForSize=size=>nativeRatios.find(([,v])=>v===size)?.[0]
+export const ratioForSize=size=>['2048x2048','4096x4096'].includes(size)?'1:1':nativeRatios.find(([,v])=>v===size)?.[0]

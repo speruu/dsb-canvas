@@ -4,7 +4,7 @@
 
 **[下载安装包 · v0.8.0](https://github.com/speruu/dsb-canvas/releases/download/v0.8.0/dsb-canvas-0.8.0.tgz)**　·　[版本说明与校验文件](https://github.com/speruu/dsb-canvas/releases/tag/v0.8.0)　·　[English](README.en.md)　·　[开发进度](ROADMAP.md)
 
-**0.8.0 新增短片剪辑和工作流配音。** [使用说明与兼容性](docs/release.md) · [本地订阅接入](docs/image-adapters.md)
+**0.8.1 源码更新**　修复参考图识别和工作流生成时无法编辑的问题。旧配置可点「核验当前模型」后保存。 [使用说明与兼容性](docs/release.md) · [本地订阅接入](docs/image-adapters.md)
 
 ![短片剪辑界面，左边是声波封面与两段分镜，右边配置字幕、音轨和起始时间](docs/assets/movie.jpg)
 

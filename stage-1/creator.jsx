@@ -53,7 +53,7 @@ function queryAt(text, caret) {
 
 export function Creator({
   collapsed, onCollapse, targetKey, lockedKind, selectionError, selectionNotice, hasPromptConnection, kind, params, models, creation, imageReferences, liveAvailable,
-  changeKind, changeParam, changeCreation, addReference, referenceError, missingFields, locateMissing, nodes, assets, uploadReference, onCreate, busy,
+  changeKind, changeParam, changeCreation, addReference, referenceError, missingFields, locateMissing, nodes, assets, uploadReference, onCreate, pending, busy,
 }) {
   const [picker, setPicker] = useState(null)
   const input = useRef(null)
@@ -188,7 +188,7 @@ export function Creator({
         {missingLabel && (locateMissing
           ? <button type="button" className="creator-missing" title="定位到缺项节点" disabled={busy} onClick={locateMissing}>{missingLabel}</button>
           : <small className="warn">{missingLabel}</small>)}
-        <button ref={createButton} type="button" className="primary" disabled={disabled || !!referenceError || !creation.prompt.trim()}
+        <button ref={createButton} type="button" className="primary" disabled={disabled || pending || !!referenceError || !creation.prompt.trim()}
           onClick={event => onCreate(event.currentTarget)}>
           创作 · {priceText}
         </button>

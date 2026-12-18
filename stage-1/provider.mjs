@@ -1,6 +1,6 @@
 import { validateMask } from './mask.mjs'
 import { cleanVisualPrompt, unmarkedOutput } from './output-policy.mjs'
-import { enabledModels, imageProblem, videoProblem, ratioForSize } from './capabilities.mjs'
+import { enabledModels, imageProblem, referenceProblem, videoProblem, ratioForSize } from './capabilities.mjs'
 import { failure, sniff } from './store.mjs'
 import { fingerprint, parseChannel } from './channel.mjs'
 
@@ -145,6 +145,33 @@ export function createProvider({
     }
     return media(await boundedBytes(response, mediaLimit), kind)
   }
+  async function singleImage(result,array=false){
+    if(!Array.isArray(result.data)||result.data.length!==1||result.data[0]?.error)throw failure(502,'未取得单张图片')
+    const item=result.data[0]
+    let bytes
+    if(typeof item?.b64_json==='string'){
+      bytes=Buffer.from(item.b64_json,'base64')
+      if(!bytes.length||bytes.length>mediaLimit||bytes.toString('base64')!==item.b64_json)throw failure(502,'图片编码无效')
+    }else if(typeof item?.url==='string'){
+      const url=endpoint(item.url)
+      // Only the documented signed result bucket for the URL-only image protocol.
+      // No redirects, credentials, arbitrary third-party domains or persisted URLs.
+      const signed=array&&url.origin==='https://dashscope-result-sz.oss-cn-shenzhen.aliyuncs.com'&&
+        !url.username&&!url.password&&!url.hash&&url.searchParams.has('Signature')&&url.searchParams.has('Expires')
+      const response=signed?await fetchImpl(url,{method:'GET',redirect:'error',credentials:'omit',signal:AbortSignal.timeout(60000)}):
+        await request(item.url,{authenticate:false,timeout:60000})
+      const mime=response.headers.get('content-type')?.split(';')[0]
+      if(!response.ok||!['image/png','image/jpeg'].includes(mime)){
+        await response.body?.cancel().catch(()=>{})
+        throw failure(502,'取件格式无效')
+      }
+      bytes=await boundedBytes(response,mediaLimit)
+      if(sniff(bytes)[1]!==mime)throw failure(502,'图片格式不匹配')
+    }else throw failure(502,'缺少图片')
+    if(bytes.length>32&&bytes.readUInt16BE()===0xffd8&&bytes.readUInt16BE(bytes.length-2)===0xffd9)
+      return {media:[{bytes,mediaType:'image/jpeg'}]}
+    return {media:[media(bytes,'image')]}
+  }
   async function videoStatus(taskId,native){
     const id=encodeURIComponent(checkId(taskId))
     const result=await data(await request((native?'content_generation/tasks/':'videos/')+id,{timeout:15000}))
@@ -171,13 +198,16 @@ export function createProvider({
       const invalid=imageProblem(chosen,{size,count},references.length,mask)
       if(invalid)throw failure(400,invalid)
       if(mask&&!references.length)throw failure(400,'蒙版缺少底图')
+      const overflow=referenceProblem(chosen,[...references.map(r=>r.bytes?.length||0),mask?.length||0])
+      if(overflow)throw failure(413,overflow)
+      const inline=chosen.edit?.inlinePng?{response_format:'b64_json',output_format:'png'}:{}
       if(chosen.edit&&references.length){
         if(references.some(r=>!Buffer.isBuffer(r.bytes)||r.bytes.length>7*1024*1024||
           !['image/png','image/jpeg','image/webp'].includes(r.mediaType)||sniff(r.bytes)[1]!==r.mediaType))
           throw failure(400,'编辑参考图不可用')
         if(mask)validateMask(references[0].bytes,mask)
         let body
-        const fields={model,prompt:cleanVisualPrompt(prompt),size}
+        const fields={model,prompt:cleanVisualPrompt(prompt),size,...inline}
         if(chosen.edit.wire==='json'){
           const image=({mediaType,bytes})=>({image_url:'data:'+mediaType+';base64,'+bytes.toString('base64')})
           body={...fields,images:references.map(image),...(mask?{mask:image({mediaType:'image/png',bytes:mask})}:{})}
@@ -185,45 +215,22 @@ export function createProvider({
         }else{
           body=new FormData()
           for(const [key,val] of Object.entries(fields))body.set(key,val)
-          references.forEach(({mediaType,bytes},i)=>body.append(references.length>1?'image[]':'image',
+          references.forEach(({mediaType,bytes},i)=>body.append(chosen.edit.arrayKey||references.length>1?'image[]':'image',
             new Blob([bytes],{type:mediaType}),'input-'+i+'.'+mediaType.slice(6)))
           if(mask)body.append('mask',new Blob([mask],{type:'image/png'}),'mask.png')
         }
-        const result=await data(await request('images/edits',{body,timeout:180000}),imageJsonLimit)
-        const encoded=result.data?.[0]?.b64_json
-        if(result.data?.length!==1||typeof encoded!=='string')throw failure(502,'未收到单张编辑成品，请核对渠道记录')
-        const bytes=Buffer.from(encoded,'base64')
-        if(bytes.length>20*1024*1024||bytes.toString('base64')!==encoded)throw failure(502,'编辑成品异常')
-        return {media:[media(bytes,'image')]}
+        return singleImage(await data(await request('images/edits',{body,timeout:180000}),chosen.edit.inlinePng?90*1024*1024:imageJsonLimit))
       }
       if(chosen.field){
         if(!prompt?.trim()||references.some(r=>!Buffer.isBuffer(r.bytes)||!r.bytes.length||
           r.bytes.length>7*1024*1024||!['image/png','image/jpeg','image/webp'].includes(r.mediaType)||
           sniff(r.bytes)[1]!==r.mediaType))throw failure(400,'请检查提示词或参考图格式')
         const images=references.map(r=>'data:'+r.mediaType+';base64,'+r.bytes.toString('base64'))
-        const body={model,prompt,size,response_format:'b64_json',...unmarkedOutput}
-        if(images.length)body.image=images.length===1?images[0]:images
-        if(Buffer.byteLength(JSON.stringify(body))>32*1024*1024)throw failure(413,'参考图编码后超过请求上限')
+        const body={model,prompt,size,...(chosen.field.array?{n:1}:{response_format:'b64_json'}),...unmarkedOutput}
+        if(images.length)body.image=!chosen.field.array&&images.length===1?images[0]:images
+        if(Buffer.byteLength(JSON.stringify(body))>(chosen.field.array?10:32)*1024*1024)throw failure(413,'参考图编码后超过请求上限')
         const result=await data(await request('images/generations',{body,timeout:180000}),imageJsonLimit)
-        if(!Array.isArray(result.data)||result.data.length!==1||result.data[0]?.error)throw failure(502,'未取得单张图片')
-        const item=result.data[0]
-        let bytes
-        if(typeof item?.b64_json==='string'){
-          bytes=Buffer.from(item.b64_json,'base64')
-          if(!bytes.length||bytes.toString('base64')!==item.b64_json)throw failure(502,'图片编码无效')
-        }else if(typeof item?.url==='string'){
-          const response=await request(item.url,{authenticate:false,timeout:60000})
-          const mime=response.headers.get('content-type')?.split(';')[0]
-          if(!response.ok||!['image/png','image/jpeg'].includes(mime)){
-            await response.body?.cancel().catch(()=>{})
-            throw failure(502,'取件格式无效')
-          }
-          bytes=await boundedBytes(response,mediaLimit)
-          if(sniff(bytes)[1]!==mime)throw failure(502,'图片格式不匹配')
-        }else throw failure(502,'缺少图片')
-        if(bytes.length>32&&bytes.readUInt16BE()===0xffd8&&bytes.readUInt16BE(bytes.length-2)===0xffd9)
-          return {media:[{bytes,mediaType:'image/jpeg'}]}
-        return {media:[media(bytes,'image')]}
+        return singleImage(result,chosen.field.array)
       }
       if(chosen.native){
         const aspectRatio=ratioForSize(size)
@@ -244,6 +251,10 @@ export function createProvider({
       }
       reference=references[0]
       if(references.length>1)throw failure(400,'当前图片协议不支持多张参考图')
+      if(chosen.edit?.inlinePng){
+        const body={model,prompt:cleanVisualPrompt(prompt),size,n:1,...inline}
+        return singleImage(await data(await request(channel.imagePath,{body,timeout:180000}),90*1024*1024))
+      }
       const taskContent = channel.imageFormat === 'task-content'
       if (reference && !taskContent) throw failure(400, '当前图片协议未开放参考图')
       const body = { model, prompt:cleanVisualPrompt(prompt), size, n: count }

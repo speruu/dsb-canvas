@@ -30,7 +30,7 @@ export const contracts = {
     title: '生图（模拟）', defaults: { size: imageSizes[0], count: 1 },
     inputs: [input('prompt', ['text']), input('reference', ['image'], false)], outputs: [output('image', 'image')],
     fields: [option('size', '尺寸', imageSizes), { id: 'count', label: '张数', min: 1, max: 4 }],
-    validate: ({ size, count = 1 }) => (imageSizes.includes(size)||((['1K','1.5K','2K'].includes(size)||nativeRatios.some(([,v])=>v===size))&&count===1)) && Number.isInteger(count) && count >= 1 && count <= 4 ? null : '请选择有效尺寸，张数为 1–4',
+    validate: ({ size, count = 1 }) => (imageSizes.includes(size)||((['1K','1.5K','2K','3K','4K','2048x2048','4096x4096'].includes(size)||nativeRatios.some(([,v])=>v===size))&&count===1)) && Number.isInteger(count) && count >= 1 && count <= 4 ? null : '请选择有效尺寸，张数为 1–4',
   },
   video: {
     title: '生视频（模拟）', defaults: { duration: 5, resolution: '720p', aspectRatio: '16:9' },
@@ -116,7 +116,7 @@ export function checkStructure(graph, versions) {
            !versions.some(v=>v.id===node.creation.maskId&&v.mediaType==='image/png'&&v.byteLength<=4*1024*1024&&v.sha256)||
            !versions.some(v=>v.id===node.creation.reference.assetVersionId&&v.mediaType==='image/png')))||
          (node.creation.extraRefs!==undefined&&(!node.creation.reference||!Array.isArray(node.creation.extraRefs)||
-           node.creation.extraRefs.length>(node.kind==='image'&&['1K','1.5K','2K'].includes(node.params.size)?9:4)||!node.creation.extraRefs.every(uuid))) ||
+           node.creation.extraRefs.length>(node.kind==='image'?15:4)||!node.creation.extraRefs.every(uuid))) ||
          (node.creation.referenceMode!==undefined&&(node.kind!=='video'||!node.creation.reference||
            !validFrames(node.creation.referenceMode,1+(node.creation.extraRefs?.length||0)))))) return '创作条字段无效'
     if(node.kind==='speech'){

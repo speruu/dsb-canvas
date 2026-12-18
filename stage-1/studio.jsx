@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { MaskEditor } from './mask-editor.jsx'
-import { ability, fitParams, imageProblem, videoProblem } from './capabilities.mjs'
+import { ability, fitParams, imageProblem, referenceProblem, videoProblem } from './capabilities.mjs'
 import { ParameterControls, quote } from './creator.jsx'
 import { modelFor, validFrames } from './model.mjs'
 
@@ -196,7 +196,7 @@ export function QuickDock({generating,tools,field,project,request,versions,url,l
   useLayoutEffect(()=>{
     if(!channelReady||!model)return
     const current=form[kind]
-    if(!current.modelId||model.edit){
+    if(!current.modelId||model.edit||model.field){
       const next=fitParams(kind,model,{...current,modelId:model.id},!!refs.length)
       if(current.modelId===next.modelId&&current.size===next.size&&current.count===next.count)return
       setForm(old=>({...old,[kind]:next}))
@@ -226,9 +226,10 @@ export function QuickDock({generating,tools,field,project,request,versions,url,l
     if(mask&&!caps.mask){warn('当前来源不支持局部蒙版，请先移除蒙版或选择已核验的编辑模型');return}
     if(!prompt.trim()){text.current?.focus();return}
     if(videoInput&&videoMode!=='text'&&!validFrames(videoMode,refs.length)){warn(videoMode==='pair'?'请依次添加首帧和尾帧':'请先添加参考图');return}
-    if((model?.field||model?.native||model?.edit?.wire==='json')&&refs.reduce((s,id)=>s+4*Math.ceil((usable.find(v=>v.id===id)?.byteLength||0)/3),0)>32*1024*1024-32768){warn('参考图编码后超过 32 MiB，请减少图片或压缩后重试');return}
+    const overflow=!local&&referenceProblem(model,[...refs.map(id=>usable.find(v=>v.id===id)?.byteLength||0),mask?.byteLength||0])
+    if(overflow){warn(overflow);return}
     if(refs.some(id=>!usable.some(v=>v.id===id))){warn('参考图不可用，请重新选择');return}
-    if(refs.length>max){warn('请先移除超出当前渠道限制的参考图');return}
+    if(refs.length>max){warn(max?'已选 '+refs.length+' 张，当前模型最多支持 '+max+' 张。请移除 '+(refs.length-max)+' 张或切换模型。':kind==='image'&&!local?'参考图接口尚未核验。请到生成设置 → 模型管理，核验参数与参考图并保存。':'当前模式不接收参考图，请切换模式或移除参考图。');return}
     const issue=!local&&(kind==='image'?imageProblem(model,form.image,refs.length,mask):
       videoProblem(model,form.video,refs.length,videoMode==='text'?undefined:videoMode))
     if(issue){warn(issue);return}
@@ -308,7 +309,8 @@ export function QuickDock({generating,tools,field,project,request,versions,url,l
       <small>{mask?'已绑定首图 · 提交会发送蒙版':'以第一张 PNG 为底图'} · 编辑仅输出 1 张</small>
     </div>}
     {painting&&<MaskEditor src={url({id:refs[0]})} close={()=>paint(false)} save={useMask}/>}
-    {kind==='image'&&ready&&!max&&!local&&<small className="source-caption">未核验参考图协议，仅可文生图。可在「模型与接口」中重新核验。</small>}
+    {kind==='image'&&ready&&!max&&!local&&<small className="source-caption">暂未核验参考图 · <button className="mask-link" type="button" disabled={disabled||generating} onClick={()=>{warn('');settings({verifyImage:model.id})}}>核验当前模型</button></small>}
+    {model?.edit&&<small className="source-caption">参考图 {refs.length} / {max} · {caps.mask?'支持蒙版 · ':''}编辑输出 1 张</small>}
     {model?.field&&<small className="source-caption">可拖入或粘贴参考图 · 按添加顺序发送 · 在描述中指定画幅</small>}
     {warning&&<small className="warn" role="alert">{warning}</small>}
     {inspire&&<section className="ref-menu idea-box"><div><strong>{kind==='image'?'商品与材质':'运镜与转场'}</strong><Tool name="close" label="关闭灵感" onClick={()=>toggleIdeas(false)}/></div>

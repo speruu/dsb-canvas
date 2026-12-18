@@ -25,7 +25,7 @@ export function restore(doc,d){
   const ids=(a,max)=>Array.isArray(a)?[...new Set(a.filter(id=>images.has(id)))].slice(0,max):[]
   const ref=d.creation?.reference
   const tools={form:cleanForm(t.form),ratio:pick(t.ratio,['1:1','3:2','2:3','4:5','16:9','9:16']),
-    imageRefs:ids(t.imageRefs,14),videoRefs:ids(t.videoRefs,5),videoMode:pick(t.videoMode,['text','first','pair','multi']),
+    imageRefs:ids(t.imageRefs,16),videoRefs:ids(t.videoRefs,5),videoMode:pick(t.videoMode,['text','first','pair','multi']),
     choice:t.choice==='channel'||typeof t.choice==='string'&&/^local:[^\s]{1,200}$/.test(t.choice)?t.choice:t.choice?'unavailable':'',
     fold:t.fold===true,line:text(t.line,3000),speed:pick(t.speed,[1,0.8,0.9,1.1,1.2]),voice:text(t.voice,160),
     model:validModelId(t.model)?t.model:''}
@@ -36,7 +36,7 @@ export function restore(doc,d){
     prompts:{image:text(d.prompts?.image),video:text(d.prompts?.video)},
     kind:pick(d.kind,['image','video']),params:cleanForm(d.params),
     creation:{prompt:text(d.creation?.prompt),
-      ...(ref&&images.has(ref.assetVersionId)&&d.kind==='image'&&d.creation?.extraRefs?.length?{extraRefs:ids(d.creation.extraRefs,9).filter(id=>id!==ref.assetVersionId)}:{}),
+      ...(ref&&images.has(ref.assetVersionId)&&d.kind==='image'&&d.creation?.extraRefs?.length?{extraRefs:ids(d.creation.extraRefs,15).filter(id=>id!==ref.assetVersionId)}:{}),
       reference:ref&&images.has(ref.assetVersionId)&&(!ref.nodeId||uuid(ref.nodeId))?
       {assetVersionId:ref.assetVersionId,nodeId:ref.nodeId||null,label:text(ref.label,180)||'参考图'}:null},
     viewport:d.seq===doc.graph.draftSeq&&v&&[v.x,v.y,v.zoom].every(Number.isFinite)&&v.zoom>0&&v.zoom<=100?{x:v.x,y:v.y,zoom:v.zoom}:neutral,
