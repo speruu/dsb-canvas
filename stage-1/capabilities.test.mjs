@@ -33,6 +33,34 @@ test('detail requests bind the exact model and reject redirects and ambiguous id
   await assert.rejects(read('series/draw',{id:'other',endpoints:['images/generations']}),{status:409})
   await assert.rejects(read('../draw',{}),{status:400})
 })
+test('sparse edit discovery, explicit restrictions and multipart limits survive reload',async()=>{
+  const id='fixture-draw'
+  const generate={method:'POST',endpoint:'/v1/images/generations'}
+  const edit={method:'POST',endpoint:'/v1/images/edits',wire_endpoint:'fixture.images_edits'}
+  const probe=async(e,listed={id})=>(await readCatalog(fixtureChannel.baseUrl,'',id,
+    async()=>Response.json({model:id,data:[generate,e]}),listed))[0].edit
+  assert.equal((await probe(edit)).maxRefs,1)
+  assert.equal(await probe({...edit,method:'GET'}),undefined)
+  assert.equal(await probe(edit,{id,noImages:true}),undefined)
+  assert.equal(await probe({...edit,request_schema:{properties:{prompt:{}}}}),undefined)
+  const properties={prompt:{},model:{},size:{},'image[]':{type:'array',items:{format:'binary'},maxItems:16}}
+  const proof=await probe({...edit,content_type:'multipart/form-data',request_schema:{properties}})
+  assert.equal(proof.maxRefs,16)
+  const channel=parseChannel({...fixtureChannel,imageFormat:'standard',models:{
+    image:[{id,endpoint:'images/generations',edit:proof}]}})
+  const bytes=await sampleImage(),ref={mediaType:'image/png',bytes},calls=[]
+  const adapter=createProvider({channel,readCredential:()=>randomUUID(),fetchImpl:async(url,init)=>{
+    assert.equal(url.pathname,edit.endpoint)
+    calls.push(init.body.getAll('image[]').length)
+    return Response.json({data:[{b64_json:bytes.toString('base64')}]})
+  }})
+  const run=n=>adapter.submitImage({model:id,size:'1024x1024',prompt:'demo',references:Array(n).fill(ref)})
+  await run(1)
+  await run(16)
+  await assert.rejects(run(17),{status:400})
+  assert.deepEqual(calls,[1,16])
+})
+
 test('host rejects client-supplied capabilities, wrong media and models absent from this account',async t=>{
   const root=await dataRoot(),configFile=join(root,'config.local.json')
   const credentialEnv='DSB_CANVAS_TEST_'+randomUUID().replaceAll('-','').toUpperCase()

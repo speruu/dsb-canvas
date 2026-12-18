@@ -1,7 +1,46 @@
-import {revisionTier} from './image-revisions.mjs'
-import { endpointKinds, imageField, native, schemaLimits, editEvidence } from './capabilities.mjs'
+import {revisionTier,editProfile} from './image-revisions.mjs'
+import { endpointKinds, imageField, native, schemaLimits, editEvidence, editSizes, imageProfile } from './capabilities.mjs'
 import { validModelId } from './model.mjs'
 import { failure } from './store.mjs'
+
+function routesOf(info){
+  const routes=Array.isArray(info)?info:info?.endpoints??info?.routes??info?.supported_endpoints
+  if(!Array.isArray(routes))return []
+  return routes.map(r=>{
+    if(typeof r==='string')return /^POST\s+/i.test(r)?{method:'POST',endpoint:r.replace(/^POST\s+/i,'')}:r
+    if(typeof r?.method!=='string')return r
+    return {...r,method:r.method.toUpperCase(),endpoint:r.endpoint??r.path??r.route}
+  })
+}
+
+function inspectImage(row,listed,routes){
+  const {id,kinds}=row
+  if(!kinds.includes('image')||listed?.id!==id||listed.noImages)return
+  const matches=path=>routes.filter(r=>r?.method==='POST'&&typeof r.endpoint==='string'&&
+    r.endpoint.replace(/^\/?(?:v1\/)?/,'').replace(/\/$/,'')===path&&
+    (!r.model||r.model===id)&&(!r.model_id||r.model_id===id))
+  const generation=matches('images/generations')
+  const tier=revisionTier(id)
+  if(tier&&listed.imageInput&&listed.outputs?.includes('image')&&generation.length){
+    row.native=imageField
+    row.field=imageProfile(tier)
+    return
+  }
+  const edits=matches('images/edits')
+  if(!edits.length)return
+  const profile=editProfile(id)
+  const schema=editEvidence(edits,id)
+  if(schema){
+    row.edit=profile?{...schema,maxRefs:Math.min(profile.maxRefs,schema.maxRefs),mask:profile.mask&&schema.mask}:schema
+    return
+  }
+  // A sparse discovery response may omit requestBody entirely. Never override an
+  // incompatible schema, non-POST route or text-only account with a name match.
+  if(!generation.length||edits.some(e=>e.requestBody||e.request_schema||e.content_type&&e.content_type!=='multipart/form-data'))return
+  if(!profile&&!edits.some(e=>e.code?.endsWith?.('_image_edits')||e.wire_endpoint?.endsWith?.('.images_edits')))return
+  row.edit={wire:'multipart',arrayKey:true,sizes:profile?.inlinePng?editSizes:editSizes.slice(0,3),
+    ...(profile||{mask:false,maxRefs:1})}
+}
 
 export async function readCatalog(baseUrl, credential, id, transport=globalThis.fetch, listed=null) {
   if (id!=null && (!validModelId(id) || id.split('/').some(s=>!s||s==='.'||s==='..')))
@@ -40,8 +79,6 @@ export async function readCatalog(baseUrl, credential, id, transport=globalThis.
     const kinds=endpointKinds(info)
     const row={id,kinds}
     if(data?.model===id && listed?.id===id && Array.isArray(info) && /^[a-zA-Z0-9._-]+$/.test(id)){
-      if(revisionTier(id)&&listed.imageInput&&listed.outputs?.includes('image')&&kinds.includes('image')&&
-          info.some(e=>e?.method==='POST'&&e.endpoint==='/v1/images/generations'&&e.wire_endpoint?.endsWith?.('.images_generations')&&e.code?.endsWith?.('_images')))row.native=imageField
       const supports=path=>info.some(item=>item?.method==='POST' && item.endpoint===path)
       if(listed.outputs?.includes('image') && supports('/v1beta/models/{model}:generateContent') &&
           new URL(baseUrl).pathname==='/v1' && !kinds.includes('image')){
@@ -52,10 +89,8 @@ export async function readCatalog(baseUrl, credential, id, transport=globalThis.
           kinds.includes('video') && info.some(item=>item.method==='POST'&&item.endpoint==='/v1/content_generation/tasks'&&
             item.wire_endpoint==='content_generation.create_task'))row.native=native.video
     }
-    if(!row.native&&listed?.id===id&&kinds.includes('image')&&(data.model===id||info?.id===id||data.id===id)){
-      const edit=editEvidence(Array.isArray(info)?info:Array.isArray(info?.endpoints)?info.endpoints:[],id)
-      if(edit)row.edit=edit
-    }
+    if(!row.native&&(data?.model===id||info?.model===id||info?.id===id||data?.id===id||data?.model_id===id))
+      inspectImage(row,listed,routesOf(info))
     if(kinds.length===1&&!row.native){
       const limits=schemaLimits(kinds[0],Array.isArray(info)?info:Array.isArray(info?.endpoints)?info.endpoints:[info])
       if(limits)row.limits=limits
@@ -72,11 +107,14 @@ export async function readCatalog(baseUrl, credential, id, transport=globalThis.
     const outputs=['image','video','audio'].filter(k=>Array.isArray(entry?.output_modalities)&&entry.output_modalities.includes(k))
     const prior=records.get(key)
     const imageInput=revisionTier(key)&&Array.isArray(entry?.input_modalities)&&['text','image'].every(x=>entry.input_modalities.includes(x))&&(!prior||prior.imageInput)
-    const routes=entry.endpoints??entry.routes
+    const routes=routesOf(entry)
+    const noImages=prior?.noImages||[entry.input_modalities,entry.output_modalities].some(m=>Array.isArray(m)&&m.length&&!m.includes('image'))
     const limits=kinds.length===1&&Array.isArray(routes)?schemaLimits(kinds[0],routes):undefined
-    records.set(key,{id:key,imageInput,...(limits||prior?.limits?{limits:limits||prior.limits}:{}),kinds:prior?prior.kinds.filter(k=>kinds.includes(k)):kinds,
-      outputs:prior?prior.outputs.filter(k=>outputs.includes(k)):outputs})
+    const row={id:key,imageInput,...(noImages?{noImages:true}:{}),...(limits||prior?.limits?{limits:limits||prior.limits}:{}),kinds:prior?prior.kinds.filter(k=>kinds.includes(k)):kinds,
+      outputs:prior?prior.outputs.filter(k=>outputs.includes(k)):outputs}
+    if(!prior)inspectImage(row,row,routes)
+    records.set(key,row)
   }
-  return [...records.values()].map(({id,kinds,outputs,imageInput,limits})=>({id,kinds,...(limits?{limits}:{}),...(imageInput?{imageInput:true}:{}),...(outputs.length?{outputs}:{})}))
+  return [...records.values()].map(({id,kinds,outputs,imageInput,limits,...evidence})=>({id,kinds,...evidence,...(limits?{limits}:{}),...(imageInput?{imageInput:true}:{}),...(outputs.length?{outputs}:{})}))
 
 }

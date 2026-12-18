@@ -38,7 +38,7 @@ for(const base of ['https://one.example.test/v1','https://two.example.test/edge/
     }})
   const input={model:name,prompt:'fixture',size:'2K'}
   const start=calls.length
-  for(const references of [[],[first],[other,first],Array(10).fill(first)]){
+  for(const references of [[],[first],[other,first],Array(14).fill(first)]){
     const res=await adapter.submitImage({...input,references})
     assert.deepEqual(res.media[0],first)
   }
@@ -46,7 +46,7 @@ for(const base of ['https://one.example.test/v1','https://two.example.test/edge/
   assert.ok(!('image' in calls[start]))
   assert.equal(calls[start+1].image,uri(first))
   assert.deepEqual(calls[start+2].image,[uri(other),uri(first)])
-  for(const extra of [{count:2},{size:'1024x1024'},{references:Array(11).fill(first)}])
+  for(const extra of [{count:2},{size:'1024x1024'},{references:Array(15).fill(first)}])
     await assert.rejects(adapter.submitImage({...input,...extra}))
   assert.equal(calls.length,start+4)
 }

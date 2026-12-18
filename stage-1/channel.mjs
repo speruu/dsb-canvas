@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import { revisionTier } from './image-revisions.mjs'
-import { allowedRoute, imageField, cleanLimits, cleanEdit } from './capabilities.mjs'
+import { allowedRoute, imageField, imageProfile, cleanLimits, cleanEdit } from './capabilities.mjs'
 import { validModelId } from './model.mjs'
 
 const emptyModels = Object.freeze({ image: Object.freeze([]), video: Object.freeze([]), speech: Object.freeze([]) })
@@ -42,7 +42,7 @@ export function parseChannel(value) {
     models[kind] = entries.map(({ id, cnyPerUnit, endpoint, limits, edit }) => {
       const bounds=cleanLimits(kind,limits)
       const spec=kind==='image'&&endpoint==='images/generations'&&cleanEdit(edit)
-      return { id, cnyPerUnit:cnyPerUnit??null,...(spec?{edit:spec}:{}), ...(bounds?{limits:bounds}:{}),
+      return { id, ...(kind==='image'&&endpoint===imageField&&revisionTier(id)?{field:imageProfile(revisionTier(id))}:{}), cnyPerUnit:cnyPerUnit??null,...(spec?{edit:spec}:{}), ...(bounds?{limits:bounds}:{}),
         ...(allowedRoute(kind,endpoint)&&(endpoint!==imageField||revisionTier(id))?{endpoint}:{}) }
     })
   }

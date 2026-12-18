@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from 'react'
 import { hostAgents } from './host-agents.mjs'
 import { ability } from './capabilities.mjs'
 import { Icon } from './studio.jsx'
-import { endpoints, native, verifiedEndpoint, imageField, imageProfile, kinds, labels, unit, sameConnection } from './capabilities.mjs'
+import { endpoints, native, verifiedEndpoint, imageField, kinds, labels, unit, sameConnection } from './capabilities.mjs'
 import { validModelId } from './model.mjs'
 
 const empty=()=>({image:[],video:[],speech:[]})
@@ -93,9 +93,16 @@ export function ChannelPanel({desktop,tools,field:writeDraft,request,close,refre
   function defaultModel(i){models(kind,[rows[i],...rows.filter((_,n)=>n!==i)])}
   function add(id){
     if(used.has(id)||!catalog?.some(m=>m.id===id&&m.kinds.includes(kind)))return
-    models(kind,[...rows,{id,endpoint:verifiedEndpoint(catalog.find(m=>m.id===id),kind),limits:catalog.find(m=>m.id===id).limits,edit:catalog.find(m=>m.id===id).edit,cnyPerUnit:null}])
+    models(kind,[...rows,{id,endpoint:verifiedEndpoint(catalog.find(m=>m.id===id),kind),field:catalog.find(m=>m.id===id).field,limits:catalog.find(m=>m.id===id).limits,edit:catalog.find(m=>m.id===id).edit,cnyPerUnit:null}])
     query('');say('请核对单价后保存。')
   }
+  const requested=useRef(false)
+  useEffect(()=>{
+    const id=initialTab?.verifyImage
+    if(!id||requested.current||!snapshot||!canRead||busy)return
+    requested.current=true
+    if(rows.some(row=>row.id===id))lookup(id,undefined,true)
+  },[initialTab,snapshot,canRead,busy])
   async function lookup(id,filter,detail=false){
     if(busy||!canRead)return
     setBusy(true);say('')
@@ -111,7 +118,7 @@ export function ChannelPanel({desktop,tools,field:writeDraft,request,close,refre
         updated[k]=config.models[k].map(row=>{
           const record=byId.get(row.id)
           if(!record)return row
-          if(record.kinds.includes(k))return {...row,endpoint:verifiedEndpoint(record,k),edit:record.edit??(detail?undefined:row.edit),...(record.limits?{limits:{...row.limits,...record.limits}}:{})}
+          if(record.kinds.includes(k))return {...row,endpoint:verifiedEndpoint(record,k),field:record.field,edit:record.edit??(detail?undefined:row.edit),...(record.limits?{limits:{...row.limits,...record.limits}}:{})}
           if(row.endpoint)return {...row,endpoint:undefined}
           return row
         })
@@ -119,6 +126,12 @@ export function ChannelPanel({desktop,tools,field:writeDraft,request,close,refre
       edit({...config,models:updated})
       if(id){
         const matches=records[0]?.kinds||[]
+        if(detail&&kind==='image'&&matches.includes(kind)){
+          const row=records[0]
+          const max=row.edit?.maxRefs??row.field?.maxRefs??(row.native?5:0)
+          say(max?'已核验，最多参考 '+max+' 张。请保存模型。':'未找到兼容的参考图接口，请核对模型 ID 和渠道授权。')
+          return
+        }
         if(detail&&matches.includes(kind)&&!records[0]?.native&&!records[0]?.limits&&!records[0]?.edit){
           say('已核对接口。服务未提供可解析的参数范围，保留现有选项。')
           return
@@ -229,10 +242,10 @@ export function ChannelPanel({desktop,tools,field:writeDraft,request,close,refre
           {rows.length===0&&<div className="empty-rows">尚未添加{labels[kind]}模型{kind==='image'&&subscriptions.some(p=>p.available)?'，可直接使用本地订阅':''}</div>}
           {rows.map((row,i)=><div className="model-entry" key={row.id}>
             <div><b title={row.id}>{row.id}</b>{row.endpoint&&row.endpoint===native[kind]&&<small className="native-tag">{kind==='video'?'首帧 · 首尾帧 · 多图':'10 种画幅 · 最多参考 5 张'}</small>}
-              {kind==='image'&&row.endpoint===imageField&&<small className="native-tag">输出 1 张 · 最多参考 {imageProfile(row.id)?.maxRefs} 张</small>}
+              {kind==='image'&&row.endpoint===imageField&&<small className="native-tag">输出 1 张 · 最多参考 {row.field?.maxRefs??14} 张</small>}
               {row.endpoint===endpoints[kind]&&<small className="native-tag">{ability(kind,row,config.imageFormat==='task-content').input} · {ability(kind,row).billing}{row.edit?' · 编辑每次 1 张':''}</small>}
               {row.endpoint&&row.limits&&<small className="native-tag">已按接口说明限制可选参数</small>}
-              {kind!=='speech'&&row.endpoint===endpoints[kind]&&<button className="check-id" disabled={!canRead} onClick={()=>lookup(row.id,undefined,true)}>核验参数与参考图</button>}
+              {kind!=='speech'&&(row.endpoint===endpoints[kind]||row.endpoint===imageField)&&<button className="check-id" disabled={!canRead} onClick={()=>lookup(row.id,undefined,true)}>核验参数与参考图</button>}
               {!row.endpoint?<button className="check-id" disabled={!canRead} onClick={()=>lookup(row.id)}>待核验 · 检查接口</button>:
                 i===rows.findIndex(m=>m.endpoint)?<small className="is-default">默认</small>:
                 <button className="text-action" onClick={()=>defaultModel(i)}>设为默认</button>}</div>

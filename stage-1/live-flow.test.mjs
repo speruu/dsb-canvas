@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { chromium } from 'playwright-core'
 import { startDevServer } from './dev.mjs'
 import { newNode } from './model.mjs'
-import { connect, dataRoot, fakeGateway, fixtureChannel, sampleGraph } from './fixtures.mjs'
+import { connect, dataRoot, fakeGateway, fixtureChannel, sampleGraph, sampleImage } from './fixtures.mjs'
 
 const root = await dataRoot()
 const release = Promise.withResolvers()
@@ -23,6 +23,13 @@ const api = '/api/design-studio'
 let server = await startDevServer({ port: 0, dataRoot: root, adapter })
 let browser
 try {
+  const upload = await fetch(server.url + api + '/upload?name=input.png', {
+    method:'POST',headers:{origin:server.url,'content-type':'application/octet-stream'},body:await sampleImage()
+  })
+  assert.equal(upload.status,201)
+  const input=newNode('import',{x:40,y:235})
+  input.params.assetVersionId=(await upload.json()).versionId
+  graph=connect({...graph,nodes:[...graph.nodes,input]},input,'media',graph.nodes.find(n=>n.kind==='image'),'reference')
   const seed = await fetch(server.url + api + '/save', {
     method: 'POST', headers: { origin: server.url, 'content-type': 'application/json' },
     body: JSON.stringify({ draftSeq: 0, graph }),
@@ -43,18 +50,32 @@ try {
   await dialog.getByText(/未开启渠道配音/).waitFor()
   await dialog.getByText(/并发上限 2.*整次点击估算上界/).waitFor()
   assert.equal(observations.video, 0)
+  const accepted=page.waitForResponse(r=>r.url().includes('/confirm'))
   await button('确认提交').click()
+  assert.equal((await accepted).status(),202)
   try {
     await page.locator('[data-step-phase="submitting"]').nth(1).waitFor()
     await page.locator('[data-step-phase="queued"]').waitFor()
     await page.locator('[data-step-phase="waiting"]').waitFor()
     assert.equal(observations.video + observations.image, 2)
+    assert.equal(await page.locator('.react-flow__attribution').count(),0)
+    assert.equal(await button('确认生成').isDisabled(),true)
+    await button('添加节点').click()
+    await button('＋ 文本').click()
+    const saved=page.waitForResponse(r=>r.url().includes('/save'))
+    await button('保存').click()
+    assert.equal((await saved).status(),200)
+    assert.equal(await button('确认生成').isDisabled(),true)
+    assert.equal(observations.download,0)
   } finally {
     release.resolve()
   }
+  if(await button('项目详情').getAttribute('aria-expanded')==='false')await button('项目详情').click()
+  await button('运行记录').click()
   await page.getByText(/等待远端成片/).waitFor()
   await page.getByText('本次运行已记录。在运行记录中查看各分支、查询进度或手动取件。').waitFor()
   assert.equal(observations.image, 2)
+  assert.deepEqual(observations.imageReferences.sort(),[0,1])
   assert.equal(observations.video, 1)
   assert.equal(observations.query, 0)
   assert.equal(observations.download, 2)

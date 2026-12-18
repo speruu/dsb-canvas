@@ -124,7 +124,7 @@ export async function createStudioRoutes({ dataRoot, configFile, adapter, local 
       const { revisionId, operationId, targetNodeId, configurationId, allowSimulation, background } = await readJson(request)
       generation.checkConfiguration(configurationId)
       const args=[revisionId,operationId,targetNodeId,allowSimulation!==false,configurationId]
-      if(background===true&&targetNodeId&&allowSimulation===false){
+      if(background===true){
         // Acknowledge only after validation, preflight and durable creation of the run.
         // Keep the original serialized job and settings lock alive until its final result.
         let accept

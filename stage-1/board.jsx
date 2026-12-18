@@ -197,7 +197,8 @@ function CanvasNode({ data, selected }) {
 }
 const nodeTypes = { media: CanvasNode }
 
-function NodeSettings({ node, issue, versions, assetNames, edit, upload, liveAvailable, models, speechState }) {
+const hasImageInput=(graph,node)=>!!node?.creation?.reference||graph.edges.some(e=>e.target.nodeId===node?.id&&e.target.portId==='reference')
+function NodeSettings({ node, linked, issue, versions, assetNames, edit, upload, liveAvailable, models, speechState }) {
   if (!node) return <p>点击一个节点编辑参数。按住 Shift 拖框可多选。</p>
   if (node.kind === 'group') return <p>编组里只能放未分组的节点。解组会保留节点位置和连线。</p>
   if (node.kind === 'import') return <div className="settings">
@@ -241,7 +242,7 @@ function NodeSettings({ node, issue, versions, assetNames, edit, upload, liveAva
     </>}
     {creative || speech ? <details className="advanced">
       <summary>{creative ? '高级属性 · 参数镜像' : '高级属性'}</summary>
-      {creative && <ParameterControls hasRef={!!node.creation?.reference} kind={node.kind} params={node.params} models={models[node.kind]}
+      {creative && <ParameterControls hasRef={linked} kind={node.kind} params={node.params} models={models[node.kind]}
         onParam={(key, value) => edit(node.id, key, value)} area="属性" />}
       {speech && <label>语音模型<select value={node.params.modelId ?? ''} onChange={event => edit(node.id, 'modelId', event.target.value)}>
         <option value="">{models.speech.length ? `默认 · ${models.speech[0].id}` : '未配置模型'}</option>
@@ -497,7 +498,7 @@ function Studio({desktop}) {
       if(node.id!==nodeId)return node
       const params={...node.params,[key]:value,...(key==='delivery'&&value==='live'&&!node.params.speaker?{speaker:'alloy'}:{})}
       return {...node,params:key==='modelId'&&isCreative(node)
-        ?fitParams(node.kind,modelFor(docRef.current.generation.models,node.kind,params),params):params}
+        ?fitParams(node.kind,modelFor(docRef.current.generation.models,node.kind,params),params,hasImageInput(graph,node)):params}
     }) })
   }
   function planNode(kind) {
@@ -779,6 +780,7 @@ function Studio({desktop}) {
     })
   }
   function prepareGeneration(event) {
+    if(channelPending)return
     const graph = historyRef.current.present
     const issues = Object.values(nodeIssues(graph, docRef.current.assetVersions))
     if (!issues.length || issues.some(issue => issue.invalid || issue.missing.length)) {
@@ -810,13 +812,13 @@ function Studio({desktop}) {
         setWatchingRun(plan.id)
         const receipt = await request('/confirm', {
           revisionId:result.graph.headRevisionId,operationId:plan.id,targetNodeId:plan.targetId,
-          configurationId:plan.configurationId,allowSimulation:!plan.quick,background:!!plan.quick,
+          configurationId:plan.configurationId,allowSimulation:!plan.quick,background:true,
         })
         updateDocument(receipt.document)
         if(plan.quick)clearSubmitted(plan.graph.nodes.find(n=>n.id===plan.targetId).kind)
         const run = receipt.document.runs.find(item => item.id === receipt.runId)
         setMessage({text:run.mode==='mock'?channelMessages[run.fallback]+'，只生成模拟结果':
-          plan.quick?'任务已受理，可继续编辑。':'本次运行已记录。在运行记录中查看各分支、查询进度或手动取件。'})
+          receipt.document.backgroundRuns?.includes(run.id)?'任务已受理，可继续编辑。':'本次运行已记录。在运行记录中查看各分支、查询进度或手动取件。'})
       }catch(error){
         try{updateDocument(await request())}catch{}
         throw Error(error.message.replace(/[。！]+$/,'')+'。已保留输入，请先核对运行记录。')
@@ -984,7 +986,7 @@ function Studio({desktop}) {
     setMessage({text:'先改右侧文案，再模拟运行检查结果'})
   }
   function beginQuick(q){
-    if(busyRef.current || confirmation || approval)return
+    if(busyRef.current || channelPending || confirmation || approval)return
     const {position,ids}=planNode(q.kind)
     const ref=q.refs[0]
     const candidate={...newNode(q.kind,position),title:q.mode==='subscription'?q.provider.name+' 图片':q.kind==='video'?'视频':'图片',
@@ -1064,11 +1066,17 @@ function Studio({desktop}) {
     const owner=document.projectKey
     const poll=async()=>{
       try{
+        const snapshot=docRef.current
         const next=await studioRequest('',undefined,{signal:timeoutSignal(10000)},owner)
         if(stopped||busyRef.current||docRef.current?.projectKey!==owner)return
+        if(snapshot!==docRef.current){timer=setTimeout(poll,650);return}
         updateDocument(next)
         if(!next.backgroundRuns?.length){
           const step=[...next.nodeRuns].reverse().find(s=>document.backgroundRuns.includes(s.runId)&&s.execution)
+          if(next.runs.some(r=>document.backgroundRuns.includes(r.id)&&!r.targetNodeId)){
+            setMessage({text:'本次运行已记录。在运行记录中查看各分支、查询进度或手动取件。'})
+            return
+          }
           const ok=step?.status==='completed'
           setMessage({text:ok?'生成完成，已保存到素材库':'请查看节点状态及运行记录，未自动重新提交。',error:!ok&&step?.status==='failed'})
           return
@@ -1171,7 +1179,7 @@ function Studio({desktop}) {
   const refError = (kind==='video'&&creation.extraRefs?.length&&!creation.referenceMode?'请先移除多余参考图再添加首帧':null) ||
     referenceIssue(creation.reference, kind, graph, versions, target?.id,creation.referenceMode) ||
     (kind==='video'&&creation.reference&&!supportsFrame?'当前视频模型不支持参考帧':null) ||
-    (kind === 'image' && creation.reference && !imageReferences ? '当前图片协议未开放参考图，请移除参考' : null)
+    (kind === 'image' && creation.reference && !imageReferences ? '该模型尚未核验参考图，请在生成设置中核验参数与参考图并保存' : null)
   const missingFields = selectionBlocked
     ? (selectionError ? [] : issues[active?.id]?.missing ?? []).map(port => names[port])
     : [...(!creation.prompt.trim() ? ['提示词'] : []),
@@ -1203,7 +1211,7 @@ function Studio({desktop}) {
     })
   }
   function createFromBar(trigger) {
-    if (busyRef.current || selectionBlocked || approval) return
+    if (busyRef.current || channelPending || selectionBlocked || approval) return
     const issue = refError || (kind==='image'&&imageLive&&imageProblem(modelFor(models,kind,params),params,creation.reference?1+(creation.extraRefs?.length||0):0)) || (!creation.prompt.trim() && '请填写提示词') || contracts[kind].validate(params, versions)
     if (issue) { setMessage({ text: issue, error: true }); return }
     let node = target
@@ -1301,7 +1309,7 @@ function Studio({desktop}) {
         <Tool name="panel" label="项目详情" aria-expanded={inspectorOpen} aria-controls="studio-inspector" onClick={toggleInspector}><span>详情</span></Tool>
         <Tool name="save" label="保存" onClick={saveOnly} disabled={busy}><span>{dirty?'保存':'已保存'}</span></Tool>
         <button className="dry-run" title="检查节点和连接，不向渠道提交" onClick={run} disabled={busy||!graph.nodes.length}>模拟运行</button>
-        <button className="primary" onClick={prepareGeneration} disabled={busy||!graph.nodes.length}>确认生成</button>
+        <button className="primary" onClick={prepareGeneration} disabled={busy||channelPending||!graph.nodes.length}>确认生成</button>
       </div>
       {nodeTools&&<div className="node-library">{editKinds.map(kind=>{
         const label=liveTitle(contracts[kind].title,kind,kind==='image'?imageLive:videoLive)
@@ -1336,7 +1344,7 @@ function Studio({desktop}) {
             <Icon name={item[1]}/>{item[0]}</button>)}</div>
           <p>也可以点「添加节点」自由连线。模拟运行不计费。</p>
         </section>}
-        <ReactFlow key={'flow-'+document.project.id} defaultViewport={viewport} onMoveEnd={(_,v)=>setView(v)} nodes={nodes} edges={edges} nodeTypes={nodeTypes} nodesDraggable={!busy} nodesConnectable={!busy&&flowMode}
+        <ReactFlow proOptions={{hideAttribution:true}} key={'flow-'+document.project.id} defaultViewport={viewport} onMoveEnd={(_,v)=>setView(v)} nodes={nodes} edges={edges} nodeTypes={nodeTypes} nodesDraggable={!busy} nodesConnectable={!busy&&flowMode}
           onNodeClick={(event,item)=>{
             if(!flowMode)return recall(event,item)
             if(event.shiftKey||event.ctrlKey||event.metaKey||busy)return
@@ -1379,7 +1387,7 @@ function Studio({desktop}) {
               <section>
                 <strong>节点参数</strong>
                 <fieldset disabled={busy} key={active?.id ?? 'no-node'}>
-                  <NodeSettings node={active} issue={issues[active?.id]} versions={versions} assetNames={assetNames}
+                  <NodeSettings node={active} linked={hasImageInput(graph,active)} issue={issues[active?.id]} versions={versions} assetNames={assetNames}
                     edit={edit} upload={upload} liveAvailable={active?.kind === 'image' ? imageLive : videoLive}
                     models={models} speechState={document.generation.speechState} />
                   {(legacyPrompt || legacyReference) && <small>用创作条编辑后，该节点改用内置提示词和参考图，原输入线可通过撤销恢复。</small>}
@@ -1452,7 +1460,7 @@ function Studio({desktop}) {
           const next={...params,[key]:value}
           return {...current,[kind]:key==='modelId'?fitParams(kind,modelFor(models,kind,next),next):next}
         })}
-      nodes={nodeChoices} assets={assetChoices} uploadReference={uploadReference} onCreate={createFromBar} busy={busy} />
+      nodes={nodeChoices} assets={assetChoices} uploadReference={uploadReference} onCreate={createFromBar} pending={channelPending} busy={busy} />
     </div>
     {movie&&<MovieEditor saved={graph.movie} versions={versions} label={v=>assetNames.get(v.assetId)||v.kind}
       url={id=>mediaUrl({id},document.projectKey)} request={request} commit={movie=>saveComposition({movie})} close={()=>showMovie(false)}/>}

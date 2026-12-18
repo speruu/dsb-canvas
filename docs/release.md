@@ -1,5 +1,11 @@
 # 版本记录与升级指南
 
+## 0.8.1 · 参考图与工作流修复
+
+- 修复只返回接口列表的渠道将部分可编辑模型判为零张参考图的问题。旧配置可直接在画布点击「核验当前模型」，核对后保存。[协议及限制](phase-b.md)
+- 确认工作流后，任务通过预检并写入运行记录即可继续编辑和保存。已提交任务继续使用确认时的文案与素材，生成期间阻止重叠提交。
+- 隐藏画布右下角组件署名，安装包保留第三方许可。
+
 ## 0.8.0 · 短片剪辑与配音
 
 [下载 dsb-canvas-0.8.0.tgz](https://github.com/speruu/dsb-canvas/releases/download/v0.8.0/dsb-canvas-0.8.0.tgz) · [SHA256SUMS](https://github.com/speruu/dsb-canvas/releases/download/v0.8.0/SHA256SUMS) · [发布页](https://github.com/speruu/dsb-canvas/releases/tag/v0.8.0)
