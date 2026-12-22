@@ -3,6 +3,8 @@ import flowCss from '@xyflow/react/dist/style.css'
 import settingsCss from './settings.css'
 import extraCss from './studio.css'
 import studioCss from './board.css'
+import hubCss from './creative-hub.css'
+import finderCss from './node-finder.css'
 import { Board } from './board.jsx'
 
 const tabSelector = 'button, input, select, textarea, a[href], summary, audio[controls], video[controls], [tabindex], [contenteditable="true"]'
@@ -69,7 +71,7 @@ function connectDesktopFocus(host, shadow) {
 export function createSurface(host) {
   const shadow = host.shadowRoot ?? host.attachShadow({ mode: 'open' })
   const sheet = new CSSStyleSheet()
-  sheet.replaceSync(flowCss + '\n' + studioCss + '\n' + extraCss + '\n' + settingsCss)
+  sheet.replaceSync(flowCss + '\n' + studioCss + '\n' + extraCss + '\n' + settingsCss + '\n' + hubCss + '\n' + finderCss)
   // Append to whatever the host already adopted; dispose removes only ours.
   shadow.adoptedStyleSheets = [...shadow.adoptedStyleSheets.filter(item => item !== sheet), sheet]
   const container = document.createElement('div')

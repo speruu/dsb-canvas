@@ -1,6 +1,7 @@
 {
   "name": "dsb-canvas",
-  "version": "1.0.0-alpha.1",
+  "version": "1.1.0",
+  "description": "无限画布插件，DS Bot 与 DSH 双宿主共用一套画布和项目格式：创作起点模板、统一风格、节点来源追溯。",
   "private": true,
   "type": "module",
   "license": "MIT",
@@ -14,10 +15,6 @@
     "docs/release.md",
     "docs/dsh.md",
     "docs/phase-b.md",
-    "docs/stage-2.md",
-    "docs/stage-4.md",
-    "docs/stage-4-host-contract.md",
-    "docs/stage-5.md",
     "docs/stage-6.md"
   ],
   "dsh": {
@@ -31,7 +28,10 @@
     "test:hosts": "npm run build && node scripts/check-hosts.mjs && node scripts/check-dsh-panel.mjs",
     "pack:hosts": "npm run build && npm pack --ignore-scripts --pack-destination dist && npm pack ./dist/dsh --ignore-scripts --pack-destination dist/dsh-artifacts",
     "start": "node stage-1/dev.mjs",
-    "test": "node stage-1/workflow-tools.test.mjs && node stage-1/media-library.test.mjs && node stage-1/media-interface.test.mjs && node stage-1/model.test.mjs && node stage-1/browser.test.mjs && node stage-1/generation.test.mjs && node stage-1/live-flow.test.mjs && node stage-1/creator.test.mjs && node stage-1/project-archive.test.mjs && node stage-1/delivery.test.mjs && node stage-1/studio.test.mjs && node stage-1/navigation.test.mjs && node stage-1/capabilities.test.mjs && node stage-1/settings.test.mjs && node stage-1/studio-upgrade.test.mjs && node stage-1/recovery.test.mjs && node stage-1/node-progress.test.mjs && node stage-1/purge.test.mjs && node stage-1/profiles.test.mjs && node stage-1/editing.test.mjs && node stage-1/production.test.mjs && node stage-1/cli.test.mjs && node stage-1/movie.test.mjs",
+    "test": "node stage-1/workflow-tools.test.mjs && node stage-1/media-library.test.mjs && node stage-1/media-interface.test.mjs && node stage-1/model.test.mjs && node stage-1/browser.test.mjs && node stage-1/generation.test.mjs && node stage-1/live-flow.test.mjs && node stage-1/creator.test.mjs && node stage-1/project-archive.test.mjs && node stage-1/delivery.test.mjs && node stage-1/studio.test.mjs && node stage-1/navigation.test.mjs && node stage-1/capabilities.test.mjs && node stage-1/settings.test.mjs && node stage-1/studio-upgrade.test.mjs && node stage-1/recovery.test.mjs && node stage-1/node-progress.test.mjs && node stage-1/purge.test.mjs && node stage-1/profiles.test.mjs && node stage-1/editing.test.mjs && node stage-1/production.test.mjs && node stage-1/cli.test.mjs && node stage-1/movie.test.mjs && node stage-1/creative-kits.test.mjs && node stage-1/graph-lens.test.mjs",
+    "test:creative": "node scripts/check-creative-hub.mjs",
+    "build:web": "node scripts/build-web-preview.mjs",
+    "preview:web": "node dist/web-preview/start.mjs",
     "check:privacy": "node scripts/check-privacy.mjs"
   },
   "devDependencies": {

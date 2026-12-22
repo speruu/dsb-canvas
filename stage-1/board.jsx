@@ -14,6 +14,8 @@ import { arrangeBoxes, layoutRoots, snapPositions } from './geometry.mjs'
 import { ability, fitParams, imageProblem, ratioForSize } from './capabilities.mjs'
 import { forgetRemoved, initialTools, journal, recover, neutral } from './draft.mjs'
 import { Icon, Tool, Preview, Start, QuickDock, ProjectMenu } from './studio.jsx'
+import { CreativeHub, NodeFinder } from './creative-hub.jsx'
+import { buildKit } from './creative-kits.mjs'
 import { ChannelPanel } from './settings.jsx'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import {
@@ -840,9 +842,9 @@ function Studio({desktop,hostCatalog}) {
     })
   }
   function keys(event) {
-    if(event.key==='Escape')setWireMenu(null)
+    if(event.key==='Escape'){setWireMenu(null);if(!hubBusy){setHub(false);setFinder(false)}}
     if(batch||event.defaultPrevented||event.isComposing)return
-    if (movie || sheets || photo || confirmation || preview || settings || approval || clearPending || busyRef.current || event.target.closest('input, textarea, select, [contenteditable=true]')) return
+    if (hub || finder || movie || sheets || photo || confirmation || preview || settings || approval || clearPending || busyRef.current || event.target.closest('input, textarea, select, [contenteditable=true]')) return
     if(!flowMode&&event.shiftKey&&!event.ctrlKey&&!event.altKey&&!event.metaKey&&
       (event.code==='Digit1'||event.code==='Digit2')&&!dragRef.current.size){
       event.preventDefault()
@@ -1121,6 +1123,11 @@ function Studio({desktop,hostCatalog}) {
     })
   }
 
+  const standalone=!desktop&&(()=>{try{return new URLSearchParams(location.search).get('home')==='1'}catch{return false}})()
+  const [hub,setHub]=useState(standalone)
+  const [finder,setFinder]=useState(false)
+  const [hubBusy,setHubBusy]=useState(false)
+  const [hubError,setHubError]=useState('')
   const [flowMode,setFlowMode]=useState(()=>{try{return localStorage.getItem('canvas.view')==='flow'}catch{return false}})
   const [mode,setMode]=useState('image')
   const [drafts,setDrafts]=useState({image:'',video:''})
@@ -1202,6 +1209,80 @@ function Studio({desktop,hostCatalog}) {
     setFlowMode(!flowMode)
     setInspectorOpen(!flowMode&&readInspectorOpen())
     setInspectorView('project')
+  }
+  function openHub(){ if(busyRef.current)return; setHubError(''); setFinder(false); setHub(true) }
+  function openFinder(){ if(busyRef.current)return; setHub(false); setFinder(true) }
+  function locateNode(nodeId){
+    if(!nodeId)return
+    setFinder(false)
+    choose({nodes:new Set([nodeId]),edges:new Set()})
+    flow.fitView({nodes:[{id:nodeId}],padding:0.3,maxZoom:1,duration:180})
+  }
+  function createFromHub({id,brief,style}={}){
+    if(hubBusy)return
+    if(!document){setHubError('画布仍在加载，请稍后再试');return}
+    setHubBusy(true)
+    try{
+      const kit=buildKit({id,brief,style,models:document.generation.models})
+      if(!kit||!Array.isArray(kit.nodes)||!kit.nodes.length)throw new Error('模板没有生成可用节点，请检查模板内容')
+      const graph=historyRef.current?.present
+      if(!graph)throw new Error('画布仍在加载，请稍后再试')
+      const used=new Set(graph.nodes.map(node=>node.id))
+      const remap=new Map()
+      const nodes=kit.nodes.map(node=>{
+        const next=node.id&&!used.has(node.id)?node.id:uniqueId()
+        used.add(next)
+        if(node.id)remap.set(node.id,next)
+        return {...node,id:next}
+      })
+      const known=new Set(nodes.map(node=>node.id))
+      const usedEdges=new Set(graph.edges.map(edge=>edge.id))
+      const edges=(kit.edges||[]).filter(edge=>edge.source&&edge.target&&remap.has(edge.source.nodeId)&&remap.has(edge.target.nodeId))
+        .map(edge=>{const edgeId=edge.id&&!usedEdges.has(edge.id)?edge.id:uniqueId();usedEdges.add(edgeId)
+          return {...edge,id:edgeId,source:{...edge.source,nodeId:remap.get(edge.source.nodeId)},target:{...edge.target,nodeId:remap.get(edge.target.nodeId)}}})
+        .filter(edge=>known.has(edge.source.nodeId)&&known.has(edge.target.nodeId))
+      // 真实边界：已渲染节点优先用 React Flow 的绝对坐标与实测尺寸，组节点取自身宽高。
+      const live=new Map(flow.getNodes().map(node=>[node.id,node]))
+      const box=node=>{
+        const shown=live.get(node.id)
+        const x=Number(shown?.positionAbsolute?.x ?? node.position?.x)||0
+        const y=Number(shown?.positionAbsolute?.y ?? node.position?.y)||0
+        const w=Number(shown?.measured?.width ?? shown?.width ?? node.params?.width ?? node.style?.width)||240
+        const h=Number(shown?.measured?.height ?? shown?.height ?? node.params?.height ?? node.style?.height)||140
+        return {x,y,w,h}
+      }
+      const boxes=graph.nodes.map(box)
+      const kitBoxes=nodes.map(node=>{
+        const w=Number(node.params?.width ?? node.width)||240
+        const h=Number(node.params?.height ?? node.height)||140
+        return {x:Number(node.position?.x)||0,y:Number(node.position?.y)||0,w,h}
+      })
+      const gap=80
+      const maxX=boxes.length?Math.max(...boxes.map(item=>item.x+item.w)):null
+      const minY=boxes.length?Math.min(...boxes.map(item=>item.y)):0
+      const minX=Math.min(...kitBoxes.map(item=>item.x))
+      const topY=Math.min(...kitBoxes.map(item=>item.y))
+      const shiftX=maxX===null?0:maxX+gap-minX
+      const shiftY=maxX===null?0:minY-topY
+      const placed=nodes.map(node=>({...node,position:{...(node.position||{}),x:(Number(node.position?.x)||0)+shiftX,y:(Number(node.position?.y)||0)+shiftY}}))
+      const next={...graph,nodes:[...graph.nodes,...placed],edges:[...graph.edges,...edges]}
+      const problem=checkStructure(next,docRef.current.assetVersions)
+      if(problem)throw new Error(problem)
+      if(!commit(next))return
+      const ids=new Set(placed.map(node=>node.id))
+      revealNodes.current=ids
+      choose({nodes:ids,edges:new Set()})
+      if(!flowMode)switchView()
+      setMessage({text:`已加入 ${ids.size} 个节点，可撤销`})
+      setHub(false)
+      requestAnimationFrame(()=>rootRef.current?.focus({preventScroll:true}))
+    }catch(error){
+      const text=error?.message||'创作起点失败，请检查模板'
+      setHubError(text)
+      setMessage({text,error:true})
+    }finally{
+      setHubBusy(false)
+    }
   }
   function startRecipe([label,kind,title,prompt]){
     if(busy || graph.nodes.length)return
@@ -1395,7 +1476,18 @@ function Studio({desktop,hostCatalog}) {
     return () => cancelAnimationFrame(nextFrame)
   }, [flow, graph])
 
-  if (!graph) return <div className="loading" role="status">{message.text}</div>
+  if (!graph) return <div ref={rootRef} tabIndex={-1} className={'studio '+(flowMode?'advanced':'simple')} onKeyDown={keys}>
+    <nav className="topbar" aria-label="设计工作台" style={hub||finder?{zIndex:70}:undefined}>
+      <p className="loading" role="status">{message.text}</p>
+      <div className="topactions">
+        <Tool name="star" label="创作起点" aria-haspopup="dialog" aria-expanded={hub} onClick={openHub} disabled={busy}/>
+        <Tool name="flow" label="查找节点" aria-haspopup="dialog" aria-expanded={finder} onClick={openFinder} disabled={busy}/>
+      </div>
+    </nav>
+    {hub&&<CreativeHub onCreate={createFromHub} onClose={()=>{if(!hubBusy)setHub(false)}} busy={hubBusy} standalone={standalone}/>}
+    {finder&&<NodeFinder nodes={[]} edges={[]} activeId={null} onLocate={locateNode} onClose={()=>setFinder(false)}/>}
+    {hub&&hubError&&<p className="dsb-hub-error" role="alert" style={{position:'fixed',left:'50%',bottom:'14vh',transform:'translateX(-50%)',zIndex:2147483000,maxWidth:'min(560px,82vw)',margin:0,padding:'10px 14px',borderRadius:'10px',background:'#7f1d1d',color:'#fff',font:'14px/1.5 system-ui,sans-serif',boxShadow:'0 10px 30px rgba(0,0,0,.4)'}}>{hubError}</p>}
+  </div>
   const pickedImages=imagesOf(selection.nodes)
   const active = graph.nodes.find(node => selection.nodes.size === 1 && selection.nodes.has(node.id))
   const selectedPaid=graph.nodes.filter(n=>selection.nodes.has(n.id)&&billable(n)).flatMap(n=>n.batchIds||[n.id])
@@ -1534,11 +1626,13 @@ function Studio({desktop,hostCatalog}) {
   const hasSpeech = approvalGraph?.nodes.some(node => node.kind === 'speech'&&!isNarration(node))
   const dirty = JSON.stringify(graph) !== JSON.stringify(document.graph.draft)
   return <div ref={rootRef} tabIndex={-1} className={'studio '+(flowMode?'advanced':'simple')} onKeyDown={keys}>
-    <nav className="topbar" aria-label="设计工作台">
+    <nav className="topbar" aria-label="设计工作台" style={hub||finder?{zIndex:70}:undefined}>
       <ProjectMenu project={document} busy={busy} changeProject={changeProject} exportLocalProject={exportLocalProject} importLocalProject={importLocalProject}/>
       <div className="switcher"><button disabled={busy} aria-pressed={!flowMode} onClick={()=>flowMode&&switchView()}>画布</button>
         <button disabled={busy} aria-pressed={flowMode} onClick={()=>!flowMode&&switchView()}>工作流</button></div>
       <div className="topactions">
+        <Tool name="star" label="创作起点" aria-haspopup="dialog" aria-expanded={hub} onClick={openHub} disabled={busy}/>
+        <Tool name="flow" label="查找节点" aria-haspopup="dialog" aria-expanded={finder} onClick={openFinder} disabled={busy}/>
         {!flowMode&&<><Tool name="undo" label="撤销操作" disabled={busy||!history.past.length} onClick={back}/>
         <Tool name="redo" label="重做操作" disabled={busy||!history.future.length} onClick={forward}/>
         {document.storagePercent>=80&&<button className="warn" title="项目记录接近上限，点击导出备份" disabled={busy} onClick={exportLocalProject}>已用 {document.storagePercent}% · 导出</button>}
@@ -1553,6 +1647,11 @@ function Studio({desktop,hostCatalog}) {
         </div>}
       </div>
     </nav>
+    {hub&&<CreativeHub onCreate={createFromHub} onClose={()=>{if(!hubBusy)setHub(false)}} busy={hubBusy} standalone={standalone}/>}
+    {finder&&<NodeFinder nodes={graph.nodes} edges={graph.edges}
+      activeId={selection.nodes.size===1?[...selection.nodes][0]:null}
+      onLocate={locateNode} onClose={()=>setFinder(false)}/>}
+    {hub&&hubError&&<p className="dsb-hub-error" role="alert" style={{position:'fixed',left:'50%',bottom:'14vh',transform:'translateX(-50%)',zIndex:2147483000,maxWidth:'min(560px,82vw)',margin:0,padding:'10px 14px',borderRadius:'10px',background:'#7f1d1d',color:'#fff',font:'14px/1.5 system-ui,sans-serif',boxShadow:'0 10px 30px rgba(0,0,0,.4)'}}>{hubError}</p>}
     {!flowMode&&<div className="studio-tools">
       <Tool name="plus" label="新建项目" onClick={()=>changeProject('new')} disabled={busy}/>
       <Tool name="upload" label="导入素材到画布" onClick={()=>chooseImportFile()} disabled={busy}/>

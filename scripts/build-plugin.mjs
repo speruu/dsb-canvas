@@ -50,6 +50,7 @@ await writeLicenses(dsh, 'dist/dsh/THIRD-PARTY-LICENSES.txt')
 const { name, version, type, license } = pkg
 const standalone = {
   name, version, type, license, private: true, main: './host.mjs',
+  description: 'DSH 桌面端的无限画布面板：与 DS Bot 共享创作起点模板、统一风格与节点来源追溯。',
   exports: { '.': './host.mjs', './client': './client.js', './package.json': './package.json' },
   files: ['host.mjs', 'client.js', 'cordis.patch.yml', 'THIRD-PARTY-LICENSES.txt'],
   dsh: {
@@ -60,6 +61,10 @@ const standalone = {
     },
   },
 }
+// 插件包只带宿主运行所需文件：独立网页、内部阶段文档、隐私与本地数据一律不得进入任一包。
+const forbidden = /(^|\/)(?:index\.html?|docs\/stage-[0-5]|stage-4-host-contract|acceptance-|review-|data-model|image-adapters|roadmap-legacy|\.env[^/]*|node_modules|evidence|runs)(?:\/|$)/i
+for (const [label, list] of [['DS Bot', pkg.files], ['DSH', standalone.files]])
+  for (const file of list) if (forbidden.test(file)) throw new Error(`${label} 插件包白名单包含禁止文件：${file}`)
 await Promise.all([
   writeFile('dist/dsh/package.json', JSON.stringify(standalone, null, 2) + '\n'),
   copyFile('cordis.patch.yml', 'dist/dsh/cordis.patch.yml'),

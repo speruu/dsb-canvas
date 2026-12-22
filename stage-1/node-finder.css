@@ -1,0 +1,331 @@
+/* 弹层打开时顶栏会被抬到 70（board.jsx 内联）；40 会落在顶栏之下、被它拦点击。
+   抬到 110，仍低于创作起点（120），查找层盖满含顶栏的整块工作台，顶栏不可穿透。 */
+.dsb-finder {
+  position: absolute;
+  inset: 0;
+  z-index: 110;
+  display: grid;
+  justify-items: center;
+  align-content: start;
+  padding: min(9vh, 68px) 16px 24px;
+  background: #1c1a3038;
+  font-size: 13px;
+  line-height: 1.5;
+  color: #33354a;
+  overscroll-behavior: contain;
+  animation: dsb-finder-in .12s ease-out;
+}
+
+.dsb-finder-panel {
+  width: min(566px, 100%);
+  max-height: min(68vh, 520px);
+  display: grid;
+  grid-template-rows: auto auto auto minmax(0, 1fr) auto;
+  background: #fff;
+  border: 1px solid var(--line, #e4e5ef);
+  border-radius: 14px;
+  box-shadow: 0 24px 70px #2321452e, 0 2px 6px #23214514;
+  overflow: hidden;
+}
+
+.dsb-finder-head {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  padding: 14px 16px;
+  border-bottom: 1px solid var(--line, #e4e5ef);
+}
+
+.dsb-finder-mark {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  flex: none;
+  border-radius: 10px;
+  color: var(--indigo, #5954df);
+  background: var(--soft, #efefff);
+}
+
+.dsb-finder-caption {
+  display: grid;
+  gap: 1px;
+  min-width: 0;
+}
+
+.dsb-finder-caption strong {
+  font-size: 15px;
+  font-weight: 650;
+  letter-spacing: .01em;
+}
+
+.dsb-finder-caption small {
+  color: var(--muted, #727586);
+  font-size: 11.5px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.dsb-finder-close {
+  margin-left: auto;
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  color: #535970;
+  cursor: pointer;
+}
+
+.dsb-finder-close:hover {
+  background: #f1f1f8;
+  color: #33354a;
+}
+
+.dsb-finder-tabs {
+  display: flex;
+  gap: 4px;
+  padding: 9px 12px 0;
+}
+
+.dsb-finder-tabs button {
+  padding: 6px 12px;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  color: #5c6073;
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.dsb-finder-tabs button[aria-selected="true"] {
+  background: #eeedff;
+  color: var(--indigo, #5954df);
+  font-weight: 650;
+}
+
+.dsb-finder-search {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px 2px;
+}
+
+.dsb-finder-search input {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 34px;
+  padding: 0 11px;
+  border: 1px solid var(--line, #e4e5ef);
+  border-radius: 9px;
+  background: #fbfbfe;
+  color: #33354a;
+  font-size: 13px;
+}
+
+.dsb-finder-search input::placeholder {
+  color: #9a9dae;
+}
+
+.dsb-finder-search input:focus-visible {
+  outline: 2px solid #928aff;
+  outline-offset: 1px;
+  background: #fff;
+}
+
+.dsb-finder-clear {
+  flex: none;
+  padding: 4px 8px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--muted, #727586);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.dsb-finder-clear:hover {
+  background: #f1f1f8;
+  color: #33354a;
+}
+
+.dsb-finder-scope {
+  margin: 0;
+  padding: 11px 14px 1px;
+  color: var(--muted, #727586);
+  font-size: 12px;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.dsb-finder-scope b {
+  color: #33354a;
+  font-weight: 600;
+}
+
+.dsb-finder-body {
+  min-height: 0;
+  margin: 8px 8px 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+}
+
+.dsb-finder-body:focus-visible {
+  outline: 2px solid #928aff;
+  outline-offset: -2px;
+  border-radius: 9px;
+}
+
+.dsb-finder-row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  margin: 0 0 2px;
+  padding: 8px 10px;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  color: inherit;
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.dsb-finder-row:hover {
+  background: #f6f6fb;
+}
+
+.dsb-finder-row.is-active {
+  background: var(--soft, #efefff);
+  box-shadow: inset 0 0 0 1px #d9d8fb;
+}
+
+.dsb-finder-kind {
+  flex: none;
+  padding: 1px 6px;
+  border-radius: 6px;
+  background: #f2f3f9;
+  color: #6b6e85;
+  font-size: 11px;
+  font-weight: 500;
+}
+
+.dsb-finder-row.is-active .dsb-finder-kind {
+  background: #fff;
+  color: var(--indigo, #5954df);
+}
+
+.dsb-finder-title {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-weight: 500;
+}
+
+.dsb-finder-flag {
+  flex: none;
+  padding: 1px 6px;
+  border-radius: 6px;
+  background: #eeedff;
+  color: var(--indigo, #5954df);
+  font-size: 11px;
+}
+
+.dsb-finder-empty {
+  margin: 0;
+  padding: 30px 12px;
+  color: var(--muted, #727586);
+  font-size: 12.5px;
+  text-align: center;
+}
+
+.dsb-finder-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 8px;
+  padding: 9px 14px;
+  border-top: 1px solid var(--line, #e4e5ef);
+  color: var(--muted, #727586);
+  font-size: 11.5px;
+}
+
+.dsb-finder-keys {
+  white-space: nowrap;
+}
+
+@keyframes dsb-finder-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@media (max-width: 640px) {
+  .dsb-finder {
+    padding: 8px;
+  }
+  /* 弹层在宿主面板内，用容器高度而不是视口单位，避免 390px 屏算到窗口外。 */
+  .dsb-finder-panel {
+    width: 100%;
+    max-height: 100%;
+    border-radius: 12px;
+  }
+  .dsb-finder-caption small {
+    display: none;
+  }
+  .dsb-finder-keys {
+    display: none;
+  }
+  .dsb-finder-row {
+    padding: 10px 9px;
+  }
+}
+
+@media (max-width: 430px) {
+  .dsb-finder {
+    padding: 6px;
+    padding-top: 8px;
+  }
+  .dsb-finder-head {
+    gap: 8px;
+    padding: 11px 12px;
+  }
+  .dsb-finder-close {
+    width: 34px;
+    height: 34px;
+  }
+  .dsb-finder-search {
+    padding: 8px 10px 2px;
+  }
+  .dsb-finder-search input {
+    height: 36px;
+  }
+  .dsb-finder-foot {
+    padding: 8px 12px;
+  }
+}
+
+@media (max-height: 520px) {
+  .dsb-finder {
+    padding-top: 10px;
+  }
+  .dsb-finder-panel {
+    max-height: 100%;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .dsb-finder {
+    animation: none;
+  }
+}

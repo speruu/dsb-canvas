@@ -2,7 +2,6 @@ import { createServer } from 'node:http'
 import { Readable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import { fileURLToPath } from 'node:url'
-import { build } from 'esbuild'
 import { createStudioRoutes } from './http.mjs'
 
 const stageRoot = new URL('./', import.meta.url)
@@ -13,10 +12,31 @@ const html = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
 <style>html,body{height:100%;margin:0}#design-studio-app{display:block;height:100%}</style>
 </head><body><div id="design-studio-app"></div><script type="module" src="/board.mjs"></script></body></html>`
 
+// Shared by the dev server and the offline web preview (see stage-1/web-preview.mjs).
+export const securityHeaders = {
+  'cache-control': 'no-store',
+  'x-content-type-options': 'nosniff',
+  'content-security-policy': "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; media-src 'self' blob:; frame-ancestors 'none'; object-src 'none'",
+}
+
+export function loopbackHost(request, port) {
+  return [`${loopback}:${port}`, `localhost:${port}`].includes(request.headers.host)
+}
+
+export function foreignRequest(request) {
+  const origin = `http://${request.headers.host}`
+  if ((request.headers.origin !== undefined && request.headers.origin !== origin) ||
+      (request.headers['sec-fetch-site'] && !['same-origin', 'none'].includes(request.headers['sec-fetch-site'])) ||
+      (request.method === 'POST' && request.headers.origin !== origin))
+    return Response.json({ error: '跨来源请求被拒绝' }, { status: 403 })
+  return null
+}
+
 export async function startDevServer({
   port = 4179, dataRoot = fileURLToPath(new URL('.data/', stageRoot)), adapter, local,
   configFile = new URL('../config.local.json', stageRoot),
 } = {}) {
+  const { build } = await import('esbuild')
   const bundled = await build({
     entryPoints: [fileURLToPath(new URL('entry.jsx', stageRoot))],
     bundle: true, write: false, minify: true, format: 'esm', target: 'chrome130',
@@ -27,13 +47,11 @@ export async function startDevServer({
 
   async function serve(request) {
     const actualPort = server.address().port
-    if (![ `${loopback}:${actualPort}`, `localhost:${actualPort}` ].includes(request.headers.host))
+    if (!loopbackHost(request, actualPort))
       return Response.json({ error: '只允许本机开发入口' }, { status: 403 })
+    const rejected = foreignRequest(request)
+    if (rejected) return rejected
     const origin = `http://${request.headers.host}`
-    if ((request.headers.origin !== undefined && request.headers.origin !== origin) ||
-        (request.headers['sec-fetch-site'] && !['same-origin', 'none'].includes(request.headers['sec-fetch-site'])) ||
-        (request.method === 'POST' && request.headers.origin !== origin))
-      return Response.json({ error: '跨来源请求被拒绝' }, { status: 403 })
     const url = new URL(request.url, origin)
     if (request.method === 'GET') {
       if (url.pathname === '/') return new Response(html, { headers: { 'content-type': 'text/html; charset=utf-8' } })
@@ -49,9 +67,7 @@ export async function startDevServer({
   }
 
   const server = createServer(async (request, response) => {
-    response.setHeader('cache-control', 'no-store')
-    response.setHeader('x-content-type-options', 'nosniff')
-    response.setHeader('content-security-policy', "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; media-src 'self' blob:; frame-ancestors 'none'; object-src 'none'")
+    for (const [name, value] of Object.entries(securityHeaders)) response.setHeader(name, value)
     try {
       const result = await serve(request)
       response.writeHead(result.status, Object.fromEntries(result.headers))

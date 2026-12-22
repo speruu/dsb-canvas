@@ -4,8 +4,7 @@
 
 **[下载安装包 · v0.8.0](https://github.com/speruu/dsb-canvas/releases/download/v0.8.0/dsb-canvas-0.8.0.tgz)**　·　[版本说明与校验文件](https://github.com/speruu/dsb-canvas/releases/tag/v0.8.0)　·　[English](README.en.md)　·　[开发进度](ROADMAP.md)
 
-**1.0.0-alpha.1 预览**　源码已同时适配 DSH 双宿主；DSH 版在 [dsh-dsbcanvas](https://github.com/speruu/dsh-dsbcanvas) 发布。本仓库 DS Bot 安装包：[v1.0.0-alpha.1](https://github.com/speruu/dsb-canvas/releases/tag/v1.0.0-alpha.1)。
-
+**1.1.0 源码（安装包尚未打包发布）**　创作起点多路模板、简报与统一风格、节点查找追溯上游、本机网页预览。1.1.0 的 DS Bot 包在本仓库专属树构建，产物在 `dist/`；最近可安装的预览包仍是 [v1.0.0-alpha.1](https://github.com/speruu/dsb-canvas/releases/tag/v1.0.0-alpha.1)。
 
 **0.9.0 源码更新**　框选商品图，共用一份文案逐张生成，或选多张参考合成一张。素材库按导入、生成和收藏分类。画布和工作流支持跨项目复制。图片、视频和音频可按渠道配置 24 种接口模板。[操作与接入说明](docs/phase-b.md) · [版本记录](docs/release.md) · [本地订阅](docs/image-adapters.md)
 
@@ -19,6 +18,15 @@
 2. 选择横版、竖版或方形，添加分镜，设置时长、入点和字幕。配音及音乐可以分别设置起点与音量。
 3. 预览后导出成片。可选格式取决于客户端编码器，支持时可导出 MP4 或 WebM。保持窗口可见，结束后点击路径可复制。
 
+### 1.1.0 新增
+
+| 能力 | 怎么用 |
+| --- | --- |
+| 创作起点 | 新建项目时按电商商品、海报主图、社媒内容、视频动效、详情长图挑模板。选中只生成本地草稿，不调用生成、不写项目文件。 |
+| 简报与统一风格 | 一份简报配一组预设风格，所选模板共用同一套文案和风格，落图前可改。 |
+| 查找节点、追溯上游 | 按名称和类型定位节点，再沿连线回溯上游来源，确认输入链再改图。 |
+| 本机网页预览 | `node scripts/build-web-preview.mjs` 产出 `dist/web-preview/`，再用 `node dist/web-preview/start.mjs` 启动。仅回环、端口由系统分配、数据在 `dist` 之外，不联网也不进插件包。 |
+
 ### 无限画布与批量出图
 
 ![在画布中并排比较四款香氛的包装图，下方保留同一份创意描述](docs/assets/canvas.png)
@@ -27,15 +35,17 @@
 
 ## 安装到 DS Bot
 
-1. 下载上方的 `dsb-canvas-0.8.0.tgz`，保留压缩包原样。升级前先导出重要项目，并保留旧版安装包。
+1. 下载上方的 `dsb-canvas-0.8.0.tgz`，或使用仓库 Releases 里最新的预览包，保留压缩包原样。升级前先导出重要项目，并保留旧版安装包。
 2. 打开 **设置 → 插件 → 添加插件**，填写 `file:` 加安装包的本地绝对路径。Windows 路径中的反斜杠可换成 `/`。
 3. 安装后在插件详情核对包名 `dsb-canvas` 和版本，按宿主提示批准。回到侧栏，打开 **设计模式**。
 
 上方公开下载适用于 DS Bot，建议使用 DS Bot 0.4.12 和 Node.js 24。[升级与回退](docs/release.md)
 
-## DSH 桌面预览
+**两个宿主分开发包**：DS Bot 包在本仓库构建（`dist/`），DSH 包在 [dsh-dsbcanvas](https://github.com/speruu/dsh-dsbcanvas) 构建（`dist/dsh-artifacts/`）。一个宿主只装对应包，装错通常表现为没有面板或清单校验失败。
 
-1.0 开发分支增加了独立的 [DSH 插件包](docs/dsh.md)。在 DSH 的插件管理里添加 DSH 专用包，启用后从侧栏打开「设计模式」。两个宿主分别保存数据，使用导出的 `.tar` 迁移项目。预览版尚待真实客户端验收。
+## DSH 桌面版
+
+同一套源码另出 DSH 插件包，见 [docs/dsh.md](docs/dsh.md)。在 DSH 的插件管理里添加 DSH 目录的包，启用后从侧栏打开「设计模式」。两个宿主分别保存数据，用导出的 `.tar` 迁移项目。预览版尚待真实客户端验收。
 
 ## 试着整理一组商品图
 
@@ -88,7 +98,7 @@
 
 ## 开发与反馈
 
-使用 Node.js 24。在仓库根目录执行 `npm ci` 和 `npm start`，按终端提示在浏览器中打开开发版。
+使用 Node.js 24。在仓库根目录执行 `npm ci` 和 `npm start`，按终端提示在浏览器中打开开发版（`localhost:4179`，仅本机回环）。
 
 <details>
 <summary>源码构建与贡献说明</summary>
@@ -101,6 +111,8 @@ npm run pack:hosts
 ```
 
 DS Bot 的安装包位于 `dist/`，DSH 的同名包位于 `dist/dsh-artifacts/`。Windows 脚本策略阻止 npm 时可使用 `npm.cmd`。运行 `npm test` 检查画布和工作流，浏览器用例需要 Chrome。
+
+`npm run test:hosts` 默认用隔离的客户端模块表跑宿主兼容用例；把 `DSH_MODULES_SRC` 指向 DSH 官方源码的 `packages/client/modules/src` 绝对目录可换用官方模块加载器。测试和实机安装记录只写跑过的部分，没跑过的不要当成已验证。
 
 ### 设计原则
 
