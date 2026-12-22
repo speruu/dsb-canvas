@@ -28,7 +28,11 @@
 2. 打开 **设置 → 插件 → 添加插件**，填写 `file:` 加安装包的本地绝对路径。Windows 路径中的反斜杠可换成 `/`。
 3. 安装后在插件详情核对包名 `dsb-canvas` 和版本，按宿主提示批准。回到侧栏，打开 **设计模式**。
 
-建议环境为 DS Bot 0.4.12 和 Node.js 24。完整界面依赖 DS Bot 的 UI 插件机制。仅安装 DSH 无法显示画布。[升级与回退](docs/release.md)
+上方公开下载适用于 DS Bot，建议使用 DS Bot 0.4.12 和 Node.js 24。[升级与回退](docs/release.md)
+
+## DSH 桌面预览
+
+1.0 开发分支增加了独立的 [DSH 插件包](docs/dsh.md)。在 DSH 的插件管理里添加 DSH 专用包，启用后从侧栏打开「设计模式」。两个宿主分别保存数据，使用导出的 `.tar` 迁移项目。预览版尚待真实客户端验收。
 
 ## 试着整理一组商品图
 
@@ -89,11 +93,11 @@
 ```sh
 npm ci
 npm run check:privacy
-npm run build
-npm pack --ignore-scripts --offline --cache dist/.npm-cache --pack-destination dist
+npm run test:hosts
+npm run pack:hosts
 ```
 
-安装包位于 `dist/`。Windows 脚本策略阻止 npm 时可使用 `npm.cmd`。完整测试运行 `npm test`，浏览器用例需要 Chrome。
+DS Bot 的安装包位于 `dist/`，DSH 的同名包位于 `dist/dsh-artifacts/`。Windows 脚本策略阻止 npm 时可使用 `npm.cmd`。运行 `npm test` 检查画布和工作流，浏览器用例需要 Chrome。
 
 ### 设计原则
 

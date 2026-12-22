@@ -10,6 +10,7 @@ import { controlsFor, native, fitParams, videoProblem, imageProblem } from './ca
 import { layoutRoots, arrangeBoxes, resizeCrop, preset, transformEdit, snapPositions } from './geometry.mjs'
 import { funding } from './budget.mjs'
 import { newNode, withEdge } from './model.mjs'
+import { build } from 'esbuild'
 
 const endpoint={method:'POST',endpoint:'/v1/video/generations',request_schema:{properties:{
   duration:{enum:[3,6,10,18]},resolution:{enum:['720p','unknown']},aspect_ratio:{enum:['9:16']}
@@ -259,6 +260,8 @@ try{
     await grid.getByText('全部',{exact:true}).click()
     await grid.locator('.asset-thumb').nth(index-1).click()
     await grid.getByRole('button',{name:'用作参考图 · 1'}).click()
+    // Reference preparation is async. Closing the picker commits the new chips.
+    await grid.waitFor({state:'detached'})
   }
   await choose(1)
   await choose(2)
@@ -271,4 +274,36 @@ try{
   assert.deepEqual(errors,[])
   assert.equal(calls.length,1)
   console.log('PASS local image pixel output, preserved source, undo/redo, pointer isolation and native controls')
+  // Reuse one host shadow across mounts on a blank page: no app CSP, no app globals.
+  const surfaceProbe=await build({stdin:{contents:`import {mountStudio} from './mount.jsx'
+const host=document.createElement('div')
+host.style.cssText='width:600px;height:400px'
+document.body.append(host)
+const shadow=host.attachShadow({mode:'open'})
+const first=new CSSStyleSheet(),second=new CSSStyleSheet()
+first.replaceSync('.host-first{color:red}');second.replaceSync('.host-second{color:blue}')
+shadow.adoptedStyleSheets=[first,second]
+const marks=()=>[...shadow.adoptedStyleSheets].map(item=>item===first?'first':item===second?'second':'canvas')
+const state=()=>({boxes:shadow.children.length,marks:marks()})
+const out={}
+let release=mountStudio(host,{desktop:false})
+out.mount1=state()
+release()
+out.unmount1=state()
+release=mountStudio(host,{desktop:false})
+out.mount2=state()
+release()
+out.unmount2=state()
+window.__surfaceProbe=out
+`,resolveDir:import.meta.dirname},bundle:true,write:false,format:'iife',jsx:'automatic',loader:{'.css':'text'},minify:true})
+  const probePage=await browser.newPage()
+  try{
+    await probePage.evaluate(surfaceProbe.outputFiles[0].text)
+    const surface=await probePage.evaluate(()=>window.__surfaceProbe)
+    assert.deepEqual(surface.mount1,{boxes:1,marks:['first','second','canvas']})
+    assert.deepEqual(surface.unmount1,{boxes:0,marks:['first','second']})
+    assert.deepEqual(surface.mount2,{boxes:1,marks:['first','second','canvas']})
+    assert.deepEqual(surface.unmount2,{boxes:0,marks:['first','second']})
+  }finally{await probePage.close()}
+  console.log('PASS host shadow styles preserved across remount and cleanup without stacking')
 }finally{await browser.close();await server.close()}

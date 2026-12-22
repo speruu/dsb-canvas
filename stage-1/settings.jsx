@@ -16,7 +16,7 @@ const icons={image:'image',video:'video',speech:'sound'}
 const views=[['models','assets','模型管理'],['connect','settings','服务连接'],['speech','sound','语音合成']]
 const amount=e=>e.target.value===''?null:Number(e.target.value)
 
-export function ChannelPanel({desktop,assets=[],tools,field:writeDraft,request,close,refresh,onAudio,initialTab,localStatus,checkLocal}){
+export function ChannelPanel({hostCatalog,assets=[],tools,field:writeDraft,request,close,refresh,onAudio,initialTab,localStatus,checkLocal}){
   const dialog=useRef(null)
   const [custom,setCustom]=useState([])
   const [extras,setExtras]=useState({})
@@ -182,7 +182,7 @@ export function ChannelPanel({desktop,assets=[],tools,field:writeDraft,request,c
   const [agents,setAgents]=useState(null)
   const [scan,scanAgain]=useState(0)
   useEffect(()=>{
-    if(!desktop)return
+    if(!hostCatalog)return
     const controller=new AbortController()
     const timer=setTimeout(()=>controller.abort(),10000)
     let active=true
@@ -190,7 +190,7 @@ export function ChannelPanel({desktop,assets=[],tools,field:writeDraft,request,c
     hostAgents(globalThis.fetch,controller.signal)
       .then(list=>{if(active)setAgents(list)},()=>{if(active)setAgents({failed:true})})
     return ()=>{active=false;clearTimeout(timer);controller.abort()}
-  },[desktop,scan])
+  },[hostCatalog,scan])
   const localBox=<section className="local-box">
     <div className="config-row"><b>本地订阅</b>
       <button className="text-action" disabled={busy||checking} onClick={async()=>{
@@ -200,7 +200,7 @@ export function ChannelPanel({desktop,assets=[],tools,field:writeDraft,request,c
       <i data-on={p.available}/><div><b>{p.name}</b>
       <small>{p.experimental?p.reason:p.available?ability('image',p).billing+' · '+ability('image',p).input:p.reason||'未连接'}</small></div></div>)}
     {!subscriptions.length&&<small>{localStatus.checking?'正在检测…':'暂未发现本地订阅'}</small>}
-    {desktop&&<details className="host-cli"><summary>DS Bot 本地 CLI · {agents?.failed?'暂不可读':agents?agents.items.length+' 项':'读取中…'}</summary>
+    {hostCatalog&&<details className="host-cli"><summary>DS Bot 本地 CLI · {agents?.failed?'暂不可读':agents?agents.items.length+' 项':'读取中…'}</summary>
       {agents?.failed?<p>宿主未返回列表，仍可独立检测本机订阅。</p>:agents&&<>
         {agents.items.map((row,i)=><p key={i}><b>{row.name}</b> · {row.state} · {row.codex?'画布独立核验默认订阅':'生图待核验'}</p>)}
         {!!agents.customCount&&<p>另有 {agents.customCount} 个自定义 CLI，仅统计数量。</p>}

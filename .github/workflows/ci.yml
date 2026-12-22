@@ -25,10 +25,10 @@ jobs:
           node stage-1/generation.test.mjs
           node stage-1/cli.test.mjs
           node stage-1/project-archive.test.mjs
-      - name: Build
-        run: npm run build
-      - name: Pack check
-        run: npm pack --ignore-scripts --pack-destination dist
+      - name: Pack both hosts and verify project transfers
+        run: |
+          npm run pack:hosts
+          node scripts/check-hosts.mjs
 
 
   browser:
@@ -44,6 +44,8 @@ jobs:
         run: npm ci
       - name: Chromium flows
         run: |
+          npm run build
+          node scripts/check-dsh-panel.mjs
           node stage-1/browser.test.mjs
           node stage-1/creator.test.mjs
           node stage-1/live-flow.test.mjs

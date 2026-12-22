@@ -46,6 +46,7 @@ const markerFingerprints = new Set([
   'b33b1345570e7b7a0887abb12c8a1247', '41a8d6a98fcf0b6174af152a28fcc14d', '8bcef51236d613cdd248155127922053',
 ]);
 const fingerprint = word => createHash('sha256').update(word).digest('hex').slice(0, 32);
+const publicSlotPackages = new Set(['2a7df23539c8a9df58fe1e562604578c', '2a68fd9c8c152f9afa27b3077d5c0561']);
 
 const problems = [];
 const scannedWords = new Map();
@@ -106,7 +107,13 @@ function scan(file) {
     }
   }
 
-  scanMarkers(text, rel, '内容含渠道、模型或历史金额标识');
+  // Public DSH slot dependencies are npm package names. Only the two quoted
+  // literals in the build manifest are exempt from the provider-word check.
+  const markers = rel.split(path.sep).join('/') === 'scripts/build-plugin.mjs'
+    ? text.replace(/'(@[a-z-]+\/dsh-client-ui-(?:layout|sidebar))'/g,
+        (literal, id) => publicSlotPackages.has(fingerprint(id)) ? "''" : literal)
+    : text;
+  scanMarkers(markers, rel, '内容含渠道、模型或历史金额标识');
 }
 
 if (fs.existsSync(path.join(ROOT, '.git'))) {
