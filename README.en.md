@@ -24,7 +24,11 @@ Import images, MP4, WAV or MP3 files. Open **短片剪辑** in the left toolbar 
 2. Open **Settings → Plugins → Add plugin**. Enter `file:` followed by the absolute path of the downloaded file. On Windows you can use forward slashes.
 3. Check the package name and version, approve the plugin when prompted, then open **Design mode** in the sidebar.
 
-Recommended environment: DS Bot 0.4.12 and Node.js 24. The canvas uses DS Bot's UI plugin system and requires DS Bot to display the interface. [Upgrade and rollback notes](docs/release.md)
+The public download above targets DS Bot. We recommend DS Bot 0.4.12 and Node.js 24. [Upgrade and rollback notes](docs/release.md)
+
+## DSH desktop preview
+
+The 1.0 development branch includes a separate [DSH build](docs/dsh.md). Add the DSH archive in the plugin manager, enable it and open the design panel in the sidebar. Each host stores its own data. Use a project `.tar` to transfer work between them. Installation in an actual desktop client still needs verification.
 
 ## Try a product layout
 
@@ -85,11 +89,11 @@ With Node.js 24, run `npm ci` and `npm start` in the repository root. Open the U
 ```sh
 npm ci
 npm run check:privacy
-npm run build
-npm pack --ignore-scripts --offline --cache dist/.npm-cache --pack-destination dist
+npm run test:hosts
+npm run pack:hosts
 ```
 
-The package appears under `dist/`. Use `npm.cmd` if Windows blocks the npm script. The full test suite runs with `npm test` and requires Chrome.
+Find the DS Bot archive in `dist/` and the DSH archive with the same name in `dist/dsh-artifacts/`. Use `npm.cmd` if Windows blocks the npm script. Run `npm test` for the canvas and workflow suite. The browser tests require Chrome.
 
 ### Design principles
 

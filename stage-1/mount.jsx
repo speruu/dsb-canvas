@@ -66,22 +66,30 @@ function connectDesktopFocus(host, shadow) {
   }
 }
 
-export function mountStudio(host, { desktop = false } = {}) {
+export function createSurface(host) {
   const shadow = host.shadowRoot ?? host.attachShadow({ mode: 'open' })
   const sheet = new CSSStyleSheet()
   sheet.replaceSync(flowCss + '\n' + studioCss + '\n' + extraCss + '\n' + settingsCss)
-  shadow.adoptedStyleSheets = [sheet]
+  // Append to whatever the host already adopted; dispose removes only ours.
+  shadow.adoptedStyleSheets = [...shadow.adoptedStyleSheets.filter(item => item !== sheet), sheet]
   const container = document.createElement('div')
   container.style.height = '100%'
   shadow.append(container)
+  return { shadow, container, dispose() {
+    container.remove()
+    shadow.adoptedStyleSheets = shadow.adoptedStyleSheets.filter(item => item !== sheet)
+  } }
+}
+
+export function mountStudio(host, { desktop = false } = {}) {
+  const { shadow, container, dispose } = createSurface(host)
   const root = createRoot(container)
   const releaseFocus = desktop ? connectDesktopFocus(host, shadow) : null
   root.render(<Board desktop={desktop} />)
   return () => {
     releaseFocus?.()
     root.unmount()
-    container.remove()
-    shadow.adoptedStyleSheets = []
+    dispose()
   }
 }
 

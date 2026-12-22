@@ -331,8 +331,8 @@ function Media({ version, projectKey }) {
   return <audio src={url} controls preload="metadata" />
 }
 
-export function Board({desktop=false}) {
-  return <ReactFlowProvider><Studio desktop={desktop} /></ReactFlowProvider>
+export function Board({desktop=false, hostCatalog=desktop}) {
+  return <ReactFlowProvider><Studio desktop={desktop} hostCatalog={hostCatalog} /></ReactFlowProvider>
 }
 
 function canvasArea(canvas, inspector) {
@@ -375,7 +375,7 @@ function CanvasGrid() {
   return visible && <Background gap={20} />
 }
 
-function Studio({desktop}) {
+function Studio({desktop,hostCatalog}) {
   const flow = useReactFlow()
   const [document, setDocument] = useState(null)
   const docRef = useRef(null)
@@ -1766,7 +1766,7 @@ function Studio({desktop}) {
     {photo&&<ImageEditor url={mediaUrl(photo,document.projectKey)} label={assetNames.get(photo.assetId)}
       save={saveEdit} close={()=>editPhoto(null)}/>}
     {preview&&!photo&&<Preview editPhoto={v=>{showPreview(null);editPhoto(v)}} desktop={desktop} request={request} version={preview} label={assetNames.get(preview.assetId)} url={v=>mediaUrl(v,document.projectKey)} close={()=>showPreview(null)}/>}
-    {settings&&<ChannelPanel assets={versions.filter(v=>v.kind==='audio'&&v.sha256&&v.byteLength<=20*1024*1024).map(v=>({id:v.id,label:(assetNames.get(v.assetId)||'音频')+' · v'+v.seq}))} desktop={desktop} tools={tools} field={(k,v)=>patchTool(k,v,document.projectKey)} initialTab={settings} request={request} close={()=>showSettings(null)}
+    {settings&&<ChannelPanel assets={versions.filter(v=>v.kind==='audio'&&v.sha256&&v.byteLength<=20*1024*1024).map(v=>({id:v.id,label:(assetNames.get(v.assetId)||'音频')+' · v'+v.seq}))} hostCatalog={hostCatalog} tools={tools} field={(k,v)=>patchTool(k,v,document.projectKey)} initialTab={settings} request={request} close={()=>showSettings(null)}
       localStatus={subscription} checkLocal={checkLocal}
       refresh={async switched=>{
         const next=await request()
