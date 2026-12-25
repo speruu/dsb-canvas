@@ -1,6 +1,6 @@
 {
   "name": "dsb-canvas",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "description": "无限画布插件，DS Bot 与 DSH 双宿主共用一套画布和项目格式：创作起点模板、统一风格、节点来源追溯。",
   "private": true,
   "type": "module",

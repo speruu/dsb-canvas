@@ -249,7 +249,7 @@ export function QuickDock({attachRef,preview,generating,tools,field,project,requ
     }catch(e){warn(e.message)}finally{setReading(false)}
   }
   const submit=()=>{
-    if(disabled||generating)return
+    if(disabled)return
     if(!ready){settings(kind);return}
     if(kind==='video'&&!videoInput&&refs.length){warn('当前模型不支持参考图，请先移除参考图或切换模型');return}
     if(mask&&!caps.mask){warn('当前来源不支持局部蒙版，请先移除蒙版或选择已核验的编辑模型');return}
@@ -375,8 +375,8 @@ export function QuickDock({attachRef,preview,generating,tools,field,project,requ
           setForm({...form,[kind]:k==='modelId'?fitParams(kind,modelFor(models,kind,next),{...next,...(kind==='image'?{count:1}:{})},!!refs.length):next})
         }} disabled={disabled}/>:
         <small>{kind==='video'?'连接视频服务后即可生成':status.checking?'正在检测图片来源':first?'请重新选择图片来源':'未连接 · 可导入素材并编辑'}</small>}
-      <button type="button" disabled={disabled||generating||(kind==='image'&&status.checking)||(ready&&!prompt.trim())} className="create-now" onClick={submit}>
-      {generating?'生成中…':!ready?'去设置':local?'生成图片':quote(kind,form[kind],model)}<Icon name="arrow" size={16}/></button>
+      <button type="button" disabled={disabled||(kind==='image'&&status.checking)||(ready&&!prompt.trim())} className="create-now" onClick={submit}>
+      {!ready?'去设置':local?'生成图片':quote(kind,form[kind],model)}<Icon name="arrow" size={16}/></button>
     </footer></>}
   </div>
 }

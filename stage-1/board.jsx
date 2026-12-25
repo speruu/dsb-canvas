@@ -48,7 +48,7 @@ const channelMessages = {
   no_paid_nodes: '没有付费节点',
 }
 const phases = {
-  local_running:'使用本地订阅生成中',local_unknown:'未确认出图，先核对订阅和素材库，不自动重试',
+  local_queued:'本地排队中',local_running:'使用本地订阅生成中',local_unknown:'未确认出图，先核对订阅和素材库，不自动重试',
   queued: '排队', waiting: '等待上游', submitting: '提交中', submission_unknown: '提交结果不明，不会重提',
   remote_pending: '等取件 · 等待远端成片', progress_unavailable: '等取件 · 进度不可查', ready: '可取件',
   partial: '仅收到部分图片，已保留可用结果，未自动补单',
@@ -147,9 +147,9 @@ function nodeJobs(doc,starting){
     const run=runs.get(step.runId)
     if(!run||run.archived)continue
     const phase=step.displayPhase||step.execution.phase
-    const live=['submitting','local_running'].includes(phase)||
+    const live=['submitting','local_queued','local_running'].includes(phase)||
       (['queued','waiting'].includes(phase)&&doc.backgroundRuns?.includes(run.id))
-    const label=({submitting:'生成中',local_running:'本地生成中',remote_pending:'等待取件 · 查看运行记录',
+    const label=({submitting:'生成中',local_queued:'本地排队中',local_running:'本地生成中',remote_pending:'等待取件 · 查看运行记录',
       progress_unavailable:'进度暂不可查',ready:'可取件',completed:'已完成',
       submission_unknown:'结果待核对 · 请勿重复提交',local_unknown:'请核对订阅记录',download_error:'取件失败 · 查看运行记录'})[phase]||phases[phase]||'请查看运行记录'
     jobs.set(step.nodeId,{phase,label,live,start:Date.parse(step.execution.submittedAt||run.createdAt)||Date.now(),
@@ -468,13 +468,18 @@ function Studio({desktop,hostCatalog}) {
   useEffect(() => {
     if (!watchingRun) return
     const controller = new AbortController()
+    const projectKey = docRef.current?.projectKey
     let reading = false
     const timer = setInterval(async () => {
       if (reading) return
       reading = true
       try {
-        const result = await request('', undefined, { signal: controller.signal })
-        if (!controller.signal.aborted && activeConfirmation.current === watchingRun) updateDocument(result)
+        const result = await studioRequest('', undefined, { signal: controller.signal }, projectKey)
+        if (controller.signal.aborted || activeConfirmation.current !== watchingRun) return
+        if (projectKey && docRef.current?.projectKey !== projectKey) return
+        const current = docRef.current
+        const stale = current && Number(result.graph?.draftSeq ?? 0) < Number(current.graph?.draftSeq ?? 0)
+        updateDocument(stale ? { ...result, graph: current.graph } : result)
       } catch {
         // The confirmation response remains the source of the final result.
       } finally {
@@ -1040,6 +1045,8 @@ function Studio({desktop,hostCatalog}) {
         revealNodes.current=plan.ids.add(plan.targetId)
         choose({nodes:new Set([plan.targetId]),edges:new Set()})
       }
+      const projectKey=docRef.current?.projectKey
+      const kind=plan.quick?plan.graph.nodes.find(n=>n.id===plan.targetId)?.kind:null
       setStarting({ids,start,phase:'saving'})
       try{
         const result = await save()
@@ -1050,8 +1057,9 @@ function Studio({desktop,hostCatalog}) {
           revisionId:result.graph.headRevisionId,operationId:plan.id,targetNodeId:plan.targetId,
           configurationId:plan.configurationId,allowSimulation:!plan.quick&&!plan.pins,background:true,pins:plan.pins,
         })
+        if(projectKey&&docRef.current?.projectKey!==projectKey)return
         updateDocument(receipt.document)
-        if(plan.quick)clearSubmitted(plan.graph.nodes.find(n=>n.id===plan.targetId).kind)
+        if(plan.quick)clearSubmitted(kind, plan.snapshot)
         const run = receipt.document.runs.find(item => item.id === receipt.runId)
         setMessage({text:run.mode==='mock'?channelMessages[run.fallback]+'，只生成模拟结果':
           receipt.document.backgroundRuns?.includes(run.id)?'任务已受理，可继续编辑。':'本次运行已记录。在运行记录中查看各分支、查询进度或手动取件。'})
@@ -1131,30 +1139,48 @@ function Studio({desktop,hostCatalog}) {
   const [flowMode,setFlowMode]=useState(()=>{try{return localStorage.getItem('canvas.view')==='flow'}catch{return false}})
   const [mode,setMode]=useState('image')
   const [drafts,setDrafts]=useState({image:'',video:''})
+  const draftsRef=useRef(drafts)
+  useEffect(()=>{draftsRef.current=drafts},[drafts])
   const prompt=drafts[mode]||''
   const setPrompt=(value,tab=mode)=>setDrafts(old=>({...old,[tab]:value}))
   const [settings,showSettings]=useState(null)
   const [preview,showPreview]=useState(null)
   const [subscription,setSubscription]=useState({checking:true})
   const [confirmation,setConfirmation]=useState(null)
+  const pendingRef=useRef(Boolean(confirmation||approval))
+  useEffect(()=>{pendingRef.current=Boolean(confirmation||approval)},[confirmation,approval])
   const checkLocal=useCallback(()=>request('/local-status').then(setSubscription,()=>setSubscription({available:false,reason:'本地服务未响应'})),[request])
   useEffect(()=>{void checkLocal()},[checkLocal])
-  const running=document?.nodeRuns.find(s=>s.execution?.phase==='local_running')
+  const running=document?.nodeRuns.find(s=>['local_queued','local_running'].includes(s.execution?.phase))
+  const activeLocal=document?.nodeRuns.filter(s=>['local_queued','local_running'].includes(s.execution?.phase))||[]
   useEffect(()=>{
     if(!running || busy)return
     let stopped=false,timer
+    const projectKey=docRef.current?.projectKey
     const poll=async()=>{
+      if(stopped)return
+      const snapshot=docRef.current
       try{
-        const next=await request()
-        if(stopped||busyRef.current)return
+        const next=await studioRequest('', undefined, {}, projectKey)
+        if(stopped)return
+        if(busyRef.current){timer=setTimeout(poll,1200);return}
+        if(projectKey&&docRef.current?.projectKey!==projectKey)return
+        if(snapshot!==docRef.current){timer=setTimeout(poll,1200);return}
+        const current=docRef.current
+        if(current&&Number(next.graph?.draftSeq??0)<Number(current.graph?.draftSeq??0)){timer=setTimeout(poll,1200);return}
         const step=next.nodeRuns.find(s=>s.id===running.id)
-        if(step?.execution?.phase!=='local_running'){
+        const phase=step?.execution?.phase
+        if(phase!=='local_queued'&&phase!=='local_running'){
           updateDocument(next)
           const ok=step?.status==='completed'
           setMessage({text:ok?'图片已保存到素材库':'未收到成图，先核对订阅记录，请勿重复提交',error:!ok})
-          if(ok)showPreview(next.assetVersions.find(v=>v.id===step.outputs.image.assetVersionId))
+          const busyOthers=(docRef.current?.nodeRuns||[]).some(s=>s.id!==running.id&&['local_queued','local_running'].includes(s.execution?.phase))
+          const writing=draftsRef.current.image||draftsRef.current.video
+          const hasRefs=((toolsRef.current.imageRefs||[]).length+(toolsRef.current.videoRefs||[]).length)>0
+          if(ok&&!writing&&!hasRefs&&!busyOthers&&!pendingRef.current)showPreview(next.assetVersions.find(v=>v.id===step.outputs.image.assetVersionId))
           return
         }
+        if(phase==='local_running'&&(current?.nodeRuns||[]).find(s=>s.id===running.id)?.execution?.phase!=='local_running')updateDocument(next)
       }catch{if(!stopped)setMessage({text:'暂时无法读取进度，正在恢复连接',error:true})}
       if(!stopped)timer=setTimeout(poll,2500)
     }
@@ -1162,6 +1188,8 @@ function Studio({desktop,hostCatalog}) {
     return()=>{stopped=true;clearTimeout(timer)}
   },[running?.id,busy,request,updateDocument])
   const [tools,setTools]=useState(initialTools)
+  const toolsRef=useRef(tools)
+  useEffect(()=>{toolsRef.current=tools},[tools])
   const [viewport,setView]=useState(neutral)
   const [opened,setOpened]=useState(null)
   const writer=useRef(null)
@@ -1301,22 +1329,24 @@ function Studio({desktop,hostCatalog}) {
     setMessage({text:'先改右侧文案，再模拟运行检查结果'})
   }
   function beginQuick(q){
-    if(busyRef.current || channelPending || confirmation || approval)return
+    if(busyRef.current || confirmation || approval)return
     const {position,ids}=planNode(q.kind)
-    const ref=q.refs[0]
+    const refs=[...(q.refs||[])]
+    const ref=refs[0]
     const candidate={...newNode(q.kind,position),title:q.mode==='subscription'?q.provider.name+' 图片':q.kind==='video'?'视频':'图片',
-      params:q.params,creation:{prompt:q.prompt,reference:ref?{nodeId:null,assetVersionId:ref,label:'参考图'}:null,
+      params:{...q.params},creation:{prompt:q.prompt,reference:ref?{nodeId:null,assetVersionId:ref,label:'参考图'}:null,
         ...(q.maskId?{maskId:q.maskId}:{}),
-        ...(q.mode!=='subscription'&&q.refs.length>1?{extraRefs:q.refs.slice(1)}:{}),
+        ...(q.mode!=='subscription'&&refs.length>1?{extraRefs:refs.slice(1)}:{}),
         ...(q.referenceMode?{referenceMode:q.referenceMode}:{})}}
     const issue=contracts[q.kind].validate(q.params,docRef.current.assetVersions)
     if(issue){setMessage({text:issue,error:true});return}
     const before=historyRef.current.present
     const next={...before,nodes:[...before.nodes,candidate]}
+    const snapshot={prompt:q.prompt,refs}
     if(q.mode==='subscription'){
-      setConfirmation({...q,before,next,ids,nodeId:candidate.id,id:uniqueId()})
+      setConfirmation({...q,refs,before,next,ids,nodeId:candidate.id,id:uniqueId(),snapshot})
     }else{
-      setApproval({id:uniqueId(),graph:next,before,ids,quick:true,targetId:candidate.id,configurationId:docRef.current.generation.configurationId})
+      setApproval({id:uniqueId(),graph:next,before,ids,quick:true,targetId:candidate.id,configurationId:docRef.current.generation.configurationId,snapshot})
     }
   }
   function startLocal(){
@@ -1324,6 +1354,7 @@ function Studio({desktop,hostCatalog}) {
     void task(async()=>{
       if(!q||historyRef.current.present!==q.before)throw Error('草稿已变化，请重新确认')
       setConfirmation(null)
+      const projectKey=docRef.current?.projectKey
       setStarting({ids:[q.nodeId],phase:'saving',start:Date.now()})
       try{
       const saved=await save(q.next)
@@ -1333,18 +1364,27 @@ function Studio({desktop,hostCatalog}) {
       setStarting({ids:[q.nodeId],phase:'sending',start:Date.now()})
         const value=await request('/local-image',{confirmed:true,providerId:q.provider.id,experimental:q.provider.experimental,operationId:q.id,revisionId:saved.graph.headRevisionId,
           nodeId:q.nodeId,ratio:q.ratio,refs:q.refs})
+        if(projectKey&&docRef.current?.projectKey!==projectKey)return
         updateDocument(value.document)
-        clearSubmitted('image')
-        setMessage({text:'已交给 '+q.provider.name+' · 可以继续浏览画布'})
+        clearSubmitted('image', q.snapshot)
+        setMessage({text:'已交给 '+q.provider.name+' · 可以继续创作下一单'})
       }catch(e){
         try{updateDocument(await request())}catch{}
         throw Error(e.message+'。请先查运行记录，不自动重试。')
       }finally{setStarting(null)}
     })
   }
-  function clearSubmitted(kind){
-    setDrafts(old=>({...old,[kind]:''}))
-    setTools(old=>({...old,...(kind==='image'?{mask:null}:{}),[kind==='video'?'videoRefs':'imageRefs']:[]}))
+  function clearSubmitted(kind, snapshot){
+    if(!kind)return
+    setDrafts(old=>{
+      if(snapshot && String(old[kind]||'').trim()!==String(snapshot.prompt||'').trim())return old
+      return {...old,[kind]:''}
+    })
+    setTools(old=>{
+      const key=kind==='video'?'videoRefs':'imageRefs'
+      if(snapshot && JSON.stringify(old[key]||[])!==JSON.stringify(snapshot.refs||[]))return old
+      return {...old,...(kind==='image'?{mask:null}:{}),[key]:[]}
+    })
   }
   function recall(event,item){
     if(flowMode||busyRef.current||event.shiftKey||event.ctrlKey||event.metaKey||
@@ -1381,33 +1421,43 @@ function Studio({desktop,hostCatalog}) {
     setMessage({text:different?'已回填文案和参考图，生成来源未切换，请核对。':'已回填节点内容，可编辑后生成新节点。'})
   }
   const channelPending=!!document?.backgroundRuns?.length
+  const channelRunIds=(document?.backgroundRuns||[]).join(',')
   useEffect(()=>{
-    if(!channelPending||busy)return
+    if(!channelRunIds||busy)return
     let stopped=false,timer
     const owner=document.projectKey
     const poll=async()=>{
       try{
         const snapshot=docRef.current
+        const known=(snapshot?.backgroundRuns||[]).slice()
         const next=await studioRequest('',undefined,{signal:timeoutSignal(10000)},owner)
         if(stopped||busyRef.current||docRef.current?.projectKey!==owner)return
         if(snapshot!==docRef.current){timer=setTimeout(poll,650);return}
+        const left=next.backgroundRuns||[]
+        const finished=known.filter(id=>!left.includes(id))
         updateDocument(next)
-        if(!next.backgroundRuns?.length){
-          const step=[...next.nodeRuns].reverse().find(s=>document.backgroundRuns.includes(s.runId)&&s.execution)
-          if(next.runs.some(r=>document.backgroundRuns.includes(r.id)&&!r.targetNodeId)){
-            setMessage({text:'本次运行已记录。在运行记录中查看各分支、查询进度或手动取件。'})
-            return
-          }
-          const ok=step?.status==='completed'
-          setMessage({text:ok?'生成完成，已保存到素材库':'请查看节点状态及运行记录，未自动重新提交。',error:!ok&&step?.status==='failed'})
-          return
+        if(finished.length){
+          const steps=next.nodeRuns.filter(s=>finished.includes(s.runId)&&s.execution)
+          const flows=next.runs.filter(r=>finished.includes(r.id)&&!r.targetNodeId)
+          const complete=s=>s.status==='completed'&&Boolean(s.outputs&&(s.outputs.images?.length||s.outputs.image||s.outputs.video||s.outputs.audio))
+          const ok=steps.length>0&&steps.every(complete)
+          const bad=steps.filter(s=>!complete(s))
+          setMessage({
+            text:flows.length?'本次运行已记录。在运行记录中查看各分支、查询进度或手动取件。'
+              :steps.length?(ok?'生成完成，已保存到素材库'
+                :bad.length?bad.length+' 个任务未确认完成，请查看节点状态及运行记录，未自动重新提交。'
+                :'请查看节点状态及运行记录，未自动重新提交。')
+              :'请查看节点状态及运行记录，未自动重新提交。',
+            error:!flows.length&&steps.length?!ok:false,
+          })
         }
+        if(!left.length)return
       }catch{if(!stopped)setMessage({text:'暂时无法读取进度，正在重新连接。请勿重复提交。',error:true})}
       if(!stopped)timer=setTimeout(poll,1400)
     }
     timer=setTimeout(poll,650)
     return ()=>{stopped=true;clearTimeout(timer)}
-  },[channelPending,busy,document?.projectKey])
+  },[channelRunIds,busy,document?.projectKey])
   const jobs=useMemo(()=>nodeJobs(document,starting),[document,starting])
   const graph = history?.present
   const versions = document?.assetVersions ?? []
@@ -1661,9 +1711,9 @@ function Studio({desktop,hostCatalog}) {
 
       {Boolean(selection.nodes.size||selection.edges.size)&&<Tool name="trash" label="从画布移除选中项" onClick={remove} disabled={busy}/>}
     </div>}
-    {(!flowMode&&(message.error||running||busy||message.text!=='本地项目已打开'&&message.text!=='等待用户确认'))&&
-      <div role="status" className={'notice '+(message.error?'warn':'')}>{running?'本地订阅作图中 · 请勿重复提交':busy?'正在处理…':message.text}
-        {!running&&!busy&&<Tool name="close" label="关闭提示" onClick={()=>setMessage({text:'本地项目已打开'})}/>}</div>}
+    {(!flowMode&&(message.error||activeLocal.length||busy||message.text!=='本地项目已打开'&&message.text!=='等待用户确认'))&&
+      <div role="status" className={'notice '+(message.error?'warn':'')}>{activeLocal.length?'本地订阅作图中 · '+activeLocal.length+' 单 · 可继续创作下一单':busy?'正在处理…':message.text}
+        {!activeLocal.length&&!busy&&<Tool name="close" label="关闭提示" onClick={()=>setMessage({text:'本地项目已打开'})}/>}</div>}
 
     <header className="toolbar" hidden={!flowMode}>
       <div className="flow-actions">
