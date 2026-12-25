@@ -4,7 +4,7 @@
 
 **[下载安装包 · v0.8.0](https://github.com/speruu/dsb-canvas/releases/download/v0.8.0/dsb-canvas-0.8.0.tgz)**　·　[版本说明与校验文件](https://github.com/speruu/dsb-canvas/releases/tag/v0.8.0)　·　[English](README.en.md)　·　[开发进度](ROADMAP.md)
 
-**1.1.1 源码**（公开 Release 另行发布）　画布底部每次提交独立确认，受理后就能改文案或换参考再提交；渠道按既有并发上限运行，超出的排队，本地订阅串行排队；中断后先核对已有记录再续，避免重复提交。1.1.0 的创作起点多路模板、简报与统一风格、节点查找追溯上游、本机网页预览一并保留。DS Bot 包在本仓库专属树构建，产物在 `dist/`；最近可安装的预览包仍是 [v1.0.0-alpha.1](https://github.com/speruu/dsb-canvas/releases/tag/v1.0.0-alpha.1)。
+**1.1.2 源码**（公开 Release 另行发布）　画布底部每次提交独立确认，受理后就能改文案或换参考再提交；渠道按既有并发上限运行，超出的排队，本地订阅串行排队；中断后先核对已有记录再续，避免重复提交。4K 图片请求的等待上限由 3 分钟改为 5 分钟；遇到 502 先核对账单与运行记录，不自动重发。1.1.0 的创作起点多路模板、简报与统一风格、节点查找追溯上游、本机网页预览一并保留。DS Bot 包在本仓库专属树构建，产物在 `dist/`；最近可安装的预览包仍是 [v1.0.0-alpha.1](https://github.com/speruu/dsb-canvas/releases/tag/v1.0.0-alpha.1)。
 
 **0.9.0 源码更新**　框选商品图，共用一份文案逐张生成，或选多张参考合成一张。素材库按导入、生成和收藏分类。画布和工作流支持跨项目复制。图片、视频和音频可按渠道配置 24 种接口模板。[操作与接入说明](docs/phase-b.md) · [版本记录](docs/release.md) · [本地订阅](docs/image-adapters.md)
 

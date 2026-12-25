@@ -281,6 +281,8 @@ export function createGeneration(store, adapter, withSubmitSlot = createSubmissi
         await patchStep(runId, step.id, next => {
           next.execution.phase = 'submission_unknown'
           if([400,401,403,404,413,422,429,502,503,504].includes(error?.status))next.execution.responseStatus=error.status
+          // 502 只放行网关自报的两个固定原因，不透传上游原文。
+          if(error?.status===502&&['gateway','timeout'].includes(error?.responseReason))next.execution.responseReason=error.responseReason
         })
         return
       }

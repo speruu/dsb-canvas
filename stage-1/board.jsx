@@ -133,7 +133,7 @@ function NodeProgress({job}) {
   },[job.live])
   const elapsed=Math.max(0,Math.floor((now-job.start)/1000))
   return <div className={'node-job '+(job.live?'working':job.tone||'')} data-phase={job.phase}>
-    <div><span>{job.label}</span>{job.live&&<time>{Math.floor(elapsed/60)}:{String(elapsed%60).padStart(2,'0')}</time>}</div>
+    <div><span title={job.label}>{job.label}</span>{job.live&&<time>{Math.floor(elapsed/60)}:{String(elapsed%60).padStart(2,'0')}</time>}</div>
     {job.live&&<div className="job-track" role="progressbar" aria-label={job.label}><i/></div>}
   </div>
 }
@@ -149,7 +149,11 @@ function nodeJobs(doc,starting){
     const phase=step.displayPhase||step.execution.phase
     const live=['submitting','local_queued','local_running'].includes(phase)||
       (['queued','waiting'].includes(phase)&&doc.backgroundRuns?.includes(run.id))
-    const label=({submitting:'生成中',local_queued:'本地排队中',local_running:'本地生成中',remote_pending:'等待取件 · 查看运行记录',
+    const unknown502=phase==='submission_unknown'&&step.execution.responseStatus===502
+    const reason=step.execution.responseReason
+    const label=unknown502
+      ? (reason==='gateway'?'渠道 502 · 核对账单勿重发':reason==='timeout'?'502 超时 · 核对账单勿重发':'502 异常 · 核对账单勿重发')
+      : ({submitting:'生成中',local_queued:'本地排队中',local_running:'本地生成中',remote_pending:'等待取件 · 查看运行记录',
       progress_unavailable:'进度暂不可查',ready:'可取件',completed:'已完成',
       submission_unknown:'结果待核对 · 请勿重复提交',local_unknown:'请核对订阅记录',download_error:'取件失败 · 查看运行记录'})[phase]||phases[phase]||'请查看运行记录'
     jobs.set(step.nodeId,{phase,label,live,start:Date.parse(step.execution.submittedAt||run.createdAt)||Date.now(),
@@ -310,7 +314,11 @@ function RunHistory({ document, busy, act }) {
           return <div key={step.id} className="step" data-step-phase={displayPhase}>
             <small>{isNarration(node)&&execution?'渠道配音':liveTitle(node?.title ?? '节点', node?.kind, Boolean(execution))} ·
               {execution && ` ${execution.model} ·`}{' '}
-              {displayPhase==='submission_unknown'&&execution?.responseStatus&&<span>{execution.responseStatus} · {({400:'请核对参数和协议',401:'请检查鉴权',403:'请检查模型权限',404:'请核对路径和模型 ID',413:'请缩小参考素材',422:'请核对输入格式',429:'请求受限，请查看额度与频率',502:'未取得有效响应',503:'服务暂不可用',504:'响应超时'})[execution.responseStatus]} · </span>}
+              {displayPhase==='submission_unknown'&&execution?.responseStatus&&<span>{execution.responseStatus} · {execution.responseStatus===502
+                ?(execution.responseReason==='gateway'?'渠道返回 502 · 请核对账单，勿重发'
+                  :execution.responseReason==='timeout'?'等待超时 · 请核对账单，勿重发'
+                  :'502 响应异常 · 请核对账单，勿重发')
+                :({400:'请核对参数和协议',401:'请检查鉴权',403:'请检查模型权限',404:'请核对路径和模型 ID',413:'请缩小参考素材',422:'请核对输入格式',429:'请求受限，请查看额度与频率',503:'服务暂不可用',504:'响应超时'})[execution.responseStatus]} · </span>}
               {displayPhase === 'download_error' && !execution.hasRemote ? '产物未保存，远端没有可续取任务' : phases[displayPhase]}{execution?.expected > 1 && step.outputs?.images?.length > 0 && ' · 已保存 ' + step.outputs.images.length + '/' + execution.expected}
               {step.simulated && ' · 语音模拟'}</small>
             {item.canResume && execution?.hasRemote && manualPhases.includes(displayPhase) && <>

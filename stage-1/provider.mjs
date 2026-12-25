@@ -11,6 +11,23 @@ const jsonLimit = 1024 * 1024
 const imageJsonLimit = 32 * 1024 * 1024
 const idPattern = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$/
 
+// 502 细分原因：gateway=上游非 OK，timeout=本地等待超时（含读正文）。
+function failureWith(status, message, responseReason) {
+  const error = failure(status, message)
+  error.responseReason = responseReason
+  return error
+}
+function timedOut(error) {
+  const codes = new Set(['UND_ERR_HEADERS_TIMEOUT', 'UND_ERR_BODY_TIMEOUT', 'UND_ERR_CONNECT_TIMEOUT', 'ETIMEDOUT'])
+  // 只认超时类型、信号名与明确错误码；不按 message 文本猜测。
+  return error?.name === 'TimeoutError' || error?.name === 'AbortError'
+    || codes.has(error?.code) || codes.has(error?.cause?.code) || codes.has(error?.errno)
+}
+// 4K 图片单次提交等待更久，其它尺寸与原行为一致。
+const is4KImage = (...values) => values.some(value => typeof value === 'string'
+  && (value.toLowerCase() === '4k' || value === '4096x4096'))
+const imageTimeout = (tier, size) => is4KImage(tier, size) ? 300_000 : 180_000
+
 function checkId(value) {
   if (typeof value !== 'string' || !idPattern.test(value)) throw failure(502, '上游未返回有效任务标识')
   return value
@@ -115,21 +132,39 @@ export function createProvider({
       else throw failure(400,'鉴权方式无效')
     }
     if (body !== undefined && !(body instanceof FormData)) headers['content-type'] = 'application/json'
-    return fetchImpl(url, {
-      method: body === undefined ? 'GET' : 'POST',
-      headers,
-      body: body instanceof FormData ? body : JSON.stringify(body),
-      redirect: 'error',
-      signal: AbortSignal.timeout(timeout),
-    })
+    let response
+    try {
+      response = await fetchImpl(url, {
+        method: body === undefined ? 'GET' : 'POST',
+        headers,
+        body: body instanceof FormData ? body : JSON.stringify(body),
+        redirect: 'error',
+        signal: AbortSignal.timeout(timeout),
+      })
+    } catch (error) {
+      // 本地等待超时（含连接/首包/读正文）：明确标记，便于区分「上游拒绝」与「等太久」。
+      if (timedOut(error)) throw failureWith(502, '上游响应超时', 'timeout')
+      throw error
+    }
+    return response
   }
   async function data(response, limit = jsonLimit) {
     if (!response.ok) {
       await response.body?.cancel().catch(() => {})
+      // 只有真正的网关 502 才附原因；401/429 等保留原状态码，便于上层识别。
+      if (response.status === 502) throw failureWith(502, '上游请求未获成功响应', 'gateway')
       throw failure(response.status, '上游请求未获成功响应')
     }
+    let bytes
     try {
-      const value = JSON.parse((await boundedBytes(response, limit)).toString('utf8'))
+      bytes = await boundedBytes(response, limit)
+    } catch (error) {
+      if (timedOut(error)) throw failureWith(502, '上游响应超时', 'timeout')
+      // 读正文的非超时异常不透传，按原来的通用 502 处理。
+      throw failure(502, '上游响应结构无法确认')
+    }
+    try {
+      const value = JSON.parse(bytes.toString('utf8'))
       if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('format')
       return value
     } catch {
@@ -217,7 +252,7 @@ export function createProvider({
         if(mask)validateMask(references[0].bytes,mask)
         if(recipe.type==='parts'&&(!/^[\w.-]+$/.test(model)||recipe.path.startsWith('v1beta/')&&endpoint('').pathname!=='/v1/'))throw failure(400,'原生模型路径无效')
         const {path,body}=imageRequest(recipe,{model,prompt,size,tier,quality,references,mask})
-        const result=await data(await request(path,{body,timeout:180000,auth:recipe.auth}),90*1024*1024)
+        const result=await data(await request(path,{body,timeout:imageTimeout(tier,size),auth:recipe.auth}),90*1024*1024)
         if(recipe.type==='pictureTask'&&!result.data?.[0]&&!result.content?.image_url)
           return {taskId:checkId(result.id??result.task_id),indexes:[0],pending:true}
         return singleImage(extractImage(result),recipe.type==='array')
@@ -241,7 +276,7 @@ export function createProvider({
             new Blob([bytes],{type:mediaType}),'input-'+i+'.'+mediaType.slice(6)))
           if(mask)body.append('mask',new Blob([mask],{type:'image/png'}),'mask.png')
         }
-        return singleImage(await data(await request('images/edits',{body,timeout:180000}),chosen.edit.inlinePng?90*1024*1024:imageJsonLimit))
+        return singleImage(await data(await request('images/edits',{body,timeout:imageTimeout(tier,size)}),chosen.edit.inlinePng?90*1024*1024:imageJsonLimit))
       }
       if(chosen.field){
         if(!prompt?.trim()||references.some(r=>!Buffer.isBuffer(r.bytes)||!r.bytes.length||
@@ -251,7 +286,7 @@ export function createProvider({
         const body={model,prompt,size,...(chosen.field.array?{n:1}:{response_format:'b64_json'}),...unmarkedOutput}
         if(images.length)body.image=!chosen.field.array&&images.length===1?images[0]:images
         if(Buffer.byteLength(JSON.stringify(body))>(chosen.field.array?10:32)*1024*1024)throw failure(413,'参考图编码后超过请求上限')
-        const result=await data(await request('images/generations',{body,timeout:180000}),imageJsonLimit)
+        const result=await data(await request('images/generations',{body,timeout:imageTimeout(tier,size)}),imageJsonLimit)
         return singleImage(result,chosen.field.array)
       }
       if(chosen.native){
@@ -260,7 +295,7 @@ export function createProvider({
           throw failure(400,'原生图片请求参数无效')
         const parts=[{text:cleanVisualPrompt(prompt)},...references.map(r=>({inlineData:{mimeType:r.mediaType,data:r.bytes.toString('base64')}}))]
         const body={contents:[{role:'user',parts}],generationConfig:{responseModalities:['IMAGE'],...(aspectRatio?{imageConfig:{aspectRatio}}:{})}}
-        const result=await data(await request('/v1beta/models/'+encodeURIComponent(model)+':generateContent',{body,timeout:180_000}),imageJsonLimit)
+        const result=await data(await request('/v1beta/models/'+encodeURIComponent(model)+':generateContent',{body,timeout:imageTimeout(tier,size)}),imageJsonLimit)
         const images=result.candidates?.[0]?.content?.parts?.filter(p=>p.inlineData&&!p.thought)
         const part=images?.[0]?.inlineData
         if(images?.length!==1||typeof part?.data!=='string')throw failure(502,'没有取得单张图片')
@@ -275,7 +310,7 @@ export function createProvider({
       if(references.length>1)throw failure(400,'当前图片协议不支持多张参考图')
       if(chosen.edit?.inlinePng){
         const body={model,prompt:cleanVisualPrompt(prompt),size,n:1,...inline}
-        return singleImage(await data(await request(channel.imagePath,{body,timeout:180000}),90*1024*1024))
+        return singleImage(await data(await request(channel.imagePath,{body,timeout:imageTimeout(tier,size)}),90*1024*1024))
       }
       const taskContent = channel.imageFormat === 'task-content'
       if (reference && !taskContent) throw failure(400, '当前图片协议未开放参考图')
@@ -283,7 +318,7 @@ export function createProvider({
       if (taskContent) Object.assign(body, { output_format: 'png', response_format: 'url' })
       if (reference) body.input_references = [{ type: 'image_url',
         image_url: { url: `data:${reference.mediaType};base64,${reference.bytes.toString('base64')}` } }]
-      const response = await data(await request(channel.imagePath, { body, timeout: 180_000 }), taskContent ? jsonLimit : imageJsonLimit)
+      const response = await data(await request(channel.imagePath, { body, timeout: imageTimeout(tier,size) }), taskContent ? jsonLimit : imageJsonLimit)
       if (!Array.isArray(response.data) || response.data.length < 1 || response.data.length > count) throw failure(502, '图片产物数量无法确认')
       if (!taskContent) {
         // 普通图片接口可能不返回可续取的任务编号。链接与编码仅在本次请求内使用。
