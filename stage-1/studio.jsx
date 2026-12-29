@@ -1,4 +1,5 @@
-import {AssetGrid,referenceCopy} from './asset-grid.jsx'
+import {referenceCopy} from './asset-grid.jsx'
+import {RefPicker} from './ref-picker.jsx'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { MaskEditor } from './mask-editor.jsx'
 import { charges } from './media-library.mjs'
@@ -350,12 +351,11 @@ export function QuickDock({attachRef,preview,generating,tools,field,project,requ
       {ideas[kind].map(([name,body])=><button key={name} disabled={disabled||prompt.length+body.length+1>4000} onClick={()=>{
         setPrompt([prompt.trim(),body].filter(Boolean).join('\n'));toggleIdeas(false);text.current?.focus()
       }}><b>{name}</b><small>{body}</small></button>)}</section>}
-    {menu&&max>0&&<div className="ref-menu"><div><strong>选择参考图 · 最多 {max} 张</strong><Tool name="close" label="关闭参考面板" onClick={()=>pick(false)}/></div>
-      <button onClick={()=>files.current.click()} disabled={reading}>从电脑上传</button>
-      {selected && usable.includes(selected)&&!refs.includes(selected.id)&&<button onClick={()=>attach([selected])}>使用画布选中图片</button>}
-      <AssetGrid project={project.project.id} items={usable} url={url} label={label} preview={preview} apply={attach} picker used={refs} limit={max} disabled={disabled}/>
-      <small>支持粘贴或拖入图片，超过 7 MiB 可制作参考副本</small>
-    </div>}
+    {menu&&max>0&&<RefPicker project={project.project.id} items={usable} used={refs} limit={max} url={url} label={label} preview={preview}
+      frameLabel={frameLabel} disabled={disabled||reading}
+      onUpload={()=>files.current?.click()} onFiles={list=>void upload(list)}
+      quickAdd={selected&&usable.includes(selected)&&!refs.includes(selected.id)?{label:'使用画布选中图片',apply:()=>attach([selected])}:null}
+      onClose={()=>pick(false)} onApply={items=>attach(items)}/>}
     <input ref={files} hidden type="file" multiple={max>1} accept="image/png,image/jpeg,image/webp" aria-label="选择多张参考图" onChange={e=>{void upload(Array.from(e.target.files));e.target.value=''}}/>
     <footer>
       {local?<><select aria-label="目标画幅" value={ratio} onChange={e=>setRatio(e.target.value)} disabled={disabled}>

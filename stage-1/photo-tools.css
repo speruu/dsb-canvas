@@ -1,0 +1,157 @@
+/* 扩图 / 洗图工具弹窗。类名前缀 pt-，随组件自带，不依赖外部样式表。 */
+
+dialog.pt {
+  width: min(1180px, 96vw);
+  height: min(92vh, 900px);
+  max-width: 98vw;
+  max-height: 96vh;
+  padding: 0;
+  border: 1px solid #e6e4f2;
+  border-radius: 18px;
+  color: #24232f;
+  background: #fff;
+  box-shadow: 0 24px 80px rgba(24, 20, 60, 0.28);
+  overflow: hidden;
+}
+dialog.pt::backdrop { background: rgba(20, 18, 38, 0.42); backdrop-filter: blur(2px); }
+
+.pt-shell { display: flex; flex-direction: column; height: 100%; min-height: 0; }
+
+.pt-head {
+  display: flex; align-items: center; gap: 10px;
+  padding: 10px 14px; border-bottom: 1px solid #eeecf6; flex: none;
+}
+.pt-head h2 { margin: 0; font-size: 15px; font-weight: 650; }
+.pt-head .pt-count { font-size: 12px; color: #7c7a90; }
+.pt-head .pt-x { margin-left: auto; }
+
+.pt-body { display: grid; grid-template-columns: minmax(0, 1fr) 336px; flex: 1; min-height: 0; }
+
+.pt-view { display: flex; flex-direction: column; min-width: 0; background: #f7f6fb; }
+.pt-stage {
+  position: relative; flex: 1; min-height: 0;
+  display: grid; place-items: center; padding: 14px; overflow: hidden;
+}
+.pt-canvas { position: relative; display: block; max-width: 100%; max-height: 100%; }
+.pt-canvas canvas { display: block; border-radius: 6px; }
+.pt-canvas .pt-mask { position: absolute; inset: 0; cursor: crosshair; touch-action: none; }
+.pt-canvas .pt-mask[data-tool="erase"] { cursor: cell; }
+.pt-viewfoot { flex: none; display: flex; align-items: center; gap: 6px 10px; flex-wrap: wrap; row-gap: 2px; min-height: 32px; padding: 6px 14px; border-top: 1px solid #eeecf6; background: #fff; font-size: 12px; color: #6d6a80; }
+.pt-viewfoot b { color: #35324a; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.pt-viewfoot span { white-space: nowrap; }
+
+.pt-panel { border-left: 1px solid #eeecf6; overflow: auto; padding: 12px 14px 18px; display: grid; gap: 12px; align-content: start; }
+.pt-panel::-webkit-scrollbar { width: 8px; }
+.pt-panel::-webkit-scrollbar-thumb { background: #dcd8ec; border-radius: 8px; }
+
+.pt-sec { display: grid; gap: 7px; }
+.pt-sec > .pt-label { font-size: 12px; font-weight: 600; color: #4c4964; }
+.pt-hint { font-size: 11.5px; color: #8b88a0; line-height: 1.55; }
+.pt-warn { font-size: 12px; color: #a8502f; background: #fff4ef; border: 1px solid #f6ddd2; border-radius: 8px; padding: 6px 8px; }
+
+.pt-tabs { display: inline-flex; gap: 3px; padding: 3px; background: #f2f0fa; border-radius: 9px; }
+.pt-tabs button { border: 0; background: transparent; padding: 6px 12px; border-radius: 7px; font: inherit; font-size: 12.5px; color: #5f5c76; cursor: pointer; }
+.pt-tabs button[aria-pressed="true"] { background: #fff; color: var(--indigo, #5954df); font-weight: 600; box-shadow: 0 1px 2px rgba(40, 34, 95, 0.12); }
+
+.pt-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.pt-chip {
+  position: relative; width: 54px; height: 54px; border-radius: 9px; overflow: hidden;
+  border: 2px solid transparent; background: #f1eefb; cursor: pointer; padding: 0;
+}
+.pt-chip img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.pt-chip[aria-pressed="true"] { border-color: var(--indigo, #5954df); }
+.pt-chip span { position: absolute; left: 3px; right: 3px; bottom: 2px; font-size: 9px; color: #fff; text-shadow: 0 1px 2px rgba(0,0,0,.6); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.pt-row { display: flex; align-items: center; gap: 8px; }
+.pt-grid4 { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; }
+.pt-num { display: grid; gap: 3px; font-size: 11px; color: #74718a; }
+.pt-num input { width: 100%; min-width: 0; }
+input[type="number"].pt-in, select.pt-in, input[type="text"].pt-in, textarea.pt-in, .pt-row input[type="text"] {
+  border: 1px solid #e3e0ef; border-radius: 8px; padding: 6px 8px; font: inherit; font-size: 12.5px; color: #2c2a3a; background: #fff; min-width: 0;
+}
+textarea.pt-in { width: 100%; resize: vertical; line-height: 1.6; }
+select.pt-in { max-width: 100%; }
+input[type="range"].pt-range { width: 100%; accent-color: var(--indigo, #5954df); }
+
+.pt-seg { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px; }
+.pt-choices { display: flex; flex-wrap: wrap; gap: 5px; }
+.pt-choices button {
+  border: 1px solid #e3e0ef; background: #fff; border-radius: 8px; padding: 6px 9px;
+  font: inherit; font-size: 12px; color: #55526b; cursor: pointer;
+}
+.pt-choices button:hover { border-color: #d3cdf2; color: var(--indigo, #5954df); }
+.pt-choices button[aria-pressed="true"] { border-color: #c9c3f2; background: #f1efff; color: var(--indigo, #5954df); font-weight: 600; }
+.pt-seg button {
+  border: 1px solid #e3e0ef; background: #fff; border-radius: 8px; padding: 6px 4px;
+  font: inherit; font-size: 12px; color: #55526b; cursor: pointer;
+}
+.pt-seg button[aria-pressed="true"] { border-color: #c9c3f2; background: #f1efff; color: var(--indigo, #5954df); font-weight: 600; }
+
+.pt-tools { display: flex; gap: 5px; flex-wrap: wrap; }
+.pt-tools button, .pt-btn {
+  border: 1px solid #e3e0ef; background: #fff; border-radius: 8px; padding: 6px 10px;
+  font: inherit; font-size: 12px; color: #4d4a63; cursor: pointer;
+}
+.pt-tools button[aria-pressed="true"] { border-color: #c9c3f2; background: #f1efff; color: var(--indigo, #5954df); }
+.pt-tools button:disabled, .pt-btn:disabled { opacity: .55; cursor: not-allowed; }
+
+.pt-checks { display: flex; flex-wrap: wrap; gap: 10px; font-size: 12px; color: #4d4a63; }
+.pt-checks label { display: inline-flex; align-items: center; gap: 4px; }
+.pt-checks[data-disabled="true"] { opacity: .5; }
+.pt-checks[data-disabled="true"] label { cursor: not-allowed; }
+
+.pt-details { border: 1px solid #eeecf6; border-radius: 10px; padding: 8px 10px; }
+.pt-details > summary { cursor: pointer; font-size: 12px; font-weight: 600; color: #4c4964; list-style: none; }
+.pt-details > summary::-webkit-details-marker { display: none; }
+.pt-details > summary::before { content: '▸ '; color: #9c98b0; }
+.pt-details[open] > summary::before { content: '▾ '; }
+.pt-details > div { display: grid; gap: 8px; padding-top: 8px; }
+
+.pt-recipes { display: grid; gap: 5px; }
+.pt-recipe { display: flex; align-items: center; gap: 6px; font-size: 12px; }
+.pt-recipe span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pt-recipe button { padding: 3px 7px; font-size: 11px; }
+
+.pt-foot {
+  flex: none; display: flex; align-items: center; gap: 10px;
+  padding: 10px 14px; border-top: 1px solid #eeecf6; background: #fff;
+}
+.pt-foot .pt-send { flex: 1; min-width: 0; font-size: 12px; color: #6d6a80; line-height: 1.5; }
+.pt-foot .pt-send b { color: #35324a; }
+.pt-error { color: #a8502f; font-size: 12px; }
+.pt-submit {
+  border: 0; border-radius: 10px; padding: 9px 18px; font: inherit; font-size: 13px; font-weight: 600;
+  background: var(--indigo, #5954df); color: #fff; cursor: pointer; min-width: 120px;
+}
+/* 宿主会给 .studio button 统一底色，这里用更高优先级固定主按钮。 */
+.studio dialog.pt button.pt-submit,
+.pt-shell button.pt-submit {
+  border: 0;
+  background: var(--indigo, #5954df);
+  color: #fff;
+  font-weight: 600;
+}
+.studio dialog.pt button.pt-submit:hover:not(:disabled),
+.pt-shell button.pt-submit:hover:not(:disabled) { background: #4b45c7; color: #fff; }
+.studio dialog.pt button.pt-submit:disabled,
+.pt-shell button.pt-submit:disabled { background: #b6b1e6; color: #fff; opacity: 1; }
+.pt-submit:disabled { opacity: .6; cursor: not-allowed; }
+
+@media (max-width: 900px) {
+  dialog.pt { width: 100vw; height: 100vh; max-width: 100vw; max-height: 100vh; border-radius: 0; }
+  .pt-body { grid-template-columns: 1fr; grid-template-rows: minmax(150px, 32vh) minmax(0, 1fr); }
+  .pt-panel { border-left: 0; border-top: 1px solid #eeecf6; padding-bottom: 24px; }
+  .pt-foot { flex-wrap: wrap; }
+  .pt-foot .pt-send { flex: 1 1 100%; }
+  .pt-submit { width: 100%; }
+  .pt-head .pt-count { display: none; }
+  .pt-grid4 { grid-template-columns: repeat(2, 1fr); }
+  .pt-choices button { padding: 7px 10px; }
+}
+
+@media (max-height: 640px) and (min-width: 901px) {
+  .pt-body { grid-template-columns: minmax(0, 1fr) 336px; grid-template-rows: none; }
+  .pt-head { padding: 6px 12px; }
+  .pt-viewfoot { padding: 5px 12px; }
+  .pt-foot { padding: 7px 12px; }
+}

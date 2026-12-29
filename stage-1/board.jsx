@@ -17,6 +17,8 @@ import { Icon, Tool, Preview, Start, QuickDock, ProjectMenu } from './studio.jsx
 import { CreativeHub, NodeFinder } from './creative-hub.jsx'
 import { buildKit } from './creative-kits.mjs'
 import { ChannelPanel } from './settings.jsx'
+import { PhotoTools, PhotoCompareDialog, preparePhoto } from './photo-bridge.jsx'
+import { findPhotoRecord, loadRecords, normalizeOpts, promptFor, rememberPhotoBatch } from './photo-bridge.mjs'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import {
   Background, ControlButton, Controls, getViewportForBounds, Handle, Position, ReactFlow, ReactFlowProvider, SelectionMode,
@@ -200,9 +202,11 @@ function CanvasNode({ data, selected }) {
         : <div key={version.id} className="nodrag nowheel">
         {data.quick?<>{version.kind==='image'&&<div className="reuse-image" title="点击回填文案与参考图"><Media version={version} projectKey={data.projectKey}/></div>}
           <div className="photo-actions"><button className="card-output" onClick={()=>data.showPreview(version)}>
-          {version.kind!=='image'&&<Media version={version} projectKey={data.projectKey}/>}<span>预览与导出</span></button>{editButton(version)}</div></>:<button type="button" onClick={() => open(opened === version.id ? null : version.id)}>
+          {version.kind!=='image'&&<Media version={version} projectKey={data.projectKey}/>}<span>预览与导出</span></button>{editButton(version)}</div>
+          {data.photo&&version.kind==='image'&&<button type="button" className="compare-photo nodrag" title="对比原图并合成保存" onClick={event=>{event.stopPropagation();data.openPhotoCompare(data.id,version)}}>对比并保存</button>}</>:<button type="button" onClick={() => open(opened === version.id ? null : version.id)}>
           {version.kind === 'video' ? '预览视频' : version.kind === 'audio' ? '预览语音' : `预览图片 ${index + 1}`} · v{data.results.seq}
         </button>}
+        {data.photo&&version.kind==='image'&&!data.quick&&<button type="button" className="compare-photo nodrag" title="对比原图并合成保存" onClick={event=>{event.stopPropagation();data.openPhotoCompare(data.id,version)}}>对比并保存</button>}
         {opened === version.id && <Media version={version} projectKey={data.projectKey} />}
       </div>)}
   </article>
@@ -857,7 +861,7 @@ function Studio({desktop,hostCatalog}) {
   function keys(event) {
     if(event.key==='Escape'){setWireMenu(null);if(!hubBusy){setHub(false);setFinder(false)}}
     if(batch||event.defaultPrevented||event.isComposing)return
-    if (hub || finder || movie || sheets || photo || confirmation || preview || settings || approval || clearPending || busyRef.current || event.target.closest('input, textarea, select, [contenteditable=true]')) return
+    if (hub || finder || movie || sheets || photo || photoTools || photoCompare || confirmation || preview || settings || approval || clearPending || busyRef.current || event.target.closest('input, textarea, select, [contenteditable=true]')) return
     if(!flowMode&&event.shiftKey&&!event.ctrlKey&&!event.altKey&&!event.metaKey&&
       (event.code==='Digit1'||event.code==='Digit2')&&!dragRef.current.size){
       event.preventDefault()
@@ -1044,7 +1048,7 @@ function Studio({desktop,hostCatalog}) {
   function generate() {
     const plan=approval
     void task(async () => {
-      if ((plan.quick?plan.before:plan.graph) !== historyRef.current.present) throw new Error('图已经改变，请取消后重新确认')
+      if (((plan.quick||plan.photo)?plan.before:plan.graph) !== historyRef.current.present) throw new Error('图已经改变，请取消后重新确认')
       const ids=plan.targetId?[plan.targetId].flat():expandBatches(plan.graph).nodes.filter(billable).map(n=>n.id)
       const start=Date.now()
       closeDialog()
@@ -1052,6 +1056,14 @@ function Studio({desktop,hostCatalog}) {
         if(!commit(plan.graph))return
         revealNodes.current=plan.ids.add(plan.targetId)
         choose({nodes:new Set([plan.targetId]),edges:new Set()})
+      }else if(plan.photo){
+        // 与 quick 一致：确认后才并入画布。整批记录先落本地，失败则明确提示并停止付费提交。
+        if(!rememberPhotoBatch(docRef.current.project.id,plan.records||[]))
+          throw new Error('本地存储空间不足，扩图/洗图记录未能保存，已停止提交；请先导出或清理旧项目后重试')
+        if(!commit(plan.graph))return
+        const targetIds=[...plan.ids]
+        revealNodes.current=new Set(targetIds)
+        choose({nodes:new Set(targetIds),edges:new Set()})
       }
       const projectKey=docRef.current?.projectKey
       const kind=plan.quick?plan.graph.nodes.find(n=>n.id===plan.targetId)?.kind:null
@@ -1063,7 +1075,7 @@ function Studio({desktop,hostCatalog}) {
         setWatchingRun(plan.id)
         const receipt = await request('/confirm', {
           revisionId:result.graph.headRevisionId,operationId:plan.id,targetNodeId:plan.targetId,
-          configurationId:plan.configurationId,allowSimulation:!plan.quick&&!plan.pins,background:true,pins:plan.pins,
+          configurationId:plan.configurationId,allowSimulation:!plan.quick&&!plan.pins&&!plan.photo,background:true,pins:plan.pins,
         })
         if(projectKey&&docRef.current?.projectKey!==projectKey)return
         updateDocument(receipt.document)
@@ -1153,6 +1165,8 @@ function Studio({desktop,hostCatalog}) {
   const setPrompt=(value,tab=mode)=>setDrafts(old=>({...old,[tab]:value}))
   const [settings,showSettings]=useState(null)
   const [preview,showPreview]=useState(null)
+  const [photoTools,setPhotoTools]=useState(null)
+  const [photoCompare,setPhotoCompare]=useState(null)
   const [subscription,setSubscription]=useState({checking:true})
   const [confirmation,setConfirmation]=useState(null)
   const pendingRef=useRef(Boolean(confirmation||approval))
@@ -1245,6 +1259,110 @@ function Studio({desktop,hostCatalog}) {
     setFlowMode(!flowMode)
     setInspectorOpen(!flowMode&&readInspectorOpen())
     setInspectorView('project')
+  }
+  function photoSourceList(){
+    const seen=new Set(),picked=[]
+    for(const item of imagesOf(selection.nodes)){
+      if(!item.version||seen.has(item.version.id))continue
+      seen.add(item.version.id);picked.push(item.version)
+    }
+    return picked
+  }
+  function openPhotoTools(initial){
+    if(busyRef.current||confirmation||approval)return
+    const sources=photoSourceList()
+    if(!sources.length){setMessage({text:'先在画布选中已生成的图片，再用智能扩图或智能洗图',error:true});return}
+    setPhotoTools({initial,sources,projectId:docRef.current.project.id})
+  }
+  async function uploadPhotoAsset(blob,name){
+    const file=blob instanceof File?blob:new File([blob],name,{type:blob.type||'image/png'})
+    const result=await request('/upload?name='+encodeURIComponent(file.name),undefined,{method:'POST',headers:{'content-type':'application/octet-stream'},body:file})
+    updateDocument(result.document)
+    return result.versionId
+  }
+  async function submitPhoto(payload){
+    const planned=photoTools
+    if(!planned)throw new Error('弹窗已关闭，请重新打开')
+    const sources=(payload?.sources?.length?payload.sources:planned.sources).filter(version=>version&&version.id&&version.sha256)
+    if(!sources.length)throw new Error('请至少选择一张原图')
+    const opts=normalizeOpts(payload?.opts)
+    const styleId=payload?.styleId||null
+    if(styleId&&!docRef.current.assetVersions.some(version=>version.id===styleId&&version.kind==='image'))throw new Error('风格图已不在素材库，请重新选择')
+    const models=docRef.current.generation.models.image||[]
+    const model=models.find(item=>item.id===payload?.params?.modelId)||models[0]
+    if(!model)throw new Error('当前渠道没有可用的图片模型')
+    const params=fitParams('image',model,{...contracts.image.defaults,...(payload?.params||{}),modelId:model.id},true)
+    const issue=contracts.image.validate(params)
+    if(issue)throw new Error(issue)
+    const caps=ability('image',model,docRef.current.generation.standardReferences??docRef.current.generation.imageReferences)
+    const canMask=Boolean(caps?.mask)
+    const refsNeeded=1+(styleId?1:0)
+    if(!Number(caps?.maxRefs))throw new Error('当前图片模型不接受参考图，无法智能扩图或洗图，请换一个支持参考图的模型')
+    if(Number(caps.maxRefs)<refsNeeded)throw new Error('当前模型最多参考 '+caps.maxRefs+' 张，容纳不下原图'+(styleId?'与风格图':''))
+    const abilityIssue=imageProblem(model,params,refsNeeded,canMask && (opts.mode==='expand'||Boolean(opts.mask)))
+    if(abilityIssue)throw new Error(abilityIssue)
+    const prompt=(String(payload?.prompt||'').trim()||promptFor(opts.mode,opts.margins)).slice(0,4000)
+    const projectId=docRef.current.project.id
+    const projectKey=docRef.current.projectKey
+    // 用户手绘的保护蒙版在所有源图间共用，只上传一次；扩图不保存自动蒙版，合成按四边幅覆回。
+    const drawnMaskId=opts.mask?await uploadPhotoAsset(opts.mask,'photo-mask-drawn.png').catch(()=>{
+      throw new Error('保护蒙版没能保存到项目，已阻止提交以免失去保护。请重试，或关闭蒙版后改用其他保护方式')
+    }):null
+    const prepared=[]
+    for(const [index,source] of sources.entries()){
+      let shot
+      try{shot=await preparePhoto(mediaUrl(source,projectKey),{...(payload?.opts||{}),mode:opts.mode,margins:opts.margins,lock:opts.lock,mask:opts.mask})}
+      catch(reason){throw new Error('本地'+(opts.mode==='wash'?'洗图':'扩图')+'处理失败：'+(reason?.message||'请检查图片后重试'))}
+      if(!shot?.image)throw new Error('本地处理未返回图片')
+      const imageId=await uploadPhotoAsset(shot.image,'photo-'+opts.mode+'-'+(index+1)+'.png')
+      let maskId=null,localMaskId=null
+      if(opts.mode==='expand'){
+        // 扩图：自动蒙版仅随请求发送，不写本地记录，finish 也不取它。
+        if(canMask&&shot.mask)maskId=await uploadPhotoAsset(shot.mask,'photo-mask-expand-'+(index+1)+'.png')
+      }else{
+        // 洗图：原尺寸手绘蒙版留作本地保护记录；渠道只发与缩放后成图同尺寸的 shot.mask。
+        localMaskId=drawnMaskId
+        if(opts.mask&&!shot.mask)throw new Error('局部保护蒙版没能生成匹配尺寸的版本，已阻止提交以免失去保护。请重试或换一张原图')
+        if(canMask&&shot.mask)maskId=await uploadPhotoAsset(shot.mask,'photo-mask-wash-'+(index+1)+'.png')
+      }
+      prepared.push({source,imageId,maskId,localMaskId})
+    }
+    const graph=historyRef.current.present
+    const {position}=planNode('image')
+    const nodes=[...graph.nodes]
+    const ids=[]
+    prepared.forEach((item,index)=>{
+      const node=newNode('image',{x:position.x+index*260,y:position.y})
+      node.title=opts.mode==='wash'?'智能洗图':'智能扩图'
+      node.params=fitParams('image',model,{...params},true)
+      const problem=imageProblem(model,node.params,refsNeeded,Boolean(item.maskId))
+      if(problem)throw new Error(problem)
+      node.creation={prompt,reference:{nodeId:null,assetVersionId:item.imageId,label:'原图'},
+        ...(item.maskId?{maskId:item.maskId}:{}),...(styleId?{extraRefs:[styleId]}:{})}
+      nodes.push(node);ids.push(node.id)
+    })
+    const next={...graph,nodes}
+    const records=ids.map((nodeId,index)=>({nodeId,sourceVersionId:prepared[index].source.id,mode:opts.mode,
+      margins:opts.margins,lock:opts.lock,styleId,maskId:prepared[index].maskId,localMaskId:prepared[index].localMaskId}))
+    setPhotoTools(null)
+    // 与 quick 相同：先挂审批，确认后才 commit；取消不留失效节点。
+    setApproval({id:uniqueId(),graph:next,before:graph,ids:new Set(ids),quick:false,photo:true,
+      targetId:ids.length===1?ids[0]:ids,...(ids.length>1?{pins:{}}:{}),records,
+      configurationId:docRef.current.generation.configurationId})
+    return {nodeIds:ids,count:ids.length}
+  }
+  function openPhotoCompare(nodeId,version){
+    if(!version||version.kind!=='image'||!version.sha256)return
+    const record=findPhotoRecord(docRef.current.project.id,nodeId)
+    if(!record){setMessage({text:'这张图没有对应的扩图/洗图记录',error:true});return}
+    const source=docRef.current.assetVersions.find(item=>item.id===record.sourceVersionId)
+    if(!source){setMessage({text:'原图版本已不在项目里，无法对比',error:true});return}
+    setPhotoCompare({record,source,result:version})
+  }
+  async function savePhotoCompare(file){
+    const id=await uploadPhotoAsset(file,'photo-merged.png')
+    if(!add('import',id))throw new Error('已保存到素材库，但未能加入画布')
+    setMessage({text:'合成副本已加入画布，原图保留'})
   }
   function openHub(){ if(busyRef.current)return; setHubError(''); setFinder(false); setHub(true) }
   function openFinder(){ if(busyRef.current)return; setHub(false); setFinder(true) }
@@ -1497,6 +1615,7 @@ function Studio({desktop,hostCatalog}) {
     }
     return results
   }, [document,graph])
+  const photoRecords = useMemo(() => new Map((document ? loadRecords(document.project.id) : []).map(record => [record.nodeId, record])), [document])
   const nodes = useMemo(() => (graph?.nodes ?? []).map(node => {
     // 保留画布测量值，运行状态替换渲染数据时节点仍可见。
     const base = { id: node.id, position: drag.get(node.id) ?? node.position, selected: selection.nodes.has(node.id),
@@ -1511,8 +1630,8 @@ function Studio({desktop,hostCatalog}) {
     return { ...base, type: 'media', parentId: node.parentId ?? undefined,
       data: { ...ports(node,versions),batch:!!node.batchIds,parts:node.batchIds?.map(id=>jobs.get(id)?.label),frames:node.kind==='video'&&node.params.slots===2&&node.params.frameMode!=='multi',quick:!flowMode, showPreview, editPhoto, title: isNarration(node)?'渠道配音':liveTitle(node.title, node.kind, node.kind === 'image' ? imageLive : videoLive), summary,
         id: node.id, kind: node.kind, file, chooseFile: chooseImportFile, busy, projectKey: document?.projectKey,
-        job:jobs.get(node.id),results: cardResults.get(node.id), missing: issue.missing, invalid: Boolean(issue.invalid || issue.missing.length) } }
-  }), [graph, measurements, drag, selection, issues, versions, assetNames, imageLive, videoLive, jobs, cardResults, flow, chooseImportFile, busy, document?.projectKey,flowMode])
+        job:jobs.get(node.id),results: cardResults.get(node.id), photo:photoRecords.get(node.id), openPhotoCompare, missing: issue.missing, invalid: Boolean(issue.invalid || issue.missing.length) } }
+  }), [graph, measurements, drag, selection, issues, versions, assetNames, imageLive, videoLive, jobs, cardResults, photoRecords, openPhotoCompare, flow, chooseImportFile, busy, document?.projectKey,flowMode])
   const edges = useMemo(() => (graph?.edges ?? []).map(edge => ({
     id: edge.id, source: edge.source.nodeId, sourceHandle: edge.source.portId, target: edge.target.nodeId,
     targetHandle: edge.target.portId, selected: selection.edges.has(edge.id), deletable: false,
@@ -1803,6 +1922,8 @@ function Studio({desktop,hostCatalog}) {
           })}>超过 7 MiB · 改用参考副本</button></div>}
         {flowMode&&pickedImages.length>=2&&!drag.size&&<div className="arrange-bar flow-batch"><button className="tidy" disabled={busy} onClick={beginBatch}>批量生图 · {pickedImages.length}</button></div>}
         {!flowMode&&selection.nodes.size>0&&!drag.size&&<ArrangeBar actions={pickedImages.length?<><button className="tidy" disabled={busy} onClick={()=>attachRef.current?.(pickedImages.map(r=>r.version))}>用作参考图</button>
+          <button disabled={busy} onClick={()=>openPhotoTools('expand')}>智能扩图</button>
+          <button disabled={busy} onClick={()=>openPhotoTools('wash')}>智能洗图</button>
           {pickedImages.length>1&&<button disabled={busy} onClick={beginBatch}>批量生图</button>}</>:null} key={[...selection.nodes].join(',')}
           nodes={graph.nodes} selected={selection.nodes} apply={arrange} group={group} ungroup={ungroup} busy={busy}/>}
         {wireMenu&&<div className="wire-menu" style={{left:wireMenu.x,top:wireMenu.y}}>
@@ -1922,6 +2043,16 @@ function Studio({desktop,hostCatalog}) {
       url={v=>mediaUrl(v,document.projectKey)} request={request} commit={sheets=>saveComposition({sheets})} close={()=>showSheets(null)}/>}
     {photo&&<ImageEditor url={mediaUrl(photo,document.projectKey)} label={assetNames.get(photo.assetId)}
       save={saveEdit} close={()=>editPhoto(null)}/>}
+    {photoTools&&<PhotoTools initial={photoTools.initial} sources={photoTools.sources}
+        assets={(document.assetVersions||[]).filter(version=>version.kind==='image'&&version.sha256)}
+        url={version=>mediaUrl(version,document.projectKey)} label={version=>assetNames.get(version.assetId)||''}
+        models={document.generation.models.image||[]} projectId={photoTools.projectId}
+        submit={submitPhoto} close={()=>setPhotoTools(null)}/>}
+    {photoCompare&&<PhotoCompareDialog record={photoCompare.record} source={photoCompare.source} result={photoCompare.result}
+        url={version=>mediaUrl(version,document.projectKey)}
+        maskUrl={photoCompare.record.mode==='wash'&&photoCompare.record.localMaskId
+          ?mediaUrl({id:photoCompare.record.localMaskId},document.projectKey):null}
+        onSave={savePhotoCompare} close={()=>setPhotoCompare(null)}/>}
     {preview&&!photo&&<Preview editPhoto={v=>{showPreview(null);editPhoto(v)}} desktop={desktop} request={request} version={preview} label={assetNames.get(preview.assetId)} url={v=>mediaUrl(v,document.projectKey)} close={()=>showPreview(null)}/>}
     {settings&&<ChannelPanel assets={versions.filter(v=>v.kind==='audio'&&v.sha256&&v.byteLength<=20*1024*1024).map(v=>({id:v.id,label:(assetNames.get(v.assetId)||'音频')+' · v'+v.seq}))} hostCatalog={hostCatalog} tools={tools} field={(k,v)=>patchTool(k,v,document.projectKey)} initialTab={settings} request={request} close={()=>showSettings(null)}
       localStatus={subscription} checkLocal={checkLocal}
@@ -1981,7 +2112,7 @@ function Studio({desktop,hostCatalog}) {
     </ConfirmDialog>}
     {approval && <ConfirmDialog label="确认渠道生成" onCancel={cancelDialog}>
       <strong>确认本次运行</strong>
-      {approval.pins&&<p>仅提交所选节点。复用 {Object.keys(approval.pins).length} 个上游已有结果，上游之后的参数修改不会反映到旧结果。</p>}
+      {approval.pins&&Object.keys(approval.pins).length>0&&<p>仅提交所选节点。复用 {Object.keys(approval.pins).length} 个上游已有结果，上游之后的参数修改不会反映到旧结果。</p>}
       {approval.configurationId!==document.generation.configurationId&&<p role="alert" className="warn">渠道有变化，请取消并重新核对。</p>}
       {canSubmit&&<p>计费渠道 · {document.generation.channelName||'自定义渠道'}</p>}
       <p>最多提交 {canSubmit && !budgetIssue ? paidNodes.length : 0} 个付费节点，每节点仅提交一次。

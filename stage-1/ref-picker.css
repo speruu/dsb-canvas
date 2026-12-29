@@ -1,0 +1,203 @@
+/* 参考图选择器：作用域提到 .studio .rp，压过宿主 button 重置；缩略图优先，窄屏可用。 */
+.rp {
+  position: absolute;
+  left: 0;
+  bottom: calc(100% + 8px);
+  z-index: 30;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: min(560px, 92vw);
+  max-height: min(64vh, 520px);
+  padding: 12px;
+  border: 1px solid var(--line, #e5e4f0);
+  border-radius: 14px;
+  background: #fff;
+  box-shadow: 0 18px 50px #34296526;
+  color: #211f33;
+  font-size: 13px;
+  line-height: 1.45;
+}
+
+.rp * { box-sizing: border-box; }
+
+.rp-head,
+.rp-foot,
+.rp-tools,
+.rp-strip,
+.rp-chip { display: flex; align-items: center; gap: 6px; }
+
+.rp-head { justify-content: space-between; }
+.rp-head strong { font-size: 13.5px; }
+.rp-head small { display: block; margin-top: 1px; font-size: 11.5px; color: #6f6b86; }
+
+.studio .rp button { font: inherit; cursor: pointer; }
+
+/* 关闭 */
+.studio .rp button.rp-icon {
+  width: 26px; height: 26px; padding: 0;
+  border: 1px solid #e3e0f2; border-radius: 8px;
+  background: #fff; color: #5c5872;
+  font-size: 15px; line-height: 1;
+  display: inline-grid; place-items: center;
+}
+.studio .rp button.rp-icon:not(:disabled):hover { color: #4c3ff0; border-color: #cdc9f5; background: #f7f5ff; }
+
+/* 上传虚线框 */
+.studio .rp button.rp-upload {
+  flex: 0 0 auto; min-height: 34px; padding: 6px 11px;
+  border: 1px dashed #b8b1ee; border-radius: 10px;
+  background: #f7f5ff; color: #4c3ff0;
+  font-size: 12.5px; font-weight: 560;
+  display: inline-flex; align-items: center; gap: 2px;
+}
+.studio .rp button.rp-upload:not(:disabled):hover { background: #efecff; border-color: #9d94ea; }
+.studio .rp button.rp-upload:disabled { opacity: .55; cursor: not-allowed; }
+.studio .rp button.rp-upload span { font-weight: 700; }
+
+.rp-search { flex: 1 1 auto; min-width: 0; }
+.studio .rp .rp-search input {
+  width: 100%; min-height: 34px; padding: 6px 10px;
+  border: 1px solid #e3e0f2; border-radius: 10px;
+  background: #fbfaff; color: #211f33;
+  font: inherit; font-size: 12.5px;
+}
+.studio .rp .rp-search input:focus { outline: 2px solid #cdc9f5; outline-offset: 1px; border-color: #b9b2f3; }
+.rp-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+
+/* 筛选：未选浅灰、选中浅紫 */
+.rp-tabs { margin: 0; gap: 4px; flex-wrap: wrap; }
+.studio .rp .rp-tabs button {
+  min-height: 28px; padding: 4px 10px;
+  border: 1px solid transparent; border-radius: 8px;
+  background: #f5f4fb; color: #5c5872; font-size: 12px;
+}
+.studio .rp .rp-tabs button:not(:disabled):hover { background: #eeecfa; color: #4c3ff0; }
+.studio .rp .rp-tabs button[aria-pressed="true"] {
+  background: #ece9ff; border-color: #cdc9f5; color: #4c3ff0; font-weight: 600;
+}
+.studio .rp .rp-tabs button.rp-quick {
+  margin-left: auto; background: #fff; border-color: #cdc9f5; color: #4c3ff0;
+}
+
+.rp-body { display: flex; gap: 10px; min-height: 0; flex: 1 1 auto; }
+
+.rp-grid {
+  flex: 1 1 auto; min-width: 0;
+  display: grid; grid-template-columns: repeat(auto-fill, minmax(74px, 1fr));
+  gap: 8px; align-content: start;
+  padding: 2px; overflow: auto;
+  overscroll-behavior: contain;
+}
+.rp-cell { position: relative; }
+.studio .rp .rp-tile {
+  position: relative; display: block; width: 100%; padding: 0; aspect-ratio: 1;
+  border: 2px solid transparent; border-radius: 10px;
+  background: #f4f3fb; overflow: hidden; cursor: pointer;
+}
+.studio .rp .rp-tile img { display: block; width: 100%; height: 100%; object-fit: cover; border-radius: 8px; }
+.studio .rp .rp-tile:not(:disabled):hover { border-color: #cdc9f5; }
+.studio .rp .rp-cell.is-picked .rp-tile { border-color: #4c3ff0; box-shadow: 0 0 0 3px #4c3ff01f; }
+.studio .rp .rp-tile:focus-visible { outline: 2px solid #4c3ff0; outline-offset: 2px; }
+.rp-order {
+  position: absolute; left: 3px; top: 3px; min-width: 20px; height: 20px;
+  display: grid; place-items: center; padding: 0 4px;
+  border-radius: 7px; background: var(--indigo, #4c3ff0); color: #fff;
+  font-size: 11.5px; font-weight: 700;
+}
+.rp-full {
+  position: absolute; right: 3px; bottom: 3px; padding: 1px 6px;
+  border-radius: 6px; background: #ffffffde; color: #8c6b12; font-size: 10.5px;
+}
+.rp-empty { grid-column: 1 / -1; margin: 12px 0; color: #6f6b86; font-size: 12.5px; text-align: center; }
+
+/* 收藏：白底圆角小星 */
+.studio .rp button.rp-star {
+  position: absolute; right: 3px; top: 3px; width: 22px; height: 22px; padding: 0;
+  border: 1px solid #e6e3f4; border-radius: 7px;
+  background: #ffffff; color: #8a86a0;
+  font-size: 12px; line-height: 1; display: grid; place-items: center;
+  box-shadow: 0 1px 2px #2b25500f;
+}
+.studio .rp button.rp-star[aria-pressed="true"] { color: #b07400; background: #fffaf0; border-color: #f0dfae; }
+.studio .rp button.rp-star:not(:disabled):hover { color: #4c3ff0; border-color: #cdc9f5; }
+
+.studio .rp button.rp-more {
+  grid-column: 1 / -1; min-height: 30px; margin-top: 2px; padding: 4px 10px;
+  border: 1px dashed #cdc9f5; border-radius: 9px;
+  background: #faf9ff; color: #4c3ff0; font-size: 12px;
+}
+.studio .rp button.rp-more:not(:disabled):hover { background: #f2efff; }
+
+.rp-peek {
+  flex: 0 0 132px; display: flex; flex-direction: column; gap: 5px;
+  padding: 8px; border: 1px solid #e5e4f0; border-radius: 11px; background: #fbfaff;
+}
+.rp-peek img { width: 100%; aspect-ratio: 1; object-fit: contain; border-radius: 8px; background: #f2f1fa; }
+.rp-peek b { font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rp-peek small { font-size: 11px; color: #6f6b86; }
+.rp-peek-hint { margin: auto 0; text-align: center; }
+
+.studio .rp button.rp-link {
+  padding: 0; border: 0; border-radius: 6px;
+  background: none; color: #4c3ff0; font-size: 12px;
+  text-decoration: underline; text-underline-offset: 2px;
+}
+.studio .rp button.rp-link:disabled { opacity: .5; cursor: default; }
+
+.rp-strip { flex-wrap: wrap; gap: 6px; max-height: 78px; overflow: auto; padding-top: 2px; }
+.rp-chip {
+  position: relative; gap: 4px; padding: 3px 5px 3px 3px;
+  border: 1px solid #e5e4f0; border-radius: 9px; background: #fff;
+}
+.rp-chip img { width: 26px; height: 26px; border-radius: 6px; object-fit: cover; }
+.rp-chip b {
+  min-width: 16px; height: 16px; display: grid; place-items: center;
+  border-radius: 5px; background: #ece9ff; color: #4c3ff0; font-size: 10.5px;
+}
+.rp-chip span { max-width: 72px; font-size: 11px; color: #5c5872; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.studio .rp .rp-chip button {
+  min-width: 20px; height: 20px; padding: 0;
+  border: 1px solid #e6e3f4; border-radius: 5px;
+  background: #f7f6fc; color: #5c5872; font-size: 11px; line-height: 1;
+}
+.studio .rp .rp-chip button:not(:disabled):hover { background: #ece9ff; color: #4c3ff0; border-color: #cdc9f5; }
+.studio .rp .rp-chip button:disabled { opacity: .45; cursor: default; }
+
+.rp-foot { justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.rp-foot small { flex: 1 1 160px; font-size: 11px; color: #6f6b86; }
+.rp-foot > div { display: flex; gap: 6px; }
+
+/* 取消：白底描边；确认：紫底白字 */
+.studio .rp .rp-foot button {
+  min-height: 30px; padding: 5px 12px;
+  border: 1px solid #e3e0f2; border-radius: 9px;
+  background: #fff; color: #3c3a52; font-size: 12.5px;
+}
+.studio .rp .rp-foot button:not(:disabled):hover { border-color: #cdc9f5; color: #4c3ff0; }
+.studio .rp .rp-foot button.primary {
+  border-color: #4c3ff0; background: #4c3ff0; color: #fff; font-weight: 600;
+}
+.studio .rp .rp-foot button.primary:not(:disabled):hover { border-color: #3f33d6; background: #3f33d6; color: #fff; }
+.studio .rp .rp-foot button.primary:disabled { opacity: .5; cursor: not-allowed; }
+.studio .rp button:focus-visible { outline: 2px solid #4c3ff0; outline-offset: 2px; }
+
+.studio .quickdock:has(.rp) { overflow: visible; }
+
+/* 窄屏：贴着创作栏向上展开，隐藏侧栏预览 */
+@media (max-width: 640px) {
+  .rp {
+    left: -6px;
+    right: -6px;
+    width: auto;
+    max-height: min(72vh, 540px);
+    padding: 10px;
+  }
+  .rp-body { display: block; }
+  .rp-peek { display: none; }
+  .rp-grid { grid-template-columns: repeat(auto-fill, minmax(64px, 1fr)); max-height: 44vh; }
+  .rp-chip span { max-width: 56px; }
+  .rp-foot small { flex-basis: 100%; }
+  .rp-foot > div { width: 100%; }
+  .studio .rp .rp-foot button { flex: 1; min-height: 36px; }
+}

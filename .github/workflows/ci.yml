@@ -25,6 +25,8 @@ jobs:
           node stage-1/generation.test.mjs
           node stage-1/cli.test.mjs
           node stage-1/project-archive.test.mjs
+          node stage-1/photo-pixels.test.mjs
+          node stage-1/test-4k-timeout.mjs
       - name: Pack both hosts and verify project transfers
         run: |
           npm run pack:hosts
