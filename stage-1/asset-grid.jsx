@@ -1,22 +1,10 @@
 import {useState,useEffect} from 'react'
+import {makeUploadCopy,UPLOAD_LIMIT} from './upload-copy.mjs'
 
-const limit=7*1024*1024
+const limit=UPLOAD_LIMIT
+// 统一走上传副本模块：保留透明、方向、比例，仅大图才缩放。
 export async function referenceCopy(blob){
-  if(blob.size<=limit)return blob
-  const picture=await createImageBitmap(blob)
-  const canvas=document.createElement('canvas')
-  try{
-    const type=blob.type==='image/jpeg'?'image/jpeg':'image/png'
-    let scale=Math.min(1,4096/Math.max(picture.width,picture.height))
-    for(let i=0;i<10;i++,scale*=.8){
-      canvas.width=Math.max(1,Math.round(picture.width*scale))
-      canvas.height=Math.max(1,Math.round(picture.height*scale))
-      canvas.getContext('2d').drawImage(picture,0,0,canvas.width,canvas.height)
-      const result=await new Promise(resolve=>canvas.toBlob(resolve,type,.94))
-      if(result?.size&&result.size<=limit)return result
-    }
-    throw Error('无法制作参考副本，请尝试另存为较小的图片')
-  }finally{picture.close();canvas.width=0}
+  return makeUploadCopy(blob,{limit})
 }
 
 export function AssetGrid({project,items,url,label,preview,apply,used=[],disabled=false,limit:count,picker=false,copy}){

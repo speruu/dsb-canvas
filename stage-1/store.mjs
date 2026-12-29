@@ -6,6 +6,8 @@ import { checkStructure, contracts, creationInputs, emptyGraph, graphForRun, nod
 
 const timestamp = () => new Date().toISOString()
 export const uploadLimit = 20 * 1024 * 1024
+// 画布原图优先：嗅探确认为 PNG/JPEG/WebP 且客户端声明图片时可到 64 MiB；音视频仍 20 MiB。
+export const imageUploadLimit = 64 * 1024 * 1024
 export const documentLimit = 32 * 1024 * 1024
 // 旧标签和旧取件地址的摘要只用于识别迁移，不用于构造请求地址。
 const legacyKind = '0906d2f9ae88923306f24048bb0ee997'
@@ -314,10 +316,12 @@ export function createStore(dataRoot, projectName = '本地设计项目') {
       await commit(next)
       return structuredClone(next)
     }),
-    importFile: (rawName, bytes) => schedule(async () => {
-      if (!Buffer.isBuffer(bytes) || !bytes.length || bytes.length > uploadLimit) throw failure(413, '文件不能为空，最大 20 MiB')
-      const name = rawName.replace(/[\\/\u0000-\u001f]/g, '_').trim().slice(0, 180) || '未命名素材'
+    importFile: (rawName, bytes, options = {}) => schedule(async () => {
+      if (!Buffer.isBuffer(bytes) || !bytes.length) throw failure(413, '文件不能为空')
       const [kind, mediaType] = sniff(bytes)
+      const limit = options?.image === true && kind === 'image' ? imageUploadLimit : uploadLimit
+      if (bytes.length > limit) throw failure(413, kind === 'image' && options?.image === true ? '图片最大 64 MiB' : '文件最大 20 MiB')
+      const name = rawName.replace(/[\\/\u0000-\u001f]/g, '_').trim().slice(0, 180) || '未命名素材'
       const digest = createHash('sha256').update(bytes).digest('hex')
       const next = structuredClone(await load())
       const existing = next.assetVersions.some(version => version.sha256 === digest)

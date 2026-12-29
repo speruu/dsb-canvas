@@ -3,6 +3,8 @@
 const LIMIT_REF = 7 * 1024 * 1024
 const LIMIT_MASK = 4 * 1024 * 1024
 const LIMIT_STORE = 20 * 1024 * 1024
+// 画布原图与成图读取上限；外发参考仍按 7 MiB、蒙版按 4 MiB 校验。
+const LIMIT_ORIGINAL = 64 * 1024 * 1024
 const MAX_SIDE = 8192
 const MAX_PIXELS = 30000000
 const MAX_MASK_PIXELS = 16000000
@@ -209,7 +211,7 @@ export async function preparePhoto(url, opts = {}) {
     checkBlob(mask, LIMIT_STORE, 'mask_too_large', '蒙版')
     await pngHead(mask)
   }
-  const source = await loadBitmap(url, LIMIT_STORE, '原图')
+  const source = await loadBitmap(url, LIMIT_ORIGINAL, '原图')
   try {
     if (source.width < 16 || source.height < 16) fail('bad_source', '原图短边至少 16 像素')
     if (source.width > MAX_SIDE || source.height > MAX_SIDE || source.width * source.height > MAX_PIXELS)
@@ -258,11 +260,11 @@ export async function finishPhoto(url, resultUrl, opts = {}) {
     checkBlob(mask, LIMIT_STORE, 'mask_too_large', '蒙版')
     await pngHead(mask)
   }
-  const source = await loadBitmap(url, LIMIT_STORE, '原图')
+  const source = await loadBitmap(url, LIMIT_ORIGINAL, '原图')
   let result = null
   let maskBits = null
   try {
-    result = await loadBitmap(resultUrl, LIMIT_STORE, '成图')
+    result = await loadBitmap(resultUrl, LIMIT_ORIGINAL, '成图')
     if (mode === 'expand') {
       const plan = planExpand(source.width, source.height, margins)
       const { canvas, ctx } = makeCanvas(plan.width, plan.height)
@@ -320,8 +322,8 @@ export async function finishPhoto(url, resultUrl, opts = {}) {
 
 function finishFile(blob, width, height, report) {
   if (!(blob instanceof Blob) || !blob.size) fail('encode_failed', '成图导出失败，请重试')
-  if (blob.size > LIMIT_STORE)
-    fail('too_large', '成图 ' + (blob.size / 1024 / 1024).toFixed(1) + ' MiB 超过 20 MiB 入库上限；不会压缩改写保护区，请缩小尺寸后重试')
+  if (blob.size > LIMIT_ORIGINAL)
+    fail('too_large', '成图 ' + (blob.size / 1024 / 1024).toFixed(1) + ' MiB 超过 64 MiB 入库上限；不会压缩改写保护区，请缩小尺寸后重试')
   const file = new File([blob], 'photo-' + width + 'x' + height + '.png', { type: 'image/png' })
   return { file, report }
 }
@@ -348,7 +350,7 @@ function reportOf({ mode, plan, source, kept, lock, mask, note }) {
 // 粗选前景：以边缘中位色为背景种子做连通填充，再取最大前景连通块；
 // 复杂背景、同色主体、半透明边缘都会误选，必须允许人工修版。
 export async function suggestMask(url) {
-  const source = await loadBitmap(url, LIMIT_STORE, '原图')
+  const source = await loadBitmap(url, LIMIT_ORIGINAL, '原图')
   try {
     const scale = Math.min(1, 192 / Math.max(source.width, source.height))
     const w = Math.max(8, Math.round(source.width * scale))

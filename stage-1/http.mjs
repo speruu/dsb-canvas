@@ -8,7 +8,7 @@ import { profiles } from './profiles.mjs'
 import { createGeneration, createSubmissionQueue } from './generation.mjs'
 import { createProvider } from './provider.mjs'
 import { archiveType, exportProject, importProject } from './project-archive.mjs'
-import { createProjectCatalog, failure, uploadLimit } from './store.mjs'
+import { createProjectCatalog, failure, imageUploadLimit, uploadLimit } from './store.mjs'
 
 const routeRoot = '/api/design-studio'
 const bodyLimit = 2 * 1024 * 1024
@@ -148,8 +148,10 @@ export async function createStudioRoutes({ dataRoot, configFile, adapter, local 
     }),
     projectRoute('POST', '/upload', async (request, { store, view }) => {
       if (request.headers.get('content-type') !== 'application/octet-stream') throw failure(415, '需要二进制文件')
-      const bytes = await boundedRead(request, uploadLimit)
-      const payload = await store.importFile(new URL(request.url).searchParams.get('name') ?? '', bytes)
+      // 仅客户端明确声明图片时放宽读取上限；store 仍按魔数复核类型与 20/64 MiB 限制。
+      const image = new URL(request.url).searchParams.get('image') === '1'
+      const bytes = await boundedRead(request, image ? imageUploadLimit : uploadLimit)
+      const payload = await store.importFile(new URL(request.url).searchParams.get('name') ?? '', bytes, { image })
       return json({ ...payload, document: view(payload.document) }, 201)
     }),
     projectRoute('GET', '/export-project', async (request, { store }) => {

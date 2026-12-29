@@ -63,12 +63,23 @@ try {
     const png = await sampleImage()
     const photo = await (await from('/upload?name=fixture.png', upload(png, 'application/octet-stream'))).json()
     assert.ok(photo.versionId)
+    // Exercise the packaged streaming routes with a padded image and a non-image of the same size.
+    const large = Buffer.alloc(21 * 1024 * 1024)
+    png.copy(large)
+    const sendLarge = () => from('/upload?name=large.png&image=1', upload(large, 'application/octet-stream'))
+    const original = await (await sendLarge()).json()
+    assert.ok(original.versionId)
+    large.write('RIFF', 0)
+    large.write('WAVE', 8)
+    assert.equal((await sendLarge()).status, 413)
+    png.copy(large)
     const { graph } = sampleGraph('image', { referenceId: photo.versionId })
     const saved = await from('/save', post({ graph, draftSeq: photo.document.graph.draftSeq }))
     assert.equal(saved.status, 200)
     const reopened = await boot(source)
     const doc = await (await reopened()).json()
     assert.equal(doc.graph.draft.edges.length, 3)
+    assert.deepEqual(Buffer.from(await (await reopened('/media?id=' + original.versionId)).bytes()), large)
     assert.notEqual(doc.project.id, before.project.id)
     assert.equal((await (await to()).json()).assetVersions.length, 0)
     const marker = 'fixture-private-host-setting'
@@ -83,6 +94,7 @@ try {
     assert.deepEqual(restored.graph.draft, doc.graph.draft)
     assert.equal(restored.project.id, doc.project.id)
     assert.equal(restored.runs.length, 0)
+    assert.deepEqual(Buffer.from(await (await dest('/media?id=' + original.versionId)).bytes()), large)
     const media = '/media?id=' + photo.versionId
     assert.deepEqual(Buffer.from(await (await dest(media)).bytes()), png)
     const partial = await dest(media, { headers: { range: 'bytes=0-7' } })
@@ -91,7 +103,7 @@ try {
     assert.equal((await dest('/import-project', archive(bytes))).status, 409)
   }
   assert.equal(calls, 0)
-  console.log('PASS packaged hosts: separate roots, save/reopen, both migration directions, media ranges, no external requests')
+  console.log('PASS packaged hosts: separate roots, save/reopen, 21 MiB originals, both migration directions, media ranges, no external requests')
 } finally {
   globalThis.fetch = originalFetch
   if (previous === undefined) delete process.env.DSH_HOME

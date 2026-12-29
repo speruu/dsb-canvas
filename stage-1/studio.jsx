@@ -1,4 +1,5 @@
 import {referenceCopy} from './asset-grid.jsx'
+import {extensionFor,isPhoto,makeUploadCopy,planPhoto} from './upload-copy.mjs'
 import {RefPicker} from './ref-picker.jsx'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { MaskEditor } from './mask-editor.jsx'
@@ -181,6 +182,9 @@ export function QuickDock({attachRef,preview,generating,tools,field,project,requ
   },[menu,inspire])
   const [warning,warn]=useState('')
   const [reading,setReading]=useState(false)
+  const [progress,setProgress]=useState('')
+  const projectRef=useRef(project.projectKey)
+  useEffect(()=>{projectRef.current=project.projectKey},[project.projectKey])
   const text=useRef(null), files=useRef(null)
   const models=project.generation.models
   const sources=(status.sources||[]).filter(p=>p.available)
@@ -224,11 +228,36 @@ export function QuickDock({attachRef,preview,generating,tools,field,project,requ
   },[cleared,kind,prompt,refs,source,model?.id,videoMode])
   function attach(items){
     if(disabled)return
-    const next=[...new Set([...refs,...items.map(v=>v.id)])]
+    const large=items.filter(v=>v.kind==='image'&&v.sha256&&v.byteLength>7*1024*1024)
+    if(!large.length){attachIds(items.map(v=>v.id));return}
+    const key=project.projectKey
+    setReading(true);setProgress('正在为 '+large.length+' 张大图制作副本…')
+    void (async()=>{
+      try{
+        const ids=[]
+        for(const v of items){
+          if(v.kind!=='image'||!v.sha256||v.byteLength<=7*1024*1024){ids.push(v.id);continue}
+          const response=await fetch(url(v))
+          if(!response.ok)throw new Error('原图读取失败：'+(label(v)||v.id))
+          const copy=await makeUploadCopy(await response.blob(),{onProgress:p=>setProgress('正在压缩副本 '+Math.round(p*100)+'%')})
+          if(!dock.current||projectRef.current!==key)return
+          const payload=await request('/upload?name='+encodeURIComponent('参考副本-'+v.id.slice(0,6)+extensionFor(copy.type)),undefined,
+            {method:'POST',headers:{'content-type':'application/octet-stream'},body:copy})
+          if(!dock.current||projectRef.current!==key)return
+          refresh(payload.document)
+          ids.push(payload.versionId)
+        }
+        if(attachIds(ids))warn('大图已改用 7 MiB 以内等比副本，原图保留在素材库')
+      }catch(e){warn(e.message)}
+      finally{setReading(false);setProgress('')}
+    })()
+  }
+  function attachIds(ids){
+    const next=[...new Set([...refs,...ids])]
     collapse(false)
     if(next.length>max&&max){warn('当前最多使用 '+max+' 张，请减少选择或更换模型');return}
     if(next.length>(kind==='video'?5:16)){warn('超过可选参考图数量');return}
-    setRefs(next);pick(false);warn('')
+    setRefs(next);pick(false);return true
   }
   useLayoutEffect(()=>{attachRef.current=attach;return ()=>{attachRef.current=null}})
   async function shrink(){
@@ -267,21 +296,56 @@ export function QuickDock({attachRef,preview,generating,tools,field,project,requ
     execute({mode:local?'subscription':mode,provider:local?provider:null,kind,params:local?{size:'1024x1024',count:1}:form[kind],prompt:prompt.trim(),refs,maskId:mask?.id,referenceMode:videoInput&&videoMode!=='text'?videoMode:undefined,ratio})
   }
   async function upload(list){
-    if(!list.length)return
+    if(disabled||!list.length)return
     if(list.length+refs.length>max){warn('当前最多使用 '+max+' 张参考图');return}
-    let ids=refs
-    warn('');setReading(true)
+    let ids=[...refs]
+    const notes=[]
+    const key=project.projectKey
+    const alive=()=>Boolean(dock.current)&&projectRef.current===key
+    warn('');setReading(true);setProgress('准备上传…')
     try{
       for(const f of list){
-        if(!['image/png','image/jpeg','image/webp'].includes(f.type)||f.size>20*1024*1024)throw Error('请使用 20 MiB 以内的 PNG、JPEG 或 WebP')
-        if(!dock.current)break
-        const payload=await request('/upload?name='+encodeURIComponent(f.name),undefined,{method:'POST',headers:{'content-type':'application/octet-stream'},body:f})
-        refresh(payload.document)
-        if(payload.document.assetVersions.find(v=>v.id===payload.versionId)?.kind!=='image') throw Error('文件内容不是图片')
-        ids=ids.concat(payload.versionId);setRefs(ids)
+        if(!isPhoto(f))throw Error('请使用 PNG、JPEG 或 WebP 图片')
+        if(!alive())return
+        const plan=planPhoto(f)
+        let refId=null
+        if(plan.action==='original'){
+          const payload=await request('/upload?name='+encodeURIComponent(f.name),undefined,{method:'POST',headers:{'content-type':'application/octet-stream'},body:f})
+          if(!alive())return
+          refresh(payload.document)
+          if(payload.document.assetVersions.find(v=>v.id===payload.versionId)?.kind!=='image')throw Error('文件内容不是图片')
+          refId=payload.versionId
+        }else{
+          setProgress('正在制作 7 MiB 以内副本…')
+          const copy=await makeUploadCopy(f,{onProgress:p=>setProgress('正在压缩副本 '+Math.round(p*100)+'%')})
+          if(!alive())return
+          if(plan.keepOriginal){
+            try{
+              setProgress('正在保存原图素材…')
+              const original=await request('/upload?name='+encodeURIComponent(f.name),undefined,{method:'POST',headers:{'content-type':'application/octet-stream'},body:f})
+              if(alive())refresh(original.document)
+            }catch(error){
+              if(error.status!==413&&!/MiB|大小限制|413/.test(error.message))throw error
+              notes.push('原图超过通道限制，仅保留副本')
+            }
+            if(!alive())return
+          }else notes.push('原图超过 20 MiB，仅上传等比副本')
+          setProgress('正在上传副本…')
+          const payload=await request('/upload?name='+encodeURIComponent('参考副本-'+f.name.replace(/\.[^.]+$/,'')+extensionFor(copy.type)),undefined,
+            {method:'POST',headers:{'content-type':'application/octet-stream'},body:copy})
+          if(!alive())return
+          refresh(payload.document)
+          if(payload.document.assetVersions.find(v=>v.id===payload.versionId)?.kind!=='image')throw Error('副本内容不是图片')
+          refId=payload.versionId
+          notes.push('已用等比副本作参考')
+        }
+        if(refId&&!ids.includes(refId)){ids=[...ids,refId];setRefs(ids)}
       }
       pick(false)
-    }catch(e){warn(e.message)}finally{setReading(false)}
+      const unique=[...new Set(notes)]
+      if(unique.length)warn(unique.join('；'))
+    }catch(e){warn(e.message)}
+    finally{setReading(false);setProgress('')}
   }
   return <div ref={dock} className={"quickdock"+(fold?" folded":expanded?" writing":"")} onKeyDown={e=>{e.stopPropagation();if(e.key==='Escape'){if(!menu&&!inspire&&expanded)expand(false);pick(false);toggleIdeas(false)}}}>
     {fold?<button className="unfold" onClick={()=>collapse(false)}><Icon name={kind}/>展开创作栏{prompt.trim()?' · 有草稿':''}</button>:<>
@@ -321,6 +385,7 @@ export function QuickDock({attachRef,preview,generating,tools,field,project,requ
       <div className="writing-actions">
         <button type="button" aria-expanded={expanded} onClick={()=>{expand(!expanded);text.current?.focus()}}>{expanded?'缩小':'展开'}文案</button>
         <small>{prompt.length} / 4000</small>
+        {progress&&<small className="source-caption" role="status">{progress}</small>}
       {prompt||refs.length?<button type="button" className="dock-reset" aria-label="清空文案和参考图" title="仅清空当前文案与参考图，保留节点和素材" disabled={disabled} onClick={()=>{
         rememberClear({prompt,refs,mask,kind,source,model:model?.id,videoMode})
         setPrompt('');setRefs([]);warn('');pick(false);toggleIdeas(false);text.current?.focus()

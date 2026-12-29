@@ -211,7 +211,7 @@ export function RefPicker({
     </div>}
 
     <footer className="rp-foot">
-      <small>按选择顺序发送 · 超过 7 MiB 可在创作栏制作参考副本</small>
+      <small>按选择顺序发送 · 超过 7 MiB 会自动使用等比副本</small>
       <div>
         <button type="button" onClick={onClose}>取消</button>
         <button type="button" className="primary" disabled={disabled || !chosen.length} onClick={commit}>确认添加{chosen.length ? ' · ' + chosen.length : ''}</button>

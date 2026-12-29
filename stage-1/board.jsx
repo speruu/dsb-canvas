@@ -18,6 +18,7 @@ import { CreativeHub, NodeFinder } from './creative-hub.jsx'
 import { buildKit } from './creative-kits.mjs'
 import { ChannelPanel } from './settings.jsx'
 import { PhotoTools, PhotoCompareDialog, preparePhoto } from './photo-bridge.jsx'
+import {extensionFor,isPhoto,makeUploadCopy,planPhoto,CANVAS_LIMIT} from './upload-copy.mjs'
 import { findPhotoRecord, loadRecords, normalizeOpts, promptFor, rememberPhotoBatch } from './photo-bridge.mjs'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import {
@@ -95,8 +96,8 @@ async function studioRequest(route = '', data, extras = {}, projectKey) {
     ...extras,
   })
   let payload
-  try { payload = await response.json() } catch { throw new Error('设计模式后台未响应。请在设置 → 插件中检查 dsb-canvas 的启用与批准状态，重启后再打开。') }
-  if (!response.ok) throw new Error(payload.error || `HTTP ${response.status}`)
+  try { payload = await response.json() } catch { if(response.status===413)throw new Error('HTTP 413 文件过大'); throw new Error('设计模式后台未响应。请在设置 → 插件中检查 dsb-canvas 的启用与批准状态，重启后再打开。') }
+  if (!response.ok) throw Object.assign(new Error(payload.error || `HTTP ${response.status}`), {status:response.status})
   return payload
 }
 
@@ -783,7 +784,7 @@ function Studio({desktop,hostCatalog}) {
     const response=await fetch(mediaUrl(v,document.projectKey))
     if(!response.ok)throw Error('无法读取原图')
     const file=await referenceCopy(await response.blob())
-    const result=await request('/upload?name='+encodeURIComponent('参考副本-'+v.id.slice(0,6)+(file.type==='image/jpeg'?'.jpg':'.png')),undefined,
+    const result=await request('/upload?name='+encodeURIComponent('参考副本-'+v.id.slice(0,6)+extensionFor(file.type)),undefined,
       {method:'POST',headers:{'content-type':'application/octet-stream'},body:file})
     updateDocument(result.document)
     return result.document.assetVersions.find(a=>a.id===result.versionId)
@@ -1139,15 +1140,43 @@ function Studio({desktop,hostCatalog}) {
   }
   async function upload(file, nodeId) {
     await task(async () => {
-      const result = await request(`/upload?name=${encodeURIComponent(file.name)}`, undefined,
-        { method: 'POST', headers: { 'content-type': 'application/octet-stream' }, body: file })
-      if (!boundsRef.current) return
+      const key=docRef.current?.projectKey
+      const alive=()=>Boolean(boundsRef.current)&&docRef.current?.projectKey===key
+      const photo=isPhoto(file)
+      const plan=photo?planPhoto(file,{max:CANVAS_LIMIT}):{action:'original'}
+      const push=body=>{
+        const label=body===file?file.name:file.name.replace(/\.[^.]+$/,'')+extensionFor(body.type)
+        return request(`/upload?name=${encodeURIComponent(label)}${photo?'&image=1':''}`, undefined,
+          { method: 'POST', headers: { 'content-type': 'application/octet-stream' }, body })
+      }
+      let note=''
+      let result
+      if(photo&&plan.action==='copy'&&!plan.keepOriginal){
+        setMessage({text:'正在制作 7 MiB 以内副本…'})
+        const copy=await makeUploadCopy(file)
+        if(!alive())return
+        result=await push(copy)
+        note='超过 64 MiB，仅导入等比副本（原图未上传）'
+      }else{
+        try{result=await push(file)}
+        catch(error){
+          // 只对宿主体积拒绝改传副本；一般保存错误原样抛出，不重试、不丢原图。
+          const volume=error?.status===413||/MiB|大小限制|413/.test(error?.message||'')
+          if(!photo||plan.action!=='copy'||!volume)throw error
+          setMessage({text:'正在制作 7 MiB 以内副本…'})
+          const copy=await makeUploadCopy(file)
+          if(!alive())return
+          result=await push(copy)
+          note='宿主拒收该原图，已改用等比副本导入（原图未入库）'
+        }
+      }
+      if(!alive())return
       updateDocument(result.document)
       const graph = historyRef.current.present
       const assigned = nodeId === null ? add('import', result.versionId)
         : commit({ ...graph, nodes: graph.nodes.map(node => node.id === nodeId
           ? { ...node, params: { assetVersionId: result.versionId } } : node) })
-      if (assigned) setMessage({ text: '素材已写入本地，保存画布以固定节点引用' })
+      if (assigned) setMessage({ text: note || '素材已写入本地，保存画布以固定节点引用' })
     })
   }
 
@@ -1276,7 +1305,7 @@ function Studio({desktop,hostCatalog}) {
   }
   async function uploadPhotoAsset(blob,name){
     const file=blob instanceof File?blob:new File([blob],name,{type:blob.type||'image/png'})
-    const result=await request('/upload?name='+encodeURIComponent(file.name),undefined,{method:'POST',headers:{'content-type':'application/octet-stream'},body:file})
+    const result=await request('/upload?name='+encodeURIComponent(file.name)+'&image=1',undefined,{method:'POST',headers:{'content-type':'application/octet-stream'},body:file})
     updateDocument(result.document)
     return result.versionId
   }
@@ -1286,8 +1315,17 @@ function Studio({desktop,hostCatalog}) {
     const sources=(payload?.sources?.length?payload.sources:planned.sources).filter(version=>version&&version.id&&version.sha256)
     if(!sources.length)throw new Error('请至少选择一张原图')
     const opts=normalizeOpts(payload?.opts)
-    const styleId=payload?.styleId||null
+    let styleId=payload?.styleId||null
     if(styleId&&!docRef.current.assetVersions.some(version=>version.id===styleId&&version.kind==='image'))throw new Error('风格图已不在素材库，请重新选择')
+    // 风格图超过 7 MiB 时改用等比副本，原图保留在素材库。
+    if(styleId){
+      const styleVersion=docRef.current.assetVersions.find(version=>version.id===styleId)
+      if(styleVersion&&styleVersion.byteLength>7*1024*1024){
+        const copy=await makeCopy(styleVersion)
+        styleId=copy.id
+        setMessage({text:'风格图超过 7 MiB，已改用等比副本'})
+      }
+    }
     const models=docRef.current.generation.models.image||[]
     const model=models.find(item=>item.id===payload?.params?.modelId)||models[0]
     if(!model)throw new Error('当前渠道没有可用的图片模型')
@@ -1738,14 +1776,34 @@ function Studio({desktop,hostCatalog}) {
   }
   async function uploadReference(file) {
     await task(async () => {
-      if (file.size > 20 * 1024 * 1024 || !['image/png', 'image/jpeg', 'image/webp'].includes(file.type))
-        throw new Error('参考图须为 PNG、JPEG 或 WebP，不超过 20 MiB')
-      const loaded = await request(`/upload?name=${encodeURIComponent(file.name)}`, undefined,
-        { method: 'POST', headers: { 'content-type': 'application/octet-stream' }, body: file })
-      updateDocument(loaded.document)
-      const version = await makeCopy(loaded.document.assetVersions.find(item => item.id === loaded.versionId))
+      if (!isPhoto(file)) throw new Error('参考图须为 PNG、JPEG 或 WebP')
+      const plan = planPhoto(file, { max: CANVAS_LIMIT })
+      const key = docRef.current?.projectKey
+      const push = async body => {
+        const label = body === file ? file.name : file.name.replace(/\.[^.]+$/, '') + extensionFor(body.type)
+        const loaded = await request(`/upload?name=${encodeURIComponent(label)}&image=1`, undefined,
+          { method: 'POST', headers: { 'content-type': 'application/octet-stream' }, body })
+        if (docRef.current?.projectKey !== key) throw new Error('项目已切换，已取消这次上传')
+        updateDocument(loaded.document)
+        return loaded.document.assetVersions.find(item => item.id === loaded.versionId)
+      }
+      let original = null
+      if (plan.action === 'original' || plan.keepOriginal) {
+        try { original = await push(file) }
+        catch (error) {
+          // 仅宿主体积拒绝时改用副本；其他错误原样抛出，避免静默改变原图。
+          if (plan.action !== 'copy' || error?.status!==413 && !/MiB|大小限制|413/.test(error?.message || '')) throw error
+          setMessage({ text: '宿主拒收该原图，参考图改用等比副本' })
+        }
+      }
+      let version = original
+      if (!version || version.byteLength > 7 * 1024 * 1024) {
+        if (version) version = await makeCopy(version)
+        else version = await push(await makeUploadCopy(file))
+      }
       if (!canUseReference(version)) throw new Error('文件内容不是可用的参考图')
       addReference({nodeId:null,assetVersionId:version.id,label:file.name.slice(0,180)})
+      if (!original || original.id !== version.id) setMessage({ text: original ? '参考图超过 7 MiB，已用等比副本，原图保留在素材库' : '仅导入等比参考副本，原图未入库' })
     })
   }
   function createFromBar(trigger) {
