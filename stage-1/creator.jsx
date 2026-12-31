@@ -3,10 +3,10 @@ import { canUseReference, contracts, modelFor } from './model.mjs'
 import { submissionQuote, yuan } from './budget.mjs'
 
 import { contract } from './media-library.mjs'
-import { controlsFor, ratioForSize } from './capabilities.mjs'
+import { ability, controlsFor, ratioForSize } from './capabilities.mjs'
 export function quote(kind, params, model) {
   const cents = submissionQuote(kind, params, model)
-  return cents === null ? '价格未核定' : (model?.recipe?.charge==='ceiling'?'预算 ':'约 ')+yuan(cents)
+  return cents === null ? '价格未核定' : ((model?.priceUnit||model?.recipe?.charge)==='ceiling'?'预算 ':'约 ')+yuan(cents)
 }
 
 export function ParameterControls({ kind, params, models, onParam, area, disabled, hasRef }) {
@@ -28,7 +28,7 @@ export function ParameterControls({ kind, params, models, onParam, area, disable
     const value=params[key]??contracts[kind].defaults[key]??'default'
     const values=options[key]
     const entries=values.map(v=>[format(v),v])
-    if(!values.includes(value))entries.unshift([values.length?'请重选':'不兼容',value])
+    if(!values.includes(value))entries.unshift([values.length?(key==='resolution'?value+' · 请重选':'请重选'):'不兼容',value])
     return select(caption,value,entries,v=>onParam(key,typeof values[0]==='number'?Number(v):v))
   }
   return <div className="creator-params">
@@ -74,8 +74,9 @@ export function Creator({
     ? nodes.filter(item => item.label.toLowerCase().includes(picker.query.toLowerCase()))
     : assets
   const model=modelFor(models,kind,params)
-  const firstFrame=!photo&&model?.native
-  const limit=photo?(imageReferences?(model?.recipe?.refs??model?.field?.maxRefs??model?.edit?.maxRefs??(model?.native?5:1)):0):firstFrame?1:0
+  const capacity=photo?0:ability('video',model).maxRefs
+  const firstFrame=capacity>0
+  const limit=photo?(imageReferences?(model?.recipe?.refs??model?.field?.maxRefs??model?.edit?.maxRefs??(model?.native?5:1)):0):capacity
   const refs=hasReference?[creation.reference,...(creation.extraRefs||[]).map(id=>
     assets.find(a=>a.id===id)?.reference||{nodeId:null,assetVersionId:id,label:'不可用的参考图'})]:[]
   const used=choice=>refs.some(r=>r.assetVersionId&&r.assetVersionId===choice.reference?.assetVersionId)
@@ -148,7 +149,7 @@ export function Creator({
         <textarea ref={input} aria-label="创作提示词" aria-invalid={Boolean(referenceError)} maxLength={4000}
           aria-describedby={blockedBySelection ? 'creator-selection-reason' : hasPromptConnection ? 'creator-prompt-connection' : undefined}
           rows={6} placeholder={blockedBySelection ? '当前选区下暂不可输入'
-            : photo ? '描述画面，输入 @ 引用图片节点' : firstFrame?'描述镜头，可添加一张图片作为首帧':'描述镜头（当前仅文生视频）'}
+            : photo ? '描述画面，输入 @ 引用图片节点' : capacity>1?'描述镜头，可添加首尾帧或多张参考图':firstFrame?'描述镜头，可添加一张图片作为首帧':'描述镜头（当前仅文生视频）'}
           value={creation.prompt} disabled={disabled}
           onChange={event => {
             const { value, selectionStart } = event.target
@@ -156,6 +157,10 @@ export function Creator({
             changeCreation({ ...creation, prompt: value })
             setPicker(nextPicker)
           }} onKeyDown={enter} />
+        {capacity>=2&&refs.length===2&&<label>视频参考模式<select disabled={disabled} value={creation.referenceMode==='pair'?'pair':'multi'}
+          onChange={e=>changeCreation({...creation,referenceMode:e.target.value})}>
+          <option value="pair">首尾帧</option><option value="multi">多图参考</option>
+        </select></label>}
         {refs.length>0&&<div className="ref-chips">{refs.map((r,i)=>
           <div className="reference-chip" key={i}>
             <span>{refs.length>1?(i+1)+' · ':''}{r.nodeId?'@':''}{r.label}</span>

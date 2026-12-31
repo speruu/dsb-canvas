@@ -382,7 +382,7 @@ export function QuickDock({attachRef,preview,generating,tools,field,project,requ
         }}>
           {!local&&!channelReady&&!(source==='channel'&&showChannel)&&<option value={source} disabled>请选择来源</option>}
           {sources.map(p=><option key={p.id} value={'local:'+p.id}>{p.bridge?'本机桥接':'本地订阅'} · {p.name}</option>)}
-          {showChannel&&<option value="channel">{model?.recipe?.charge&&model.recipe.charge!=='default'?charges[model.recipe.charge]:'按张付费'} · {channelLabel}{channel?'':missingKey?'（密钥未加载）':'（待配置）'}</option>}
+          {showChannel&&<option value="channel">{model?.priceUnit?charges[model.priceUnit]||({image:'按张付费',second:'按秒付费'})[model.priceUnit]:model?.recipe?.charge&&model.recipe.charge!=='default'?charges[model.recipe.charge]:'按张付费'} · {channelLabel}{channel?'':missingKey?'（密钥未加载）':'（待配置）'}</option>}
           <option value="settings">管理生成来源…</option>
         </select></label>:<button disabled={disabled||status.checking} onClick={()=>settings('image')}>{status.checking?'检测中…':'连接图片服务'}</button>}
       </>}
@@ -390,7 +390,7 @@ export function QuickDock({attachRef,preview,generating,tools,field,project,requ
         <Tool name="down" label="收起创作栏" onClick={()=>{pick(false);toggleIdeas(false);collapse(true)}} disabled={disabled}/>
       </div>
     </div>
-    {kind==='video'&&project.generation.channelName&&<small className="source-caption">视频来源 · {model?.recipe?.charge&&model.recipe.charge!=='default'?charges[model.recipe.charge]:'按秒付费'} · {project.generation.channelName}</small>}
+    {kind==='video'&&project.generation.channelName&&<small className="source-caption">视频来源 · {model?.priceUnit?charges[model.priceUnit]||({image:'按张付费',second:'按秒付费'})[model.priceUnit]:model?.recipe?.charge&&model.recipe.charge!=='default'?charges[model.recipe.charge]:'按秒付费'} · {project.generation.channelName}</small>}
     {kind==='video'&&ready&&<div className="frame-switch">
       {videoModes.filter(([, ,min])=>capacity>=min).map(([id,title])=>
         <button type="button" key={id} aria-pressed={videoMode===id} disabled={disabled} onClick={()=>selectVideoMode(id)}>{title}</button>)}

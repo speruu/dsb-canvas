@@ -3,7 +3,12 @@ export const aspects=['1:1','3:2','2:3','4:3','3:4','4:5','5:4','16:9','9:16','2
 const pixels=['1024x1024','1536x1024','1024x1536']
 const presets=['1K','2K','4K']
 const frame=['16:9','9:16','1:1']
+// Keep the channel's token intact. 2K and 1440p are distinct wire values.
+export const videoResolutions=['360p','480p','540p','576p','720p','768p','1080p','2K','1440p','4K','2160p']
+export const validVideoResolution=v=>typeof v==='string'&&videoResolutions.some(r=>r.toLowerCase()===v.toLowerCase())
+export const videoRatios=[...frame,...aspects.filter(r=>!frame.includes(r)),'9:21','auto']
 const videoSizes=['720p','1080p']
+export const declaredSeconds=Array.from({length:60},(_,i)=>i+1)
 const times=Array.from({length:12},(_,i)=>i+4)
 const photo=(title,path,maxRefs,options={})=>({kind:'image',title,path,maxRefs,sizes:['auto',...aspects],...options})
 const video=(title,path,maxRefs,options={})=>({kind:'video',title,path,maxRefs,duration:times,resolution:videoSizes,aspectRatio:frame,...options})
@@ -59,6 +64,7 @@ export function cleanRecipe(kind,spec){
   }
   if(['image','images','image_urls','input_references'].includes(spec.field))result.field=spec.field
   if(spec.disableMask===true)result.disableMask=true
+  if(kind==='video'&&['standard','framesV2'].includes(type)&&spec.audio===true)result.audio=true
   if(spec.disableAudio===true)result.disableAudio=true
   if(Array.isArray(spec.ratios)&&kind==='image'&&base.tiers){
     const ratios=aspects.filter(r=>spec.ratios.includes(r))
@@ -82,19 +88,40 @@ export function contract(recipe){
   if(info.disableMask)info.mask=false
   return info
 }
+export function videoOptions(info,limits,extra=[]){
+  const fixed=['seconds','dimensions'].includes(info.type)
+  const result={}
+  for(const key of ['duration','aspectRatio','resolution']){
+    const declared=limits?.[key]
+    const defaults=info[key]
+    if(!Array.isArray(declared))result[key]=defaults
+    else if(key==='duration'&&!fixed&&info.family!=='short')result.duration=declaredSeconds.filter(v=>declared.includes(v))
+    else if(key==='resolution'&&!fixed)result[key]=[...new Set(declared.filter(validVideoResolution))]
+    else if(key==='aspectRatio'&&!fixed)result[key]=videoRatios.filter(v=>declared.includes(v))
+    else result[key]=defaults.filter(v=>declared.includes(v))
+  }
+  if(!fixed&&extra.length){
+    result.resolution=[...result.resolution]
+    for(const size of extra)if(validVideoResolution(size)&&!result.resolution.some(r=>r.toLowerCase()===size.toLowerCase()))
+      result.resolution.push(size)
+  }
+  if(!fixed&&!info.disableAudio&&(info.audio||limits?.soundtrack)){
+    result.soundtrack=['default','on','off'].filter(v=>!limits?.soundtrack||limits.soundtrack.includes(v))
+  }
+  return result
+}
 export function modelOptions(model,hasRef){
   const info=contract(model?.recipe)
   if(!info)return
   const narrow=(k,list)=>model.limits?.[k]?list.filter(x=>model.limits[k].includes(x)):list
   if(info.kind==='image')return {size:hasRef?info.sizes:narrow('size',info.sizes),count:hasRef?[1]:narrow('count',[1]),
     ...(info.tiers?{tier:['default',...info.tiers]}:{}),...(info.quality?{quality:['default',...info.quality]}:{})}
-  if(info.kind==='video')return Object.fromEntries(['duration','aspectRatio','resolution'].map(k=>[k,narrow(k,info[k])])
-    .concat(info.audio?[['soundtrack',['default','on','off']]]:[]))
+  if(info.kind==='video')return videoOptions(info,model.limits,model.extraResolutions)
 }
 export function recipeIssue(model,params,n,mask=false){
   const info=contract(model.recipe)
   if(info.minRefs&&!n)return '此编辑模型需要一张参考图'
-  if(params.soundtrack&&params.soundtrack!=='default'&&!info.audio)return '请重新选择视频声音设置'
+  if(params.soundtrack&&params.soundtrack!=='default'&&!modelOptions(model)?.soundtrack)return '请重新选择视频声音设置'
   if(n>info.maxRefs)return '当前模型最多接受 '+info.maxRefs+' 张参考图'
   if(mask&&(!n||!info.mask))return '当前协议不支持蒙版或缺少底图'
   const options=modelOptions(model,!!n)

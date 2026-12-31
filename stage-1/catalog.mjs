@@ -1,7 +1,7 @@
 import {familyOf} from './families.mjs'
 import {cleanRecipe,templates} from './media-library.mjs'
 import {revisionTier,editProfile} from './image-revisions.mjs'
-import { endpointKinds, imageField, native, schemaLimits, editEvidence, editSizes, imageProfile } from './capabilities.mjs'
+import { endpointKinds, imageField, native, videoLimits, schemaLimits, editEvidence, editSizes, imageProfile } from './capabilities.mjs'
 import { validModelId } from './model.mjs'
 import { failure } from './store.mjs'
 
@@ -44,6 +44,22 @@ function inspectImage(row,listed,routes){
     ...(profile||{mask:false,maxRefs:1})}
 }
 
+function videoEvidence(entry){
+  const output=Array.isArray(entry?.output_modalities)?entry.output_modalities.find(m=>m?.type==='video'):null
+  const p={...entry?.supported_parameters,...output?.supported_parameters}
+  return videoLimits({...p,
+    duration:entry?.supported_durations??p.duration,
+    resolution:entry?.supported_resolutions??p.resolution,
+    aspect_ratio:entry?.supported_aspect_ratios??p.aspect_ratio,
+    generate_audio:entry?.supports_generate_audio??entry?.supports_audio??p.generate_audio
+  })
+}
+function bindVideo(row,entry,routes,listed){
+  const recipe=row.recipe
+  const path=recipe?.variant?recipe.variant+'/'+recipe.path:recipe?.path??row.native??'video/generations'
+  const limits={...listed?.limits,...row.limits,...videoEvidence(entry),...schemaLimits('video',routes,row.id,path)}
+  if(Object.keys(limits).length)row.limits=limits
+}
 function discover(row,listed,routes,baseUrl){
   if(!listed||listed.id!==row.id||row.edit||row.native&&row.native!==native.image&&row.native!==native.video)return
   const family=familyOf(row.id)
@@ -54,6 +70,10 @@ function discover(row,listed,routes,baseUrl){
   const find=suffix=>paths.find(p=>p===suffix||p.endsWith('/'+suffix))
   function set(type,path,props={}){
     const t=templates[type]
+    if(t.kind==='video'&&t.maxRefs){
+      const max=listed.noImages?0:listed.frames??listed.inputCount
+      if(Number.isInteger(max))props.refs=Math.min(t.maxRefs,max)
+    }
     const recipe=cleanRecipe(t.kind,{type,path,family,...props})
     if(!recipe)return
     if(!row.kinds.includes(t.kind))row.kinds.push(t.kind)
@@ -84,7 +104,10 @@ function discover(row,listed,routes,baseUrl){
     const r=routes.find(r=>r?.method==='POST'&&r.endpoint?.endsWith?.('video/generations'))
     const fields=(r?.requestBody?.content?.['application/json']?.schema??r?.request_schema)?.properties
     if(fields?.width&&fields.height&&fields.image)return set('dimensions')
-    if(video&&listed.inputImages&&(fields?.frame_images||fields?.input_references))return set('clipJson')
+    if(video&&listed.inputImages&&(fields?.frame_images||fields?.input_references)){
+      const max=fields.input_references?.maxItems??fields.frame_images?.maxItems
+      return set('clipJson',undefined,Number.isInteger(max)&&max>=0?{refs:Math.min(5,max)}:{})
+    }
   }
   if(paths.includes('t2a_v2'))return set('hex')
   if(paths.some(p=>/^text-to-speech\/{voice(?:_id)?}$/.test(p)))return set('voice')
@@ -146,7 +169,10 @@ export async function readCatalog(baseUrl, credential, id, transport=globalThis.
         if(!row.native)inspectImage(row,listed,routesOf(info))
         discover(row,listed,routesOf(info),baseUrl)
       }
-    if(kinds.length===1&&!row.native){
+    if(kinds.length===1&&kinds[0]==='video'){
+      const routes=routesOf(info)
+      bindVideo(row,info,routes.length?routes:[info],listed?.id===id?listed:null)
+    }else if(kinds.length===1&&!row.native){
       const limits=schemaLimits(kinds[0],Array.isArray(info)?info:Array.isArray(info?.endpoints)?info.endpoints:[info])
       if(limits)row.limits=limits
     }
@@ -167,7 +193,7 @@ export async function readCatalog(baseUrl, credential, id, transport=globalThis.
     const imageInput=revisionTier(key)&&['text','image'].every(x=>inputs.includes(x))&&(!prior||prior.imageInput)
     const routes=section?[{method:'POST',endpoint:section==='image'?'images':'videos'}]:routesOf(entry)
     const noImages=prior?.noImages||inputs.length>0&&!inputs.includes('image')
-    const limits=kinds.length===1&&Array.isArray(routes)?schemaLimits(kinds[0],routes):undefined
+    const limits=kinds.length===1&&Array.isArray(routes)?schemaLimits(kinds[0],routes,key):undefined
     const row={id:key,imageInput,...(noImages?{noImages:true}:{}),...(limits||prior?.limits?{limits:limits||prior.limits}:{}),kinds:prior?prior.kinds.filter(k=>kinds.includes(k)):kinds,
       outputs:prior?prior.outputs.filter(k=>outputs.includes(k)):outputs}
     if(inputs.includes('image'))row.inputImages=true
@@ -177,16 +203,17 @@ export async function readCatalog(baseUrl, credential, id, transport=globalThis.
       if(Array.isArray(p?.aspect_ratio?.values))row.ratios=p.aspect_ratio.values.filter(r=>typeof r==='string'&&/^\d+:\d+$/.test(r))
       if(Number.isInteger(p?.input_references?.max))row.inputCount=Math.max(0,Math.min(16,p.input_references.max))
       if(Array.isArray(p?.resolution?.values))row.tiers=p.resolution.values.filter(v=>['1K','2K','4K','8K'].includes(v))
-      if(outputs.includes('video')){
-        const limits=schemaLimits('video',[{method:'POST',endpoint:'video/generations',request_schema:{properties:{
-          duration:{enum:entry.supported_durations},resolution:{enum:entry.supported_resolutions},aspect_ratio:{enum:entry.supported_aspect_ratios}
-        }}}])
-        if(limits)row.limits=limits
+      if(outputs.includes('video')||kinds.includes('video')){
+        const vp=entry.output_modalities?.find?.(m=>m?.type==='video')?.supported_parameters??entry.supported_parameters
+        const refs=vp?.input_references?.max??vp?.input_references?.maxItems
+        if(Number.isInteger(refs)&&refs>=0)row.inputCount=Math.min(5,refs)
         if(Array.isArray(entry.supported_frame_images))row.frames=Math.min(2,entry.supported_frame_images.length)
+        if(row.inputCount!=null&&row.frames==null)row.frames=row.inputCount
         if(section==='video'&&row.frames==null&&!inputs.includes('image'))row.frames=0
       }
       inspectImage(row,row,routes)
       discover(row,row,routes,baseUrl)
+      if(row.kinds.length===1&&row.kinds[0]==='video'||!row.kinds.length&&outputs.includes('video'))bindVideo(row,entry,routes)
     }
     records.set(key,row)
   }

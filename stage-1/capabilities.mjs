@@ -1,4 +1,4 @@
-import {contract,modelOptions,recipeIssue,modes} from './media-library.mjs'
+import {contract,modelOptions,recipeIssue,modes,videoOptions,declaredSeconds,validVideoResolution,videoRatios} from './media-library.mjs'
 import { validModelId, nativeRatios, validFrames } from './model.mjs'
 
 // Only the generation routes actually implemented by this host. Input modalities,
@@ -39,7 +39,7 @@ export function enabledModels(channel) {
   return Object.fromEntries(kinds.map(kind=>[kind,channel.models[kind].filter(row=>
     validModelId(row.id) && allowedRoute(kind,row.endpoint) &&
     (kind!=='image'||channel.imagePath===endpoints.image)
-  ).map(({id,cnyPerUnit,endpoint,limits,edit,field,recipe})=>({id,cnyPerUnit,...(recipe?{recipe,...(kind==='video'&&recipe.refs?{native:true}:{})}:{}),...(kind==='image'&&endpoint===endpoints.image&&edit?{edit}:{}),...(limits&&endpoint===endpoints[kind]?{limits}:{}),...(endpoint===imageField?{field:field||imageProfile()}:endpoint===native[kind]?{native:true}:{})}))]))
+  ).map(({id,cnyPerUnit,endpoint,limits,edit,field,recipe,extraResolutions,priceUnit,rateTiers})=>({id,cnyPerUnit,...(priceUnit?{priceUnit}:{}),...(rateTiers?{rateTiers}:{}),...(extraResolutions?{extraResolutions}:{}),...(recipe?{recipe,...(kind==='video'&&recipe.refs?{native:true}:{})}:{}),...(kind==='image'&&endpoint===endpoints.image&&edit?{edit}:{}),...(limits&&(kind==='video'||endpoint===endpoints[kind])?{limits}:{}),...(endpoint===imageField?{field:field||imageProfile()}:endpoint===native[kind]?{native:true}:{})}))]))
 }
 
 export function sameConnection(a,b) {
@@ -83,15 +83,52 @@ export function imageProblem(model,params,n,mask=false){
 }
 
 // Bounds describe the adapter, not a guarantee of account access. A matching
-// POST schema may only narrow these lists. Never accept extra request keys.
+// POST schema may supply additional validated video tokens. Never accept extra request keys.
 const supported={
   image:{size:['1024x1024','1536x1024','1024x1536'],count:[1,2,3,4]},
   video:{aspectRatio:['16:9','9:16','1:1'],resolution:['480p','720p','1080p'],duration:Array.from({length:12},(_,i)=>i+4)}
 }
 const names={count:'n',aspectRatio:'aspect_ratio'}
-export function schemaLimits(kind,records){
+export function videoLimits(properties={}){
+  const result={}
+  for(const [key,spec] of Object.entries({
+    duration:properties.duration??properties.seconds,
+    resolution:properties.resolution,
+    aspectRatio:properties.aspect_ratio??properties.aspectRatio??properties.ratio
+  })){
+    if(!spec)continue
+    const list=Array.isArray(spec)?spec:spec.enum??spec.values??(spec.const!=null?[spec.const]:null)
+    if(key==='duration'){
+      const low=spec.minimum??spec.min,high=spec.maximum??spec.max
+      if(!Array.isArray(list)&&!Number.isFinite(low)&&!Number.isFinite(high))continue
+      const times=Array.isArray(list)?list.map(v=>typeof v==='string'&&/^\d+s?$/.test(v)?parseInt(v,10):v):null
+      result.duration=declaredSeconds.filter(v=>(!times||times.includes(v))&&
+        (!Number.isFinite(low)||v>=low)&&(!Number.isFinite(high)||v<=high))
+    }else if(Array.isArray(list))result[key]=list
+  }
+  const audio=properties.generate_audio
+  if(audio!=null){
+    const allowed=audio.enum??audio.values??(typeof audio.const==='boolean'?[audio.const]:null)
+    if(audio===false)result.soundtrack=['default']
+    else if(audio===true||audio.type==='boolean'||Array.isArray(allowed))
+      result.soundtrack=['default',...(!allowed||allowed.includes(true)?['on']:[]),...(!allowed||allowed.includes(false)?['off']:[])]
+  }
+  return cleanLimits('video',result)
+}
+export function schemaLimits(kind,records,id,path=endpoints[kind]){
   const limits={}
   for(const r of records){
+    if(kind==='video'){
+      const route=r?.endpoint??r?.path??r?.route
+      if(r?.method?.toUpperCase?.()!=='POST'||typeof route!=='string'||route.replace(/^\/?(?:v1\/)?/,'').replace(/\/$/,'')!==path)continue
+      const content=r.requestBody?.content
+      const fields=(content?.['application/json']?.schema??content?.['multipart/form-data']?.schema??r.request_schema)?.properties
+      if(!fields||id&&[r.model,r.model_id,fields.model?.const].some(v=>v!=null&&v!==id)||
+        id&&Array.isArray(fields.model?.enum)&&!fields.model.enum.includes(id))continue
+      for(const [key,list] of Object.entries(videoLimits(fields)||{}))
+        limits[key]=limits[key]?limits[key].filter(v=>list.includes(v)):list
+      continue
+    }
     if(r?.method!=='POST'||typeof (r.endpoint??r.path)!=='string'||(r.endpoint??r.path).replace(/^\/?(?:v1\/)?/,'')!==endpoints[kind])continue
     const schema=r.requestBody?.content?.['application/json']?.schema??r.request_schema
     for(const [key,values] of Object.entries(supported[kind]||{})){
@@ -105,11 +142,20 @@ export function schemaLimits(kind,records){
   return Object.keys(limits).length?limits:undefined
 }
 export function cleanLimits(kind,limits){
+  if(kind==='video'){
+    const result={}
+    if(Array.isArray(limits?.resolution))result.resolution=[...new Set(limits.resolution.filter(validVideoResolution))]
+    for(const [key,values] of Object.entries({duration:declaredSeconds,aspectRatio:videoRatios,soundtrack:['default','on','off']})){
+      if(Array.isArray(limits?.[key]))result[key]=values.filter(v=>limits[key].includes(v))
+    }
+    return Object.keys(result).length?result:undefined
+  }
   const entries=Object.entries(supported[kind]||{}).filter(([key])=>Array.isArray(limits?.[key]))
   return entries.length?Object.fromEntries(entries.map(([key,values])=>[key,values.filter(v=>limits[key].includes(v))])):undefined
 }
 export function controlsFor(kind,model,hasRef=false){
   if(model?.recipe&&kind!=='speech')return modelOptions(model,hasRef)
+  if(kind==='video')return videoOptions(supported.video,cleanLimits(kind,model?.limits),model?.extraResolutions)
   if(kind==='image'&&model?.edit?.inlinePng&&!hasRef)return {size:model.limits?.size??model.edit.sizes,count:model.limits?.count?.filter(n=>n===1)??[1]}
   if(kind==='image'&&hasRef&&model?.edit)return {size:model.edit.sizes,count:[1]}
   if(kind==='image'&&model?.field)return {size:model.field.sizes,count:[1]}
@@ -121,7 +167,13 @@ export function fitParams(kind,model,params,hasRef=false){
   const options=controlsFor(kind,model,hasRef)
   for(const k of ['tier','quality','soundtrack'])if(!options[k])delete next[k]
   for(const [key,list] of Object.entries(options)){
-    if(!list.includes(params[key])&&list.length)next[key]=list[0]
+    if(!list.includes(params[key])&&list.length){
+      const same=kind==='video'&&key==='resolution'&&list.find(v=>v.toLowerCase()===String(params[key]).toLowerCase())
+      next[key]=same||list[0]
+      if(kind==='video'&&key==='duration'&&Number.isInteger(params.duration)){
+        next.duration=list.reduce((best,v)=>Math.abs(v-params.duration)<Math.abs(best-params.duration)?v:best)
+      }
+    }
   }
   return next
 }
@@ -129,7 +181,8 @@ export function videoProblem(model,params,n,mode){
   const options=controlsFor('video',model)
   if(!options.duration.includes(params.duration)||!options.resolution.includes(params.resolution)||!options.aspectRatio.includes(params.aspectRatio))
     return '请检查此模型支持的时长、分辨率和画幅'
-  if(n>(model?.recipe?.refs??5))return '当前视频模型参考帧数量超限'
+  if(!(options.soundtrack??['default']).includes(params.soundtrack??'default'))return '请重新选择视频声音设置'
+  if(n>ability('video',model).maxRefs)return '当前视频模型参考帧数量超限'
   if(model?.recipe){const issue=recipeIssue(model,params,n);if(issue)return issue}
   if((n||mode)&&(!(model?.native||model?.recipe?.refs)||!validFrames(mode,n)))return '当前视频模型或参考图组合不支持此模式'
   return null
@@ -176,7 +229,7 @@ export function ability(kind,model,standard=false){
   const maxRefs=spec?spec.maxRefs:local?(model.available?model.maxRefs:0):kind==='image'?
     model.field?.maxRefs??model.edit?.maxRefs??(model.native?5:standard?1:0):kind==='video'&&model.native?5:0
   const mask=kind==='image'&&!local&&(spec?!!spec.mask:model.edit?.mask===true)
-  const billing=local?(model.bridge?'桥接服务计费':'订阅额度'):({image:'按张',video:'按秒',speech:'按千字符'})[kind]
+  const billing=local?(model.bridge?'桥接服务计费':'订阅额度'):({call:'按次',minute:'按分钟',ceiling:'按次预留'})[model.priceUnit]||({image:'按张',video:'按秒',speech:'按千字符'})[kind]
   const input=kind==='speech'?(modes[spec?.mode]||'文本配音'):kind==='video'?(maxRefs===1?'文生视频 · 首帧':maxRefs?'文生视频 · 首帧 · 首尾帧 · 多图参考':'文生视频'):
     '文生图'+(maxRefs?' · 最多参考 '+maxRefs+' 张':'')+(mask?' · 蒙版编辑':'')
   return {maxRefs,mask,billing,input,options:local?{count:[1]}:controlsFor(kind,model)}

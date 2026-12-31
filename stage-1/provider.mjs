@@ -400,6 +400,7 @@ export function createProvider({
         const result=await data(await request(path,{body,auth:spec.auth,timeout:60000}))
         return checkId(result.id??result.task_id??result.data?.task_id)
       }
+      const audio=soundtrack&&soundtrack!=='default'?{generate_audio:soundtrack==='on'}:{}
       if(references.length || referenceMode){
         if(references.some(r=>!Buffer.isBuffer(r.bytes)||r.bytes.length>7*1024*1024||sniff(r.bytes)[0]!=='image'||sniff(r.bytes)[1]!==r.mediaType)||
           references.reduce((n,r)=>n+4*Math.ceil(r.bytes.length/3),0)>imageJsonLimit-32768)throw failure(400,'参考帧不符合视频输入限制')
@@ -407,10 +408,10 @@ export function createProvider({
           type:'image_url',image_url:{url:'data:'+r.mediaType+';base64,'+r.bytes.toString('base64')},
           role:referenceMode==='multi'?'reference_image':i===0?'first_frame':'last_frame'
         }))]
-        const response=await data(await request('content_generation/tasks',{body:{model,content,duration,resolution,ratio:aspectRatio,...unmarkedOutput},timeout:60_000}))
+        const response=await data(await request('content_generation/tasks',{body:{model,content,duration,resolution,ratio:aspectRatio,...audio,...unmarkedOutput},timeout:60_000}))
         return checkId(response.id??response.task_id)
       }
-      const body = { model, prompt:cleanVisualPrompt(prompt), duration, resolution, aspect_ratio: aspectRatio }
+      const body = { model, prompt:cleanVisualPrompt(prompt), duration, resolution, aspect_ratio: aspectRatio,...audio }
       const response = await data(await request('video/generations', { body, timeout: 30_000 }))
       return checkId(response.id ?? response.task_id)
     },

@@ -17,9 +17,13 @@ export function narration(graph,node){
   const edge=graph.edges.find(e=>e.target.nodeId===node.id&&e.target.portId==='text')
   return graph.nodes.find(n=>n.kind==='text'&&n.id===edge?.source.nodeId)?.params.text||''
 }
-function estimatedCents(kind, params, rate, recipe) {
-  if(['call','ceiling'].includes(recipe?.charge))return cents(rate,1)
-  if(kind==='video'&&recipe?.charge==='minute'&&Number.isInteger(params.duration)&&params.duration>0)return (cents(rate,params.duration)+59n)/60n
+function estimatedCents(kind, params, model) {
+  const { recipe, priceUnit, rateTiers } = model
+  const tier=rateTiers && Object.keys(rateTiers).find(k=>k.toLowerCase()===params.resolution?.toLowerCase())
+  const rate=tier ? rateTiers[tier] : model.cnyPerUnit
+  const charge = priceUnit || recipe?.charge
+  if(['call','ceiling'].includes(charge))return cents(rate,1)
+  if(kind==='video'&&charge==='minute'&&Number.isInteger(params.duration)&&params.duration>0)return (cents(rate,params.duration)+59n)/60n
   if(kind==='speech'){
     const length=[...(params.text||'')].length
     return length>0&&length<=3000?(cents(rate,length)+999n)/1000n:null
@@ -30,7 +34,7 @@ function estimatedCents(kind, params, rate, recipe) {
 
 export function submissionQuote(kind, params, model) {
   if (model?.cnyPerUnit == null) return null
-  const cost = estimatedCents(kind, params, model.cnyPerUnit, model.recipe)
+  const cost = estimatedCents(kind, params, model)
   return cost !== null && cost <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(cost) : null
 }
 
@@ -43,7 +47,7 @@ export function funding(graph, { available, models, concurrency, maxRunCny }) {
   const prices = paidNodes.map(node => modelFor(models, node.kind, node.params))
   if (prices.some(model => !model)) return { paidNodes, eligible, issue: '所选模型已不在渠道配置里，请重新选择' }
   if (prices.some(model => model.cnyPerUnit == null))
-    return { paidNodes, eligible, issue: '价格未核定，请填写所有付费节点的单价，或使用模拟运行' }
+    return { paidNodes, eligible, issue: '价格未核定，请在模型管理同步价格或填写单价，或使用模拟运行' }
   for(const [index,node] of paidNodes.entries()){
     if(isNarration(node)){
       const text=narration(graph,node)
@@ -61,7 +65,7 @@ export function funding(graph, { available, models, concurrency, maxRunCny }) {
       :imageProblem(prices[index],node.params,count,node.creation?.maskId||node.params.useMask==='on')
     if(issue)return {paidNodes,eligible,issue}
   }
-  const costs = paidNodes.map((node, index) => estimatedCents(node.kind, isNarration(node)?{text:narration(graph,node)}:node.params, prices[index].cnyPerUnit,prices[index].recipe))
+  const costs = paidNodes.map((node, index) => estimatedCents(node.kind, isNarration(node)?{text:narration(graph,node)}:node.params, prices[index]))
   if (costs.some(cost => cost === null)) return { paidNodes, eligible, issue: '请检查付费节点的张数或时长' }
   const total = costs.reduce((sum, value) => sum + value, 0n)
   const peak = costs.reduce((highest, value) => value > highest ? value : highest, 0n)

@@ -1,12 +1,13 @@
+import {PriceSync,PriceField,VideoSizes} from './model-tools.jsx'
 import {ProtocolPanel, AudioOptions} from './protocol-panel.jsx'
-import {contract,modes,charges,audioIssue} from './media-library.mjs'
+import {contract,modes,audioIssue} from './media-library.mjs'
 import {submissionQuote,yuan} from './budget.mjs'
 import {uniqueId} from './compat.mjs'
 import { useEffect, useRef, useState } from 'react'
 import { hostAgents } from './host-agents.mjs'
 import { ability } from './capabilities.mjs'
 import { Icon } from './studio.jsx'
-import { endpoints, native, verifiedEndpoint, imageField, kinds, labels, unit, sameConnection } from './capabilities.mjs'
+import { endpoints, native, verifiedEndpoint, imageField, kinds, labels, sameConnection } from './capabilities.mjs'
 import { validModelId } from './model.mjs'
 
 const empty=()=>({image:[],video:[],speech:[]})
@@ -42,7 +43,8 @@ export function ChannelPanel({hostCatalog,assets=[],tools,field:writeDraft,reque
   const catalogPanel=useRef(null)
   const [confirmClose,ask]=useState(false)
   const [checking,setChecking]=useState(false)
-  const changed=name!==(snapshot?.name||'')||JSON.stringify(snapshot?.config||blank)!==JSON.stringify(config)
+  const [defaultKey,setDefaultKey]=useState(blank.credentialEnv)
+  const changed=name!==(snapshot?.name||'')||JSON.stringify(snapshot?.config||{...blank,credentialEnv:defaultKey})!==JSON.stringify(config)
   const connected=sameConnection(snapshot?.config,config)
   const canRead=connected&&snapshot?.ready
   const rows=config.models[kind]
@@ -72,7 +74,9 @@ export function ChannelPanel({hostCatalog,assets=[],tools,field:writeDraft,reque
   function receive(r){
     setCustom([]);setExtras({});setAssetId('');setTranscript('')
     setAdding(false);setRemoving(null)
-    setSnapshot(r);rename(r.name||'');edit(r.config||blank)
+    const key=r.id==='new'?'DSB_CANVAS_'+uniqueId().slice(0,8).toUpperCase():blank.credentialEnv
+    setDefaultKey(key)
+    setSnapshot(r);rename(r.name||'');edit(r.config||{...blank,credentialEnv:key})
     index(null);suggest([]);setUnverified(0);query('');setVerify(null);ask(false);decide('')
   }
   async function inspect(id){
@@ -110,7 +114,7 @@ export function ChannelPanel({hostCatalog,assets=[],tools,field:writeDraft,reque
   function add(id){
     if(used.has(id)||!catalog?.some(m=>m.id===id&&m.kinds.includes(kind)))return
     models(kind,[...rows,{id,endpoint:verifiedEndpoint(catalog.find(m=>m.id===id),kind),recipe:catalog.find(m=>m.id===id).recipe,field:catalog.find(m=>m.id===id).field,limits:catalog.find(m=>m.id===id).limits,edit:catalog.find(m=>m.id===id).edit,cnyPerUnit:null}])
-    query('');say('请核对单价后保存。')
+    query('');say('可同步价格或先保存模型。')
   }
   const requested=useRef(false)
   useEffect(()=>{
@@ -154,7 +158,7 @@ export function ChannelPanel({hostCatalog,assets=[],tools,field:writeDraft,reque
           return
         }
         say(!matches.length?'未确认可用的媒体生成接口，已阻止添加。':matches.includes(kind)?
-          '已核验'+labels[kind]+'接口，请确认单价并保存。':'此模型仅支持'+matches.map(k=>labels[k]).join('、')+'，请切换分类。')
+          '已核验'+labels[kind]+'接口，可同步价格或先保存。':'此模型仅支持'+matches.map(k=>labels[k]).join('、')+'，请切换分类。')
       }else{
         const count=records.filter(m=>m.kinds.length).length
         say('已识别 '+count+' 个媒体模型，隐藏 '+hidden+' 项。'+(skipped?skipped+' 项查询失败。':unverified?'可输入关键词批量核验。':''))
@@ -172,7 +176,7 @@ export function ChannelPanel({hostCatalog,assets=[],tools,field:writeDraft,reque
       receive(r)
       if(r.id===r.active){pick('');await refresh()}
       if(r.ready)go('models')
-      say(r.ready?'已保存。生成前请核对用量。':'已保存。请在宿主中配置专用环境变量后重启。')
+      say(r.ready?'已保存。生成前请核对用量。':'已保存。请按「服务连接」里的说明设置 API 密钥。')
     }catch(e){say(e.message)}finally{setBusy(false)}
   }
   async function create(){
@@ -217,7 +221,7 @@ export function ChannelPanel({hostCatalog,assets=[],tools,field:writeDraft,reque
   </section>
   const controlsDisabled=busy||!snapshot||snapshot.invalid
   const connectionStatus=!snapshot?'读取中':snapshot.invalid?'配置异常':!connected?'待连接':snapshot.ready?'密钥已加载':'缺少密钥'
-  const saveDisabled=controlsDisabled||!name.trim()||!changed||!priced||config.maxRunCny==null||config.maxRunCny<0||!config.baseUrl||!config.credentialEnv
+  const saveDisabled=controlsDisabled||!name.trim()||!changed||config.maxRunCny==null||config.maxRunCny<0||!config.baseUrl||!config.credentialEnv
   return <dialog ref={dialog} aria-label="生成设置" className="settings-panel" onCancel={e=>{e.preventDefault();dismiss()}}>
     <header className="config-head">
       <span><Icon name="settings" size={20}/></span><strong>生成设置</strong>
@@ -284,12 +288,14 @@ export function ChannelPanel({hostCatalog,assets=[],tools,field:writeDraft,reque
               </div>
             </>}
           </section>}
-          <div className="config-row list-head"><b>已添加 · {labels[kind]}</b><small>{rows.some(r=>r.recipe?.charge&&r.recipe.charge!=='default')?'单价（元 · 见模型单位）':'单价（'+unit[kind]+'）'}</small></div>
+          {connected&&rows.length>0&&kind!=='speech'&&<PriceSync key={snapshot.id+kind+snapshot.revision} rows={rows} kind={kind} snapshot={snapshot} request={request}
+            busy={busy} setBusy={setBusy} say={say} apply={next=>models(kind,next)}/>}
+          <div className="config-row list-head"><b>已添加 · {labels[kind]}</b><small>估算单价（可稍后同步）</small></div>
           {rows.length===0&&<div className="empty-rows">尚未添加{labels[kind]}模型{kind==='image'&&subscriptions.some(p=>p.available)?'，可直接使用本地订阅':''}</div>}
           {rows.map((row,i)=><div key={row.id} className="model-block"><div className="model-entry">
             <div><b title={row.id}>{row.id}</b>{row.endpoint&&row.endpoint===native[kind]&&<small className="native-tag">{kind==='video'?'首帧 · 首尾帧 · 多图':'10 种画幅 · 最多参考 5 张'}</small>}
               {kind==='image'&&row.endpoint===imageField&&<small className="native-tag">输出 1 张 · 最多参考 {row.field?.maxRefs??14} 张</small>}
-              {row.recipe&&<small className="native-tag">{contract(row.recipe).title} · {row.recipe.charge!=='default'?charges[row.recipe.charge]:unit[kind]}{row.recipe.refs?' · 最多参考 '+row.recipe.refs+' 张':''}</small>}
+              {row.recipe&&<small className="native-tag">{contract(row.recipe).title}{row.recipe.refs?' · 最多参考 '+row.recipe.refs+' 张':''}</small>}
               {!row.recipe&&row.endpoint===endpoints[kind]&&<small className="native-tag">{ability(kind,row,config.imageFormat==='task-content').input} · {ability(kind,row).billing}{row.edit?' · 编辑每次 1 张':''}</small>}
               {row.endpoint&&row.limits&&<small className="native-tag">已按接口说明限制可选参数</small>}
               <div className="row-actions">
@@ -298,10 +304,12 @@ export function ChannelPanel({hostCatalog,assets=[],tools,field:writeDraft,reque
                 <button className="text-action" onClick={()=>defaultModel(i)}>设为默认</button>}
               {kind!=='speech'&&canRead&&(row.endpoint===endpoints[kind]||row.endpoint===imageField)&&<button className="text-action" onClick={()=>lookup(row.id,undefined,true)}>核验参数与参考图</button>}
               </div></div>
-            <input type="number" min="0" step="any" placeholder="单价" aria-label={row.id+' 单价'} value={row.cnyPerUnit??''}
-              onChange={e=>models(kind,rows.map((r,n)=>n===i?{...r,cnyPerUnit:amount(e)}:r))}/>
+            <PriceField kind={kind} row={row} update={patch=>models(kind,rows.map(r=>r===row?{...r,...patch}:r))}/>
             <button aria-label={'移除 '+row.id} title="移除模型" onClick={()=>setRemoving(row.id)}><Icon name="close" size={15}/></button>
           </div>
+          {kind==='video'&&row.endpoint&&<VideoSizes row={row} update={patch=>models(kind,rows.map(r=>r===row?{...r,...patch}:r))}/>}
+          {row.rateTiers&&<small>分档估算 · {Object.entries(row.rateTiers).map(([size,rate])=>size+' ¥'+rate).join(' / ')} 每秒，其他按最高价</small>}
+          {row.priceUnit==='ceiling'&&<small>按一次提交预留，仅用于预算估算，实际扣费以账单为准。</small>}
           {removing===row.id&&<div className="info-box remove-model">
             <span>从当前渠道移除这个模型？</span>
             <button onClick={()=>setRemoving(null)}>取消</button>
@@ -312,23 +320,34 @@ export function ChannelPanel({hostCatalog,assets=[],tools,field:writeDraft,reque
             if(used.has(id)&&!rows.some(r=>r.id===id)){say('该 ID 已用于其他分类');return false}
             const next={id,endpoint:endpoints[kind],recipe,cnyPerUnit:null}
             models(kind,rows.some(r=>r.id===id)?rows.map(r=>r.id===id?next:r):[...rows,next])
-            setCustom(old=>[...new Set([...old,id])]);say('已应用，请核对计费单位，填入单价并保存模型。')
+            setCustom(old=>[...new Set([...old,id])]);say('已应用，可同步价格或先保存模型。')
             return true
           }}/>
         </fieldset>
 
       </>:screen==='connect'?<>
         <h3>自定义渠道</h3>
-        <p>保存连接后，到「模型管理」选模型并填写单价。</p>
-        {snapshot?.config&&connected&&!snapshot.ready&&<div className="info-box key-help">
-          <strong>宿主未加载密钥</strong>
-          <span>检查系统环境变量 <code>{snapshot.config.credentialEnv}</code>，设置后重新启动宿主。请勿在此粘贴密钥。</span>
-        </div>}
+        <p>保存连接后，在「模型管理」添加模型并同步价格。</p>
         <fieldset disabled={controlsDisabled} className="connection-form">
           <label>渠道名称<input maxLength={32} placeholder="给这个渠道起个名字" value={name} onChange={e=>{rename(e.target.value);say('');ask(false)}}/></label>
-          <label>接口基址<input type="url" placeholder="https://gateway.example.test/v1" value={config.baseUrl} onChange={e=>field('baseUrl',e.target.value.trim())}/></label>
-          <label>凭据变量名<input aria-label="凭据变量名" value={config.credentialEnv} autoComplete="off" spellCheck={false} onChange={e=>field('credentialEnv',e.target.value.trim())}/></label>
-          <small>只填 DSB_CANVAS_ 开头的变量名，密钥保存在系统中。</small>
+          <label>服务地址<input aria-label="接口基址" type="url" onBlur={()=>{
+            if(/^https:\/\/[^/?#]+\/?$/.test(config.baseUrl))field('baseUrl',config.baseUrl.replace(/\/$/,'')+'/v1')
+          }} placeholder="https://gateway.example.test/v1" value={config.baseUrl} onChange={e=>field('baseUrl',e.target.value.trim())}/></label>
+          <section className={canRead?'key-steps':'key-steps key-help'}>
+            <strong>API 密钥 · {canRead?'已加载':'待设置'}</strong>
+            <details key={snapshot?.id} open={!canRead}>
+              <summary>{canRead?'查看密钥设置':'如何设置？'}</summary>
+              <p>在 Windows 搜索「编辑账户的环境变量」，在用户变量中点「新建」。</p>
+              <code>{config.credentialEnv}</code>
+              <button onClick={async()=>{try{await navigator.clipboard.writeText(config.credentialEnv);say('已复制名称')}catch{say('请选中上方名称复制')}}}>复制名称</button>
+              <p>变量名粘贴上面的名称，变量值填写渠道 API Key，保存后重新启动宿主。</p>
+              <details><summary>使用已有变量名</summary>
+                <label>系统中的名称<input aria-label="系统中的名称" value={config.credentialEnv} autoComplete="off" spellCheck={false}
+                  onChange={e=>{const value=e.target.value.trim();if(/^[A-Z0-9_]{0,66}$/.test(value))field('credentialEnv',value)}}/></label>
+                <small>名称以 DSB_CANVAS_ 开头，此处只填名称。</small>
+              </details>
+            </details>
+          </section>
           {canRead&&<button onClick={()=>{navigate('models');lookup()}}>测试连接 · 读取模型目录</button>}
           <div><label>单次预算（元）<input type="number" min="0" step="0.01" placeholder="必填" value={config.maxRunCny??''} onChange={e=>field('maxRunCny',amount(e))}/></label>
           <label>最大并发数<input type="number" min="1" max="16" value={config.concurrency??''} onChange={e=>field('concurrency',amount(e))}/></label></div>
@@ -337,7 +356,7 @@ export function ChannelPanel({hostCatalog,assets=[],tools,field:writeDraft,reque
           {config.imagePath!==endpoints.image&&<button onClick={()=>field('imagePath',endpoints.image)}>切换到标准图片生成路径</button>}
           </details>
         </fieldset>
-        <p>预算按填写的单价估算，实际费用以渠道账单为准。</p>
+        <p>预算按保存的价格估算，实际费用以渠道账单为准。</p>
       </>:snapshot&&snapshot.id!==snapshot.active?<p>请先切换到此渠道，或选择当前使用的渠道合成语音。</p>:!snapshot?.ready||!active||changed?<><h3>语音合成</h3>
         <p>请先添加通过核验的配音模型、保存单价并确认渠道凭据可用。</p>
         <button onClick={()=>{select('speech');navigate('models')}}>管理语音模型</button></>:
@@ -362,7 +381,7 @@ export function ChannelPanel({hostCatalog,assets=[],tools,field:writeDraft,reque
     </div>
     <footer className="config-foot">
       {confirmClose?<><span>放弃未保存的设置？</span><button onClick={()=>ask(false)}>继续编辑</button><button onClick={close}>放弃更改</button></>:
-        <><div role="status">{notice||(busy?'处理中…':!priced?'请为模型填写单价':pending?pending+' 个模型待核验，暂不可用':changed?'更改尚未保存':snapshot?.ready?'已检测到渠道凭据':'未连接自定义渠道')}</div>
+        <><div role="status">{notice||(busy?'处理中…':!priced?'未定价模型可保存，付费前请同步价格或设置预留':pending?pending+' 个模型待核验，暂不可用':changed?'更改尚未保存':snapshot?.ready?'已检测到渠道凭据':'未连接自定义渠道')}</div>
         {screen!=='speech'&&<button className="primary" disabled={saveDisabled} onClick={save}>{screen==='connect'?'保存连接':'保存模型'}</button>}</>}
     </footer>
   </dialog>

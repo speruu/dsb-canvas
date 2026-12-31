@@ -1,3 +1,4 @@
+import { validVideoResolution } from './media-library.mjs'
 import {familyOf} from './families.mjs'
 import { cleanRecipe } from './media-library.mjs'
 import { createHash } from 'node:crypto'
@@ -41,7 +42,7 @@ export function parseChannel(value) {
         (entry.cnyPerUnit != null && (!Number.isFinite(entry.cnyPerUnit) || entry.cnyPerUnit < 0 || entry.cnyPerUnit > Number.MAX_SAFE_INTEGER / 15))))
       return disabled('config_invalid')
     if (new Set(entries.map(entry => entry.id)).size !== entries.length) return disabled('config_invalid')
-    models[kind] = entries.map(({ id, cnyPerUnit, endpoint, limits, edit, recipe }) => {
+    models[kind] = entries.map(({ id, cnyPerUnit, endpoint, limits, edit, recipe, priceUnit, extraResolutions, rateTiers }) => {
       const family=familyOf(id)
       const migration=kind==='image'&&endpoint==='generateContent'&&/^[\w.-]+$/.test(id)&&['flash','pro','small','layered'].includes(family)&&pathname==='/v1'
         ?{type:'parts',path:'v1beta/models/{model}:generateContent',family,refs:family==='small'?3:14}:undefined
@@ -49,7 +50,12 @@ export function parseChannel(value) {
       if(recipe&&!chosen)return {id,cnyPerUnit:null}
       const bounds=cleanLimits(kind,limits)
       const spec=kind==='image'&&endpoint==='images/generations'&&cleanEdit(edit)
-      return { id, ...(chosen?{recipe:chosen}:{}), ...(kind==='image'&&endpoint===imageField&&revisionTier(id)?{field:imageProfile(revisionTier(id))}:{}), cnyPerUnit:cnyPerUnit??null,...(spec?{edit:spec}:{}), ...(bounds?{limits:bounds}:{}),
+      const units = kind==='video' ? ['second','minute','call','ceiling'] : kind==='image' ? ['image','call','ceiling'] : ['1k_chars','call']
+      const extra = kind==='video' && Array.isArray(extraResolutions)
+        ? [...new Set(extraResolutions.filter(validVideoResolution))].slice(0,16) : []
+      const tiers = kind==='video' && priceUnit==='second' && record(rateTiers)
+        ? Object.fromEntries(Object.entries(rateTiers).filter(([k,v])=>validVideoResolution(k)&&Number.isFinite(v)&&v>0&&v<=cnyPerUnit)) : {}
+      return { id, ...(Object.keys(tiers).length?{rateTiers:tiers}:{}), ...(units.includes(priceUnit)?{priceUnit}:{}), ...(extra.length?{extraResolutions:extra}:{}), ...(chosen?{recipe:chosen}:{}), ...(kind==='image'&&endpoint===imageField&&revisionTier(id)?{field:imageProfile(revisionTier(id))}:{}), cnyPerUnit:cnyPerUnit??null,...(spec?{edit:spec}:{}), ...(bounds?{limits:bounds}:{}),
         ...(allowedRoute(kind,endpoint)&&(endpoint!==imageField||revisionTier(id))?{endpoint}:{}) }
     })
   }

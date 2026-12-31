@@ -17,7 +17,7 @@ const endpoint={method:'POST',endpoint:'/v1/video/generations',request_schema:{p
 }}}
 const lookup=async()=>Response.json({data:[{id:'clip',endpoints:[endpoint]}]})
 const [info]=await readCatalog(fixtureChannel.baseUrl,'',null,lookup)
-assert.deepEqual(info.limits,{duration:[6,10],resolution:['720p'],aspectRatio:['9:16']})
+assert.deepEqual(info.limits,{duration:[3,6,10,18],resolution:['720p'],aspectRatio:['9:16']})
 const movie={id:info.id,limits:info.limits,endpoint:'video/generations',cnyPerUnit:1}
 const image={id:'picture',endpoint:native.image,cnyPerUnit:1}
 const channel=parseChannel({...fixtureChannel,models:{image:[image],video:[movie]}})
@@ -114,7 +114,7 @@ try{
   assert.equal(await page.getByLabel('快捷尺寸').inputValue(),'2K')
   await page.getByLabel('快捷模型').selectOption('picture')
   await button('视频').click()
-  assert.deepEqual(await page.getByLabel('快捷秒数').locator('option').allTextContents(),['6','10'])
+  assert.deepEqual(await page.getByLabel('快捷秒数').locator('option').allTextContents(),['3','6','10','18'])
   await button('图片').click()
   const raw=await page.evaluate(()=>{
     const c=document.createElement('canvas')

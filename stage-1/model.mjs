@@ -1,4 +1,4 @@
-import {validExtra} from './media-library.mjs'
+import {validExtra,validVideoResolution,videoRatios} from './media-library.mjs'
 import {own,uniqueId} from './compat.mjs'
 import { validMovie } from './timeline.mjs'
 import { validSheets } from './sheets.mjs'
@@ -36,9 +36,9 @@ export const contracts = {
   video: {
     title: '生视频（模拟）', defaults: { duration: 5, resolution: '720p', aspectRatio: '16:9' },
     inputs: [input('prompt', ['text']), input('reference', ['image'], false)], outputs: [output('video', 'video')],
-    fields: [{ id: 'duration', label: '秒数', min: 4, max: 15 }, option('resolution', '分辨率', videoResolutions), option('aspectRatio', '比例', ratios)],
-    validate: ({ duration, resolution, aspectRatio }) => Number.isInteger(duration) && duration >= 4 && duration <= 15
-      && [...videoResolutions,'768P','2K'].includes(resolution) && [...ratios,'21:9','4:3','3:4'].includes(aspectRatio) ? null : '时长须为 4–15 秒整数，且分辨率和比例须有效',
+    fields: [{ id: 'duration', label: '秒数', min: 1, max: 60 }, option('resolution', '分辨率', videoResolutions), option('aspectRatio', '比例', ratios)],
+    validate: ({ duration, resolution, aspectRatio }) => Number.isInteger(duration) && duration >= 1 && duration <= 60
+      && validVideoResolution(resolution) && videoRatios.includes(aspectRatio) ? null : '时长须为 1–60 秒整数，且分辨率和比例须有效',
   },
   speech: {
     title: '语音（模拟）', defaults: { voice: voices[0], format: formats[0] },

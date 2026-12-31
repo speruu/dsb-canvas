@@ -1,5 +1,5 @@
 import {useState} from 'react'
-import {templates,authTypes,cleanRecipe,contract,charges} from './media-library.mjs'
+import {templates,authTypes,cleanRecipe,contract,charges,modelOptions} from './media-library.mjs'
 import {validModelId} from './model.mjs'
 
 export function ProtocolPanel({kind,rows,initial,apply,enabled,request}){
@@ -45,12 +45,17 @@ export function ProtocolPanel({kind,rows,initial,apply,enabled,request}){
         {['ratio','pictureTask','unified','inline','array'].includes(recipe.type)&&<label>参考字段<select value={recipe.field||(recipe.type==='unified'?'input_references':'image')} onChange={e=>field('field',e.target.value)}>
           {['image','images','image_urls','input_references'].map(f=><option key={f}>{f}</option>)}</select></label>}
         {base.mask&&<label>蒙版<select value={recipe.disableMask?'off':'on'} onChange={e=>field('disableMask',e.target.value==='off')}><option value="on">支持</option><option value="off">不支持</option></select></label>}
+        {kind==='video'&&['standard','framesV2'].includes(recipe.type)&&<label>视频声音<select value={recipe.disableAudio?'off':recipe.audio?'on':'default'}
+          onChange={e=>change({...recipe,audio:e.target.value==='on',disableAudio:e.target.value==='off'})}>
+          <option value="default">跟随渠道声明</option><option value="on">支持 generate_audio</option><option value="off">不支持</option></select></label>}
         {base.audio&&<label>视频声音<select value={recipe.disableAudio?'off':'on'} onChange={e=>field('disableAudio',e.target.value==='off')}><option value="on">可调</option><option value="off">不支持</option></select></label>}
         <label>计费单位<select aria-label="计费单位" value={recipe.charge||clean?.charge||'default'} onChange={e=>field('charge',e.target.value)}>
           {Object.entries(charges).filter(([k])=>k==='minute'?kind==='video':k!=='default'||!base.mode||base.mode==='speech').map(([k,t])=>
             <option value={k} key={k}>{k==='default'?{image:'按张',video:'按秒',speech:'按千字符'}[kind]:t}</option>)}</select></label>
       </>}
     </div>
+    {clean&&kind==='video'&&<p>分辨率 · {modelOptions({recipe:clean,limits:row?.limits,extraResolutions:row?.extraResolutions}).resolution.join(' / ')||'规格不兼容'}
+      {['seconds','dimensions'].includes(clean.type)?'（按像素尺寸发送）':'（按所选值原样发送）'}</p>}
     {notice&&<p>{notice}</p>}
     {invalidPathId&&<p className="warn">原生图文的模型 ID 不能包含路径。带前缀的别名请按渠道文档选择其他协议。</p>}
     {base&&!clean&&<p className="warn">请核对上限和生成路径。仅支持当前渠道下的相对接口路径。</p>}

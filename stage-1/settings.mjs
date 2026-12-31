@@ -1,3 +1,4 @@
+import {readPrices} from './price-source.mjs'
 import { writeFile, mkdir, readFile } from 'node:fs/promises'
 import {createHash} from 'node:crypto'
 import { join } from 'node:path'
@@ -59,6 +60,9 @@ export function settingsRoutes({route,projectRoute,readJson,json,dataRoot,config
           else if(!prior)throw failure(409,'该模型不支持'+labels[kind]+'生成接口')
         }else if(allowedRoute(kind,prior?.endpoint)&&requested===prior.endpoint)row.endpoint=prior.endpoint
         else if(!prior||requested)throw failure(409,'请先核验模型接口，再添加到相应分类')
+        if(kind==='video'&&row.endpoint&&row.endpoint!==endpoints[kind]&&(prior?.limits||valid&&evidence.limits)){
+          row.limits={...prior?.limits,...(valid?evidence.limits:{})}
+        }
         if(row.endpoint===endpoints[kind]){
           const mapping=valid?evidence.recipe:prior?.recipe
           if(mapping)row.recipe=mapping
@@ -81,6 +85,24 @@ export function settingsRoutes({route,projectRoute,readJson,json,dataRoot,config
       return json({recipe:hint(kind,id)})
     }),
     route('GET','/settings',async req=>json((await load()).describe(new URL(req.url).searchParams.get('profile')??undefined))),
+    route('POST','/model-prices',async req=>{
+      const {profile,revision,kind,ids,site}=await readJson(req)
+      if(!kinds.includes(kind)||!Array.isArray(ids)||!ids.length||ids.length>100||!ids.every(validModelId))
+        throw failure(400,'请选择需要同步的模型')
+      if(saving||querying)throw failure(409,'渠道正在使用，请稍后再试')
+      querying=true
+      try{
+        const book=await load()
+        const before=book.describe(profile)
+        const {channel}=book.select(profile)
+        if(before.invalid||before.revision!==revision||channel.state!=='configured')
+          throw failure(409,'请先保存连接，再读取价格')
+        const models=[...new Set(ids)].map(id=>({id,kind}))
+        const offers=await readPrices(channel,credential(channel),models,site===true)
+        if((await load()).describe(profile).revision!==revision)throw failure(409,'渠道已变化，请重新读取')
+        return json({offers})
+      }finally{querying=false}
+    }),
     route('POST','/model-catalog',async req=>{
       const {revision,id,filter,profile,detail,section}=await readJson(req)
       if(filter!=null&&(typeof filter!=='string'||filter.length>200||filter.trim().length<2||id!=null))throw failure(400,'请输入至少两个字符的搜索词')
@@ -163,8 +185,6 @@ export function settingsRoutes({route,projectRoute,readJson,json,dataRoot,config
         if(next.state!=='configured'||next.maxRunCny==null)throw failure(400,'请核对 HTTPS 基址、模型、价格与预算，地址须以 /v1、/v1beta、/v2 或 /v3 结尾')
         if(!prefix.test(next.credentialEnv)&&!(next.credentialEnv===old.credentialEnv && next.baseUrl===old.baseUrl))
           throw failure(400,'请使用 DSB_CANVAS_ 开头的专用环境变量名')
-        if(next.models.image.concat(next.models.video,next.models.speech).some(x=>x.cnyPerUnit==null))
-          throw failure(400,'所有模型须手动填写单价')
         if(old.baseUrl && old.baseUrl!==next.baseUrl && old.credentialEnv.toUpperCase()===next.credentialEnv.toUpperCase())
           throw failure(400,'切换渠道地址请使用新的专用凭据变量')
         checkedConfig(old,next,revision,input.manual)

@@ -17,6 +17,10 @@ const original=globalThis.fetch, errors=[], calls=[]
 globalThis.fetch=async(url,init)=>{
   calls.push([url,init.method])
   assert.equal(init.method,'GET')
+  if(url===new URL(initial.baseUrl).origin+'/api/pricing'){
+    assert.equal(init.headers.authorization,undefined)
+    return Response.json({data:['render-pro','studio-photo'].map(id=>({id,price:2,unit:'image',currency:'CNY'}))})
+  }
   assert.equal(init.headers.authorization,'Bearer '+credential)
   if(url===initial.baseUrl+'/models/reasoning/endpoints')return Response.json({endpoints:['/v1/responses']})
   if(url===initial.baseUrl+'/models/studio-photo/endpoints')
@@ -78,8 +82,11 @@ try{
   await button('待核验 · 检查接口').click()
   await panel.locator('.is-default').waitFor()
   await button('添加 render-pro').click()
-  assert.equal(await button('保存模型').isDisabled(),true)
-  await page.getByLabel('render-pro 单价').fill('2')
+  assert.equal(await button('保存模型').isDisabled(),false)
+  await button('同步价格').click()
+  await panel.getByRole('button',{name:/应用价格和规格/}).click()
+  assert.equal(await page.getByLabel('render-pro 单价').inputValue(),'2')
+  assert.equal(await page.getByLabel('studio-photo 单价').inputValue(),'1')
   await button('设为默认').click()
   await button('读取模型目录').click()
   await panel.getByText(/已识别 .*媒体模型/).waitFor()
@@ -115,7 +122,8 @@ try{
   try{
     await panel.getByLabel('渠道名称').fill('Second')
     await panel.getByLabel('接口基址').fill('https://other.example.test/v1')
-    await panel.getByLabel('凭据变量名').fill(extraEnv)
+    await panel.getByText('使用已有变量名').click()
+    await panel.getByLabel('系统中的名称').fill(extraEnv)
     await panel.getByLabel('单次预算（元）').fill('7')
     await button('保存连接').click()
     await panel.getByText(/当前仍使用/).waitFor()
@@ -128,7 +136,7 @@ try{
     await panel.getByText(/已启用 自定义渠道/).waitFor()
     assert.equal(await readFile(configFile,'utf8'),saved)
   }finally{delete process.env[extraEnv]}
-  assert.equal(calls.length,4)
+  assert.equal(calls.length,5)
   assert.ok(hostReads.length>=2)
   for(const data of hostReads)assert.deepEqual(data,{endpoint:'local-agents',payload:{}})
   assert.deepEqual(errors,[])
