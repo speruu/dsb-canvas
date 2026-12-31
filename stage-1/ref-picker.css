@@ -8,7 +8,11 @@
   flex-direction: column;
   gap: 8px;
   width: min(560px, 92vw);
-  max-height: min(64vh, 520px);
+  height: min(492px, calc(100dvh - 32px));
+  max-height: var(--picker-height, calc(100dvh - 32px));
+  translate: 0 var(--picker-shift, 0px);
+  overflow: auto;
+  overscroll-behavior: contain;
   padding: 12px;
   border: 1px solid var(--line, #e5e4f0);
   border-radius: 14px;
@@ -80,22 +84,22 @@
   margin-left: auto; background: #fff; border-color: #cdc9f5; color: #4c3ff0;
 }
 
-.rp-body { display: flex; gap: 10px; min-height: 0; flex: 1 1 auto; }
+.rp-body { display: flex; gap: 10px; min-height: 90px; flex: 1 1 0; }
 
 .rp-grid {
-  flex: 1 1 auto; min-width: 0;
+  flex: 1 1 0; min-width: 0; min-height: 0;
   display: grid; grid-template-columns: repeat(auto-fill, minmax(74px, 1fr));
   gap: 8px; align-content: start;
-  padding: 2px; overflow: auto;
+  padding: 2px; overflow: auto; scrollbar-gutter: stable;
   overscroll-behavior: contain;
 }
-.rp-cell { position: relative; }
+.rp-cell { position: relative; min-width: 0; }
 .studio .rp .rp-tile {
   position: relative; display: block; width: 100%; padding: 0; aspect-ratio: 1;
   border: 2px solid transparent; border-radius: 10px;
   background: #f4f3fb; overflow: hidden; cursor: pointer;
 }
-.studio .rp .rp-tile img { display: block; width: 100%; height: 100%; object-fit: cover; border-radius: 8px; }
+.studio .rp .rp-tile img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; border-radius: 8px; }
 .studio .rp .rp-tile:not(:disabled):hover { border-color: #cdc9f5; }
 .studio .rp .rp-cell.is-picked .rp-tile { border-color: #4c3ff0; box-shadow: 0 0 0 3px #4c3ff01f; }
 .studio .rp .rp-tile:focus-visible { outline: 2px solid #4c3ff0; outline-offset: 2px; }
@@ -130,13 +134,14 @@
 .studio .rp button.rp-more:not(:disabled):hover { background: #f2efff; }
 
 .rp-peek {
-  flex: 0 0 132px; display: flex; flex-direction: column; gap: 5px;
+  flex: 0 0 148px; min-width: 0; contain: size; overflow: hidden;
+  display: grid; grid-template-rows: minmax(0, 1fr) 18px 16px 26px; gap: 4px;
   padding: 8px; border: 1px solid #e5e4f0; border-radius: 11px; background: #fbfaff;
 }
-.rp-peek img { width: 100%; aspect-ratio: 1; object-fit: contain; border-radius: 8px; background: #f2f1fa; }
-.rp-peek b { font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rp-peek img { width: 100%; height: 100%; min-height: 0; min-width: 0; object-fit: contain; border-radius: 8px; background: #f2f1fa; }
+.rp-peek :is(b,small) { font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .rp-peek small { font-size: 11px; color: #6f6b86; }
-.rp-peek-hint { margin: auto 0; text-align: center; }
+.rp-peek-hint { grid-row: 1 / -1; margin: auto 0; text-align: center; }
 
 .studio .rp button.rp-link {
   padding: 0; border: 0; border-radius: 6px;
@@ -182,20 +187,19 @@
 .studio .rp .rp-foot button.primary:disabled { opacity: .5; cursor: not-allowed; }
 .studio .rp button:focus-visible { outline: 2px solid #4c3ff0; outline-offset: 2px; }
 
-.studio .quickdock:has(.rp) { overflow: visible; }
+.studio .simple .quickdock:has(.rp), .studio .quickdock:has(.rp) { overflow: visible; }
 
 /* 窄屏：贴着创作栏向上展开，隐藏侧栏预览 */
-@media (max-width: 640px) {
+@container dock (max-width: 550px) {
   .rp {
     left: -6px;
     right: -6px;
     width: auto;
-    max-height: min(72vh, 540px);
     padding: 10px;
   }
   .rp-body { display: block; }
   .rp-peek { display: none; }
-  .rp-grid { grid-template-columns: repeat(auto-fill, minmax(64px, 1fr)); max-height: 44vh; }
+  .rp-grid { grid-template-columns: repeat(auto-fill, minmax(64px, 1fr)); height: 100%; }
   .rp-chip span { max-width: 56px; }
   .rp-foot small { flex-basis: 100%; }
   .rp-foot > div { width: 100%; }

@@ -1,4 +1,4 @@
-.studio dialog.settings-panel{width:min(784px,95vw);height:min(568px,92dvh);max-height:94dvh;max-width:96vw;margin:auto;padding:0;overflow:hidden;font-size:13px;line-height:1.5;container:settings / inline-size}
+.studio dialog.settings-panel{width:min(840px,95vw);height:min(632px,92dvh);max-height:94dvh;max-width:96vw;margin:auto;padding:0;overflow:hidden;font-size:13px;line-height:1.5;container:settings / inline-size}
 .settings-panel[open]{display:grid;grid-template-rows:auto minmax(0,1fr) auto}
 .settings-panel :is(.config-row,.config-head,.config-foot,.kind-switch,.account-line,.search-id,.model-entry,button){display:flex;align-items:center;gap:9px}
 .settings-panel :is(button,summary){cursor:pointer}
@@ -33,7 +33,7 @@
 .kind-switch button[aria-pressed=true]{color:#5247cc;background:white;box-shadow:0 2px 5px #2c285214;font-weight:650}
 .kind-switch span{font-size:11px;color:#73758b;font-variant-numeric:tabular-nums}
 .list-head{margin:14px 0 8px}
-.settings-panel .model-entry{padding:9px 0;border-bottom:1px solid #f0f0f5}
+.settings-panel .model-entry{padding:10px 0}
 .model-entry div{flex:1}
 .model-entry b{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:600}
 .model-entry>button{border:0;padding:6px;color:#76798c}
@@ -80,3 +80,43 @@
 .protocol-fields :is(select,input){min-width:0;width:100%;max-width:100%;box-sizing:border-box}
 .protocol-tools p{line-height:1.6;font-size:12px}
 .settings-panel .transcript-result{width:100%;min-height:140px;resize:vertical;box-sizing:border-box}
+
+.settings-panel .channel-state {
+  color:#8a530e; background:#fff3df; font-size:12px; border-radius:7px; padding:4px 8px;
+}
+.settings-panel .channel-state[data-ready=true] { background:#e5f8f1; color:#127654 }
+.settings-panel .model-title { margin:0 0 12px }
+.settings-panel .model-add { border:1px solid #dddafa; border-radius:11px; overflow:hidden }
+.settings-panel .add-toggle {
+  width:100%; padding:9px 12px; border:0; justify-content:space-between;
+  background:#f7f7ff; color:var(--indigo); font-weight:600;
+}
+.settings-panel .add-toggle small { font-weight:400 }
+.settings-panel .model-add > :not(.add-toggle) { margin:10px 12px }
+.settings-panel .model-add .choices { max-height:155px; overflow:auto; overscroll-behavior:contain }
+.settings-panel .model-add .choices button { min-width:0 }
+.settings-panel .catalog-actions {
+  display:flex; gap:4px; flex-wrap:wrap; align-items:center; justify-content:space-between;
+}
+.settings-panel .model-block { border-bottom:1px solid var(--line) }
+.settings-panel .model-block:last-of-type { border-bottom:0 }
+.settings-panel .model-entry > div { grid-template-columns:minmax(0,1fr) }
+.settings-panel .model-entry .row-actions {
+  display:flex; gap:4px 12px; align-items:center; flex-wrap:wrap; max-width:100%;
+}
+.settings-panel .model-entry .native-tag { overflow-wrap:anywhere }
+.settings-panel .remove-model { margin-bottom:10px; flex-wrap:wrap; gap:6px }
+.settings-panel .remove-model span { margin-right:auto }
+.settings-panel .connection-advanced summary { padding:10px 0; font-weight:600 }
+.settings-panel .key-help { display:grid; gap:4px; margin-top:12px; overflow-wrap:anywhere }
+.settings-panel .key-help code { font-size:12px; color:var(--indigo) }
+.settings-panel .config-body fieldset { min-inline-size:0 }
+.settings-panel .config-foot>* { min-width:0 }
+@container settings (max-width:480px){
+  .settings-panel .model-entry { gap:4px }
+  .settings-panel .model-entry input { width:66px; padding:6px }
+  .settings-panel .add-toggle small { display:none }
+  .settings-panel .info-box { flex-wrap:wrap; gap:6px }
+  .settings-panel .profile-strip select { flex-basis:130px }
+  .settings-panel .config-foot button { flex-shrink:0 }
+}

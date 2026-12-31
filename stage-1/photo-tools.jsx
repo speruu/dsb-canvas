@@ -284,14 +284,14 @@ export function PhotoTools({ initial = 'expand', sources = [], assets = [], url,
       if (primary?.id === owner) setError('自动粗选失败，请用手绘保护区')
     } finally { setAutoBusy(false) }
   }
-  async function maskBlob() {
-    const canvas = maskCanvas.current
-    if (mode !== 'wash' || lock === 'free' || !canvas || !single) return null
+  async function maskBlob(canvas) {
     const data = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height).data
     let touched = false
     for (let i = 3; i < data.length; i += 4) { if (data[i]) { touched = true; break } }
-    if (!touched) return null
-    return await new Promise(resolve => canvas.toBlob(blob => resolve(blob), 'image/png'))
+    if (!touched) throw new Error('保护区已擦空，请重新涂抹或清空蒙版')
+    const blob = await new Promise(resolve => canvas.toBlob(resolve, 'image/png'))
+    if (!blob) throw new Error('保护蒙版导出失败，已停止提交')
+    return blob
   }
 
   const styleText = {
@@ -370,7 +370,7 @@ export function PhotoTools({ initial = 'expand', sources = [], assets = [], url,
   }, [model, size, tier])
 
   async function onSubmit() {
-    if (busy) return
+    if (busy || autoBusy) return
     if (!model) { setError('还没有可用的图片模型，请先在生成设置里配置'); return }
     if (!chosen.length) { setError('请至少选择一张原图'); return }
     if (mode === 'expand' && !(margins.top + margins.right + margins.bottom + margins.left)) {
@@ -383,18 +383,21 @@ export function PhotoTools({ initial = 'expand', sources = [], assets = [], url,
     }
     setBusy(true); setError('')
     try {
-      const mask = await maskBlob()
+      // 保留离屏画布，确认后才读取像素并编码。
+      const needsMask = mode === 'wash' && lock !== 'free' && single && painted
+      const canvas = maskCanvas.current
+      if (needsMask && !canvas) throw new Error('保护蒙版尚未就绪')
       const opts = {
         mode,
         margins: mode === 'expand' ? margins : { top: 0, right: 0, bottom: 0, left: 0 },
         lock: mode === 'wash' ? lock : undefined,
-        mask,
         strength: mode === 'wash' ? strength : undefined,
         preserve: mode === 'wash' ? [...preserve] : [],
       }
       const final = fitParams('image', model, { ...(params || {}), modelId: model.id }, true)
       await submit({
         sources: chosen,
+        readMask: needsMask ? () => maskBlob(canvas) : null,
         opts,
         prompt: prompt.trim(),
         params: final,
@@ -637,7 +640,7 @@ export function PhotoTools({ initial = 'expand', sources = [], assets = [], url,
           {' · '}生成后点「对比并保存」完成合成
         </div>
         {error && <span className="pt-error" role="alert">{error}</span>}
-        <button type="button" className="pt-submit" disabled={busy || !chosen.length}
+        <button type="button" className="pt-submit" disabled={busy || autoBusy || !chosen.length}
           onClick={onSubmit}>{busy ? '提交中…' : '提交审批'}</button>
       </footer>
     </div>

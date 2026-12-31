@@ -6,7 +6,8 @@ import { MaskEditor } from './mask-editor.jsx'
 import { charges } from './media-library.mjs'
 import { ability, fitParams, imageProblem, referenceProblem, videoProblem } from './capabilities.mjs'
 import { ParameterControls, quote } from './creator.jsx'
-import { modelFor, validFrames } from './model.mjs'
+import { modelFor } from './model.mjs'
+import { videoModes, frameLimit, frameIssue, switchFrames, moveEarlier } from './video-input.mjs'
 
 const marks = {
   artboard:'M6 2v20M18 2v20M2 6h20M2 18h20M9 14l3-4 3 4z',
@@ -189,6 +190,10 @@ export function QuickDock({attachRef,preview,generating,tools,field,project,requ
   const models=project.generation.models
   const sources=(status.sources||[]).filter(p=>p.available)
   const channel=project.generation.available && !!models.image?.length
+  const missingKey=project.generation.state==='credential_missing'
+  const showChannel=channel||missingKey||!!project.generation.channelName
+  const channelLabel=project.generation.channelName||'自定义渠道'
+  const channelHint=missingKey?'未加载密钥，请检查系统环境变量后重启宿主':'请在模型管理中启用对应模型'
   const kind=mode==='video'?'video':'image'
   // Pin the first usable source. Losing a subscription must never silently switch to a paid channel.
   const preferred=sources.find(p=>!p.experimental)
@@ -211,10 +216,21 @@ export function QuickDock({attachRef,preview,generating,tools,field,project,requ
   },[channelReady,model,kind,form,refs.length])
   const usable=versions.filter(v=>v.kind==='image'&&!!v.sha256)
   const oversized=usable.filter(v=>refs.includes(v.id)&&v.byteLength>7*1024*1024)
-  const videoInput=kind==='video'&&model?.native
   const caps=ability(kind,local?provider:model,project.generation.standardReferences??project.generation.imageReferences)
-  const max=local?provider.maxRefs:!ready?0:kind==='video'?videoInput?Math.min(caps.maxRefs,({first:1,pair:2,multi:5}[videoMode]||0)):0:
+  const capacity=kind==='video'&&ready?caps.maxRefs:0
+  const videoInput=capacity>0
+  const max=local?provider.maxRefs:!ready?0:kind==='video'?frameLimit(videoMode,capacity):
     caps.maxRefs
+  const videoIssue=kind==='video'&&ready&&(frameIssue(videoMode,capacity,refs.length)||
+    videoProblem(model,form.video,refs.length,videoMode==='text'?undefined:videoMode))
+  const [savedFrames,saveFrames]=useState(null)
+  const reserve=savedFrames?.project===project.projectKey&&savedFrames?.active===videoRefs?savedFrames:null
+  function selectVideoMode(id){
+    if(id===videoMode&&refs.length<=max)return
+    const next=switchFrames(videoRefs,reserve,frameLimit(id,capacity))
+    saveFrames(next.active.length<next.all.length?{...next,project:project.projectKey}:null)
+    changeVideoMode(id);setVideos(next.active);pick(false);warn('')
+  }
   const frameLabel=i=>videoInput&&['first','pair'].includes(videoMode)?(i?'尾帧':'首帧'):'参考图 '+(i+1)
   const disabled=busy||reading
   const [cleared,rememberClear]=useState(null)
@@ -228,6 +244,11 @@ export function QuickDock({attachRef,preview,generating,tools,field,project,requ
   },[cleared,kind,prompt,refs,source,model?.id,videoMode])
   function attach(items){
     if(disabled)return
+    if(kind==='video'&&!max){
+      collapse(false)
+      warn(!ready?'请先连接视频服务':videoInput?'请先切换到支持图片的模式':'当前模型仅支持文生视频')
+      return
+    }
     const large=items.filter(v=>v.kind==='image'&&v.sha256&&v.byteLength>7*1024*1024)
     if(!large.length){attachIds(items.map(v=>v.id));return}
     const key=project.projectKey
@@ -280,18 +301,16 @@ export function QuickDock({attachRef,preview,generating,tools,field,project,requ
   }
   const submit=()=>{
     if(disabled)return
-    if(!ready){settings(kind);return}
-    if(kind==='video'&&!videoInput&&refs.length){warn('当前模型不支持参考图，请先移除参考图或切换模型');return}
+    if(!ready){settings(missingKey?'connect':kind);return}
+    if(videoIssue)return
     if(mask&&!caps.mask){warn('当前来源不支持局部蒙版，请先移除蒙版或选择已核验的编辑模型');return}
     if(!prompt.trim()){text.current?.focus();return}
-    if(videoInput&&videoMode!=='text'&&!validFrames(videoMode,refs.length)){warn(videoMode==='pair'?'请依次添加首帧和尾帧':'请先添加参考图');return}
     if(oversized.length){warn('请先制作参考副本，原图会保留');return}
     const overflow=!local&&referenceProblem(model,[...refs.map(id=>usable.find(v=>v.id===id)?.byteLength||0),mask?.byteLength||0])
     if(overflow){warn(overflow);return}
     if(refs.some(id=>!usable.some(v=>v.id===id))){warn('项目中缺少该图片版本，请从素材库重新添加');return}
     if(refs.length>max){warn(max?'已选 '+refs.length+' 张，当前模型最多支持 '+max+' 张。请移除 '+(refs.length-max)+' 张或切换模型。':kind==='image'&&!local?'参考图接口尚未核验。请到生成设置 → 模型管理，核验参数与参考图并保存。':'当前模式不接收参考图，请切换模式或移除参考图。');return}
-    const issue=!local&&(kind==='image'?imageProblem(model,form.image,refs.length,mask):
-      videoProblem(model,form.video,refs.length,videoMode==='text'?undefined:videoMode))
+    const issue=!local&&kind==='image'&&imageProblem(model,form.image,refs.length,mask)
     if(issue){warn(issue);return}
     execute({mode:local?'subscription':mode,provider:local?provider:null,kind,params:local?{size:'1024x1024',count:1}:form[kind],prompt:prompt.trim(),refs,maskId:mask?.id,referenceMode:videoInput&&videoMode!=='text'?videoMode:undefined,ratio})
   }
@@ -356,14 +375,14 @@ export function QuickDock({attachRef,preview,generating,tools,field,project,requ
       <Tool name="star" label="提示词灵感" aria-expanded={inspire} disabled={disabled} onClick={()=>{pick(false);toggleIdeas(!inspire)}}>灵感</Tool>
       <div className="source-select">
         {kind==='image'&&<>
-        {first||sources.length?<label className="source-picker" data-paid={source==='channel'}>
-          <span>来源</span><select aria-label="图片来源" title={source==='channel'?(project.generation.channelName||'自定义渠道')+' · 按生成张数计费，提交前确认费用':provider?.experimental?'实验接口 · 账号及费用待核验':provider?.bridge?'本机桥接服务':'使用本地订阅额度'} disabled={disabled||status.checking} value={source} onChange={e=>{
+        {first||sources.length||showChannel?<label className="source-picker" data-paid={source==='channel'}>
+          <span>来源</span><select aria-label="图片来源" title={source==='channel'?channelLabel+' · '+(channel?'提交前确认费用':channelHint):provider?.experimental?'实验接口 · 账号及费用待核验':provider?.bridge?'本机桥接服务':'使用本地订阅额度'} disabled={disabled||status.checking} value={source} onChange={e=>{
           if(e.target.value==='settings'){settings('image');return}
           choose(e.target.value);pick(false);warn('')
         }}>
-          {!local&&!channelReady&&<option value={source} disabled>请选择来源</option>}
+          {!local&&!channelReady&&!(source==='channel'&&showChannel)&&<option value={source} disabled>请选择来源</option>}
           {sources.map(p=><option key={p.id} value={'local:'+p.id}>{p.bridge?'本机桥接':'本地订阅'} · {p.name}</option>)}
-          {channel&&<option value="channel">{model?.recipe?.charge&&model.recipe.charge!=='default'?charges[model.recipe.charge]:'按张付费'} · {project.generation.channelName||'自定义渠道'}</option>}
+          {showChannel&&<option value="channel">{model?.recipe?.charge&&model.recipe.charge!=='default'?charges[model.recipe.charge]:'按张付费'} · {channelLabel}{channel?'':missingKey?'（密钥未加载）':'（待配置）'}</option>}
           <option value="settings">管理生成来源…</option>
         </select></label>:<button disabled={disabled||status.checking} onClick={()=>settings('image')}>{status.checking?'检测中…':'连接图片服务'}</button>}
       </>}
@@ -372,8 +391,14 @@ export function QuickDock({attachRef,preview,generating,tools,field,project,requ
       </div>
     </div>
     {kind==='video'&&project.generation.channelName&&<small className="source-caption">视频来源 · {model?.recipe?.charge&&model.recipe.charge!=='default'?charges[model.recipe.charge]:'按秒付费'} · {project.generation.channelName}</small>}
-    {videoInput&&<div className="frame-switch">{[['text','文生视频'],['first','首帧'],['pair','首尾帧'],['multi','多图参考']].filter(([id])=>caps.maxRefs>1||id==='text'||id==='first').map(([id,title])=>
-      <button key={id} aria-pressed={videoMode===id} disabled={disabled} onClick={()=>{if(id!==videoMode){changeVideoMode(id);setVideos([]);pick(false);warn('')}}}>{title}</button>)}</div>}
+    {kind==='video'&&ready&&<div className="frame-switch">
+      {videoModes.filter(([, ,min])=>capacity>=min).map(([id,title])=>
+        <button type="button" key={id} aria-pressed={videoMode===id} disabled={disabled} onClick={()=>selectVideoMode(id)}>{title}</button>)}
+      <small role="status" className={videoIssue?'frame-issue':''}>
+        {videoIssue||(max?refs.length+' / '+max+' 张参考图':videoInput?'仅发送文字':'当前模型仅支持文字')}
+      </small>
+      {reserve&&<small>暂存 {reserve.all.length-refs.length} 张 · 修改素材前切回可恢复</small>}
+    </div>}
     <div className="q-fields" onDragOver={e=>{if(max&&e.dataTransfer.types.includes('Files')){e.preventDefault();e.stopPropagation()}}}
       onDrop={e=>{if(max&&e.dataTransfer.files.length){e.preventDefault();e.stopPropagation();if(!disabled)void upload(Array.from(e.dataTransfer.files))}}}>
       {max>0&&<Tool name="plus" label="添加参考图" className="refbtn" onClick={()=>{toggleIdeas(false);pick(!menu)}} disabled={disabled||refs.length>=max}><small>{videoInput&&['first','pair'].includes(videoMode)?frameLabel(Math.min(refs.length,max-1)):'参考图'}</small></Tool>}
@@ -381,7 +406,7 @@ export function QuickDock({attachRef,preview,generating,tools,field,project,requ
         onKeyDown={e=>{if((e.ctrlKey||e.metaKey)&&e.key==='Enter'&&!e.nativeEvent.isComposing)submit()}}
         onPaste={e=>{if(max&&e.clipboardData.files.length){e.preventDefault();void upload(Array.from(e.clipboardData.files))}}}
         onChange={e=>setPrompt(e.target.value)}
-        placeholder={kind==='video'?'描述主体动作、镜头运动和氛围…':max?'描述想要的画面，或添加参考图并说明修改区域…':'写下画面构想…'} />
+        placeholder={kind==='video'?videoModes.find(([id])=>id===videoMode)?.[3]:max?'描述想要的画面，或添加参考图并说明修改区域…':'写下画面构想…'} />
       <div className="writing-actions">
         <button type="button" aria-expanded={expanded} onClick={()=>{expand(!expanded);text.current?.focus()}}>{expanded?'缩小':'展开'}文案</button>
         <small>{prompt.length} / 4000</small>
@@ -394,8 +419,18 @@ export function QuickDock({attachRef,preview,generating,tools,field,project,requ
       }}>撤销清空</button>}
       </div>
     </div>
-    {refs.length>0&&<div className="q-refs">{refs.map((id,i)=><button key={id} disabled={disabled} onClick={()=>{setRefs(refs.filter(r=>r!==id));warn('')}} title={'移除'+frameLabel(i)}>
-    <img src={url({id})} alt={frameLabel(i)}/><span>×</span></button>)}{refs.length>1&&<button type="button" className="swap-frames" disabled={disabled} onClick={()=>setRefs([...refs].reverse())}>{videoInput&&videoMode==='pair'?'互换首尾':'反转顺序'}</button>}<small>{refs.length} / {max} 张参考图</small></div>}
+    {kind==='video'&&refs.length>0&&<div className="q-refs">
+      {refs.map((id,i)=><div key={id} className="video-frame">
+        <button type="button" disabled={disabled} onClick={()=>{setVideos(refs.filter(r=>r!==id));warn('')}} title={'移除'+frameLabel(i)} aria-label={'移除'+frameLabel(i)}>
+          <img src={url({id})} alt={frameLabel(i)}/><span>×</span></button>
+        {videoMode==='multi'&&i>0?<button type="button" className="swap-frames" disabled={disabled}
+          aria-label={'前移参考图 '+(i+1)} onClick={()=>setVideos(moveEarlier(refs,i))}>← 图 {i+1}</button>:
+          <small>{videoMode==='multi'?'图 1':frameLabel(i)}</small>}
+      </div>)}
+      {refs.length>1&&<button type="button" className="swap-frames" disabled={disabled} onClick={()=>setVideos([...refs].reverse())}>{videoMode==='pair'?'互换首尾':'反转顺序'}</button>}
+    </div>}
+    {kind==='image'&&refs.length>0&&<div className="q-refs">{refs.map((id,i)=><button key={id} disabled={disabled} onClick={()=>{setRefs(refs.filter(r=>r!==id));warn('')}} title={'移除'+frameLabel(i)}>
+    <img src={url({id})} alt={frameLabel(i)}/><span>×</span></button>)}{refs.length>1&&<button type="button" className="swap-frames" disabled={disabled} onClick={()=>setRefs([...refs].reverse())}>反转顺序</button>}<small>{refs.length} / {max} 张参考图</small></div>}
     {kind==='image'&&!!refs.length&&(mask||caps.mask)&&<div className="q-refs">
       {caps.mask&&<button className="mask-link" disabled={disabled} onClick={()=>{
         if(versions.find(v=>v.id===refs[0])?.mediaType!=='image/png'){warn('请先将底图通过「编辑图片」另存为 PNG，再作为首张参考');return}
@@ -431,16 +466,13 @@ export function QuickDock({attachRef,preview,generating,tools,field,project,requ
           warn('')
           if(k==='modelId'){
             pick(false)
-            if(kind==='video'&&!models.video.find(m=>m.id===v)?.native){
-              if(!refs.length)changeVideoMode('text')
-              if(refs.length)warn('此模型只接受文字。请移除参考图，或重新选择支持参考图的模型。')
-            }
+            if(kind==='video'&&!refs.length&&!frameLimit(videoMode,ability('video',models.video.find(m=>m.id===v)).maxRefs))changeVideoMode('text')
           }
           const next={...form[kind],[k]:v}
           setForm({...form,[kind]:k==='modelId'?fitParams(kind,modelFor(models,kind,next),{...next,...(kind==='image'?{count:1}:{})},!!refs.length):next})
         }} disabled={disabled}/>:
-        <small>{kind==='video'?'连接视频服务后即可生成':status.checking?'正在检测图片来源':first?'请重新选择图片来源':'未连接 · 可导入素材并编辑'}</small>}
-      <button type="button" disabled={disabled||(kind==='image'&&status.checking)||(ready&&!prompt.trim())} className="create-now" onClick={submit}>
+        <small>{showChannel&&(source==='channel'||kind==='video')?channelHint:kind==='video'?'连接视频服务后即可生成':status.checking?'正在检测图片来源':first?'请重新选择图片来源':'未连接 · 可导入素材并编辑'}</small>}
+      <button type="button" disabled={disabled||(kind==='image'&&status.checking)||(ready&&!prompt.trim())||!!videoIssue} className="create-now" onClick={submit}>
       {!ready?'去设置':local?'生成图片':quote(kind,form[kind],model)}<Icon name="arrow" size={16}/></button>
     </footer></>}
   </div>

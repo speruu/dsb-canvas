@@ -46,6 +46,10 @@ try {
   const page = await browser.newPage({ viewport: { width: 1320, height: 900 } })
   page.setDefaultTimeout(12000)
   const errors = []
+  let uploads = 0
+  page.on('request', req => {
+    if (req.method() === 'POST' && new URL(req.url()).pathname.endsWith('/upload')) uploads++
+  })
   page.on('pageerror', error => errors.push(error.message))
   await page.goto(server.url)
   await page.locator('.react-flow__node').first().waitFor()
@@ -59,14 +63,18 @@ try {
   }
   const nodeByTitle = title => page.locator('.react-flow__node').filter({ hasText: title })
 
-  const awaitSubmitOutcome = async (dialog) => {
+  const awaitSubmitOutcome = async (dialog, beforeUploads, beforeCalls) => {
     const outcome = await Promise.race([
       page.getByRole('button', { name: /确认提交|确认生成/ }).first().waitFor({ timeout: 12000 }).then(() => 'confirm'),
       dialog.locator('.pt-error').first().waitFor({ timeout: 12000 }).then(() => 'error'),
     ]).catch(() => 'timeout')
     if (outcome === 'error') throw new Error('面板报错：' + flat(await dialog.locator('.pt-error').first().innerText()))
     if (outcome === 'timeout') throw new Error('提交后既无确认弹窗也无面板错误；面板文本：' + flat(await dialog.innerText()).slice(0, 200))
-    await page.getByRole('button', { name: /确认提交|确认生成/ }).first().click()
+    assert.equal(uploads, beforeUploads, '确认前不应上传图片或蒙版')
+    assert.equal(observations.image, beforeCalls, '确认前不应调用图片渠道')
+    const approval = page.getByRole('dialog', { name: '确认渠道生成' })
+    assert.match(await approval.innerText(), /整次点击估算上界/)
+    await approval.getByRole('button', { name: '确认提交' }).click()
     await page.locator('.compare-photo').first().waitFor({ timeout: 20000 }).catch(async () => {
       const shown = await page.locator('.pt-error').first().innerText().catch(() => '')
       throw new Error('确认后未出现「对比并保存」结果' + (shown ? '；报错：' + flat(shown) : '；渠道调用 ' + observations.image + ' 次'))
@@ -105,8 +113,17 @@ try {
   check('四边扩幅默认 15%', margins.length === 4 && margins.every(value => value === 15), JSON.stringify(margins))
   await page.screenshot({ path: join(shots, 'photo-expand.png') })
   const callsBeforeExpand = observations.image
+  const uploadsBeforeExpand = uploads
   await expand.getByRole('button', { name: /提交审批/ }).click()
-  await awaitSubmitOutcome(expand)
+  const approval = page.getByRole('dialog', { name: '确认渠道生成' })
+  await approval.getByRole('button', { name: '取消' }).click()
+  await approval.waitFor({ state: 'detached' })
+  assert.equal(uploads, uploadsBeforeExpand)
+  assert.equal(observations.image, callsBeforeExpand)
+  assert.equal(await page.locator('.react-flow__node').count(), 1)
+  await page.getByRole('button', { name: '智能扩图', exact: true }).click()
+  await expand.getByRole('button', { name: /提交审批/ }).click()
+  await awaitSubmitOutcome(expand, uploadsBeforeExpand, callsBeforeExpand)
   check('扩图渠道调用恰好 1 次', observations.image - callsBeforeExpand === 1, 'delta=' + (observations.image - callsBeforeExpand))
   const expandSaved = await saveCompare('智能扩图', 'photo-expand-compare.png')
   check('扩图对比框标题为智能扩图', expandSaved.heading.includes('智能扩图'), expandSaved.heading)
@@ -157,8 +174,9 @@ try {
   await page.screenshot({ path: join(shots, 'photo-wash.png') })
 
   const callsBeforeWash = observations.image
+  const uploadsBeforeWash = uploads
   await wash.getByRole('button', { name: /提交审批/ }).click()
-  await awaitSubmitOutcome(wash)
+  await awaitSubmitOutcome(wash, uploadsBeforeWash, callsBeforeWash)
   await nodeByTitle('智能洗图').last().waitFor({ timeout: 20000 })
   const washSaved = await saveCompare('智能洗图', 'photo-wash-compare.png')
   check('洗图渠道调用恰好 1 次', observations.image - callsBeforeWash === 1, 'delta=' + (observations.image - callsBeforeWash))

@@ -458,6 +458,8 @@ function Studio({desktop,hostCatalog}) {
   const [inspectorOpen, setInspectorOpen] = useState(()=>{try{return localStorage.getItem('canvas.view')==='flow'&&readInspectorOpen()}catch{return false}})
   const [inspectorView, setInspectorView] = useState('project')
   const [approval, setApproval] = useState(null)
+  const preparingPhoto=useRef(null)
+  useEffect(()=>()=>preparingPhoto.current?.abort(),[])
   const [clearPending, setClearPending] = useState(false)
   const dialogTrigger = useRef(null)
   const [starting,setStarting]=useState(null)
@@ -779,13 +781,14 @@ function Studio({desktop,hostCatalog}) {
     })
     if(commit({...graph,nodes:[...graph.nodes,...added]}))selectNodes(new Set(added.map(n=>n.id)))
   }
-  async function makeCopy(v){
+  async function makeCopy(v,signal){
     if(v.byteLength<=7*1024*1024)return v
-    const response=await fetch(mediaUrl(v,document.projectKey))
+    const response=await fetch(mediaUrl(v,document.projectKey),{signal})
     if(!response.ok)throw Error('无法读取原图')
     const file=await referenceCopy(await response.blob())
     const result=await request('/upload?name='+encodeURIComponent('参考副本-'+v.id.slice(0,6)+extensionFor(file.type)),undefined,
-      {method:'POST',headers:{'content-type':'application/octet-stream'},body:file})
+      {method:'POST',headers:{'content-type':'application/octet-stream'},body:file,signal})
+    signal?.throwIfAborted()
     updateDocument(result.document)
     return result.document.assetVersions.find(a=>a.id===result.versionId)
   }
@@ -944,6 +947,12 @@ function Studio({desktop,hostCatalog}) {
     requestAnimationFrame(() => trigger?.focus())
   }
   function cancelDialog() {
+    if(preparingPhoto.current){
+      preparingPhoto.current.abort()
+      closeDialog()
+      setMessage({text:'已取消图片准备，未提交渠道'})
+      return
+    }
     if (busyRef.current) return
     closeDialog()
     setMessage({ text: clearPending ? '已取消清空画布' : '已取消提交' })
@@ -1047,9 +1056,26 @@ function Studio({desktop,hostCatalog}) {
       configurationId: docRef.current.generation.configurationId })
   }
   function generate() {
-    const plan=approval
+    let plan=approval
     void task(async () => {
       if (((plan.quick||plan.photo)?plan.before:plan.graph) !== historyRef.current.present) throw new Error('图已经改变，请取消后重新确认')
+      if(plan.photo){
+        const controller=new AbortController()
+        preparingPhoto.current=controller
+        setMessage({text:'正在准备图片，尚未提交渠道…'})
+        try{
+          await new Promise(resolve=>requestAnimationFrame(()=>setTimeout(resolve,0)))
+          const ready=await plan.prepare(controller.signal)
+          controller.signal.throwIfAborted()
+          plan={...plan,...ready}
+          const actual=funding(graphForRun(plan.graph,plan.targetId,plan.pins),docRef.current.generation)
+          if(!actual.eligible||actual.issue||!budget||actual.budget?.totalCents!==budget.totalCents)
+            throw new Error(actual.issue||'渠道或费用发生变化，请取消后重新确认')
+        }catch(error){
+          if(controller.signal.aborted)return
+          throw error
+        }finally{preparingPhoto.current=null}
+      }
       const ids=plan.targetId?[plan.targetId].flat():expandBatches(plan.graph).nodes.filter(billable).map(n=>n.id)
       const start=Date.now()
       closeDialog()
@@ -1303,9 +1329,10 @@ function Studio({desktop,hostCatalog}) {
     if(!sources.length){setMessage({text:'先在画布选中已生成的图片，再用智能扩图或智能洗图',error:true});return}
     setPhotoTools({initial,sources,projectId:docRef.current.project.id})
   }
-  async function uploadPhotoAsset(blob,name){
+  async function uploadPhotoAsset(blob,name,signal){
     const file=blob instanceof File?blob:new File([blob],name,{type:blob.type||'image/png'})
-    const result=await request('/upload?name='+encodeURIComponent(file.name)+'&image=1',undefined,{method:'POST',headers:{'content-type':'application/octet-stream'},body:file})
+    const result=await request('/upload?name='+encodeURIComponent(file.name)+'&image=1',undefined,{method:'POST',headers:{'content-type':'application/octet-stream'},body:file,signal})
+    signal?.throwIfAborted()
     updateDocument(result.document)
     return result.versionId
   }
@@ -1315,17 +1342,8 @@ function Studio({desktop,hostCatalog}) {
     const sources=(payload?.sources?.length?payload.sources:planned.sources).filter(version=>version&&version.id&&version.sha256)
     if(!sources.length)throw new Error('请至少选择一张原图')
     const opts=normalizeOpts(payload?.opts)
-    let styleId=payload?.styleId||null
+    const styleId=payload?.styleId||null
     if(styleId&&!docRef.current.assetVersions.some(version=>version.id===styleId&&version.kind==='image'))throw new Error('风格图已不在素材库，请重新选择')
-    // 风格图超过 7 MiB 时改用等比副本，原图保留在素材库。
-    if(styleId){
-      const styleVersion=docRef.current.assetVersions.find(version=>version.id===styleId)
-      if(styleVersion&&styleVersion.byteLength>7*1024*1024){
-        const copy=await makeCopy(styleVersion)
-        styleId=copy.id
-        setMessage({text:'风格图超过 7 MiB，已改用等比副本'})
-      }
-    }
     const models=docRef.current.generation.models.image||[]
     const model=models.find(item=>item.id===payload?.params?.modelId)||models[0]
     if(!model)throw new Error('当前渠道没有可用的图片模型')
@@ -1337,56 +1355,87 @@ function Studio({desktop,hostCatalog}) {
     const refsNeeded=1+(styleId?1:0)
     if(!Number(caps?.maxRefs))throw new Error('当前图片模型不接受参考图，无法智能扩图或洗图，请换一个支持参考图的模型')
     if(Number(caps.maxRefs)<refsNeeded)throw new Error('当前模型最多参考 '+caps.maxRefs+' 张，容纳不下原图'+(styleId?'与风格图':''))
-    const abilityIssue=imageProblem(model,params,refsNeeded,canMask && (opts.mode==='expand'||Boolean(opts.mask)))
+    const sendMask=canMask && (opts.mode==='expand'||Boolean(payload.readMask))
+    const abilityIssue=imageProblem(model,params,refsNeeded,sendMask)
     if(abilityIssue)throw new Error(abilityIssue)
     const prompt=(String(payload?.prompt||'').trim()||promptFor(opts.mode,opts.margins)).slice(0,4000)
     const projectId=docRef.current.project.id
     const projectKey=docRef.current.projectKey
-    // 用户手绘的保护蒙版在所有源图间共用，只上传一次；扩图不保存自动蒙版，合成按四边幅覆回。
-    const drawnMaskId=opts.mask?await uploadPhotoAsset(opts.mask,'photo-mask-drawn.png').catch(()=>{
-      throw new Error('保护蒙版没能保存到项目，已阻止提交以免失去保护。请重试，或关闭蒙版后改用其他保护方式')
-    }):null
-    const prepared=[]
-    for(const [index,source] of sources.entries()){
-      let shot
-      try{shot=await preparePhoto(mediaUrl(source,projectKey),{...(payload?.opts||{}),mode:opts.mode,margins:opts.margins,lock:opts.lock,mask:opts.mask})}
-      catch(reason){throw new Error('本地'+(opts.mode==='wash'?'洗图':'扩图')+'处理失败：'+(reason?.message||'请检查图片后重试'))}
-      if(!shot?.image)throw new Error('本地处理未返回图片')
-      const imageId=await uploadPhotoAsset(shot.image,'photo-'+opts.mode+'-'+(index+1)+'.png')
-      let maskId=null,localMaskId=null
-      if(opts.mode==='expand'){
-        // 扩图：自动蒙版仅随请求发送，不写本地记录，finish 也不取它。
-        if(canMask&&shot.mask)maskId=await uploadPhotoAsset(shot.mask,'photo-mask-expand-'+(index+1)+'.png')
-      }else{
-        // 洗图：原尺寸手绘蒙版留作本地保护记录；渠道只发与缩放后成图同尺寸的 shot.mask。
-        localMaskId=drawnMaskId
-        if(opts.mask&&!shot.mask)throw new Error('局部保护蒙版没能生成匹配尺寸的版本，已阻止提交以免失去保护。请重试或换一张原图')
-        if(canMask&&shot.mask)maskId=await uploadPhotoAsset(shot.mask,'photo-mask-wash-'+(index+1)+'.png')
-      }
-      prepared.push({source,imageId,maskId,localMaskId})
-    }
+    // 审批只需要最终参数、参考数量和蒙版能力。原图 ID 仅供核对，不提交此图。
     const graph=historyRef.current.present
     const {position}=planNode('image')
-    const nodes=[...graph.nodes]
-    const ids=[]
-    prepared.forEach((item,index)=>{
+    const drafts=sources.map((source,index)=>{
       const node=newNode('image',{x:position.x+index*260,y:position.y})
       node.title=opts.mode==='wash'?'智能洗图':'智能扩图'
-      node.params=fitParams('image',model,{...params},true)
-      const problem=imageProblem(model,node.params,refsNeeded,Boolean(item.maskId))
-      if(problem)throw new Error(problem)
-      node.creation={prompt,reference:{nodeId:null,assetVersionId:item.imageId,label:'原图'},
-        ...(item.maskId?{maskId:item.maskId}:{}),...(styleId?{extraRefs:[styleId]}:{})}
-      nodes.push(node);ids.push(node.id)
+      node.params={...params}
+      node.creation={prompt,reference:{nodeId:null,assetVersionId:source.id,label:'原图'},
+        ...(styleId?{extraRefs:[styleId]}:{})}
+      return node
     })
-    const next={...graph,nodes}
-    const records=ids.map((nodeId,index)=>({nodeId,sourceVersionId:prepared[index].source.id,mode:opts.mode,
-      margins:opts.margins,lock:opts.lock,styleId,maskId:prepared[index].maskId,localMaskId:prepared[index].localMaskId}))
+    const ids=drafts.map(node=>node.id)
+    const configurationId=docRef.current.generation.configurationId
+    async function prepare(signal){
+      function check(){
+        signal.throwIfAborted()
+        if(docRef.current.projectKey!==projectKey||docRef.current.project.id!==projectId||
+          historyRef.current.present!==graph||docRef.current.generation.configurationId!==configurationId)
+          throw new Error('项目、画布或渠道已改变，请取消后重新确认')
+      }
+      check()
+      const upload=async(blob,name)=>{
+        check()
+        const id=await uploadPhotoAsset(blob,name,signal)
+        check()
+        if(!id)throw new Error('图片或蒙版未保存，已停止提交')
+        return id
+      }
+      const mask=await payload.readMask?.()??null
+      if(payload.readMask&&!mask)throw new Error('保护蒙版导出失败，已停止提交')
+      check()
+      const style=styleId&&docRef.current.assetVersions.find(v=>v.id===styleId)
+      if(styleId&&!style)throw new Error('风格图已不在素材库，请重新选择')
+      const finalStyleId=style?(await makeCopy(style,signal)).id:null
+      check()
+      // 用户手绘的保护蒙版在所有源图间共用，只上传一次；扩图不保存自动蒙版，合成按四边幅覆回。
+      const drawnMaskId=mask?await upload(mask,'photo-mask-drawn.png').catch(()=>{
+        throw new Error('保护蒙版没能保存到项目，已阻止提交以免失去保护。请重试，或关闭蒙版后改用其他保护方式')
+      }):null
+      const prepared=[]
+      for(const [index,source] of sources.entries()){
+        check()
+        setMessage({text:'正在准备图片 '+(index+1)+' / '+sources.length+'，尚未提交渠道…'})
+        let shot
+        try{shot=await preparePhoto(mediaUrl(source,projectKey),{...payload.opts,...opts,mask,signal})}
+        catch(reason){throw new Error('本地'+(opts.mode==='wash'?'洗图':'扩图')+'处理失败：'+(reason?.message||'请检查图片后重试'))}
+        if(!shot?.image)throw new Error('本地处理未返回图片')
+        const imageId=await upload(shot.image,'photo-'+opts.mode+'-'+(index+1)+'.png')
+        let maskId=null,localMaskId=null
+        if(opts.mode==='expand'){
+          // 扩图：自动蒙版仅随请求发送，不写本地记录，finish 也不取它。
+          if(canMask&&shot.mask)maskId=await upload(shot.mask,'photo-mask-expand-'+(index+1)+'.png')
+        }else{
+          // 洗图：原尺寸手绘蒙版留作本地保护记录；渠道只发与缩放后成图同尺寸的 shot.mask。
+          localMaskId=drawnMaskId
+          if(mask&&!shot.mask)throw new Error('局部保护蒙版没能生成匹配尺寸的版本，已阻止提交以免失去保护。请重试或换一张原图')
+          if(canMask&&shot.mask)maskId=await upload(shot.mask,'photo-mask-wash-'+(index+1)+'.png')
+        }
+        if(sendMask&&!maskId)throw new Error('缺少匹配的蒙版，已停止提交')
+        prepared.push({source,imageId,maskId,localMaskId})
+      }
+      check()
+      const nodes=drafts.map((node,index)=>{
+        const {imageId,maskId}=prepared[index]
+        return {...node,creation:{prompt,reference:{...node.creation.reference,assetVersionId:imageId},
+          ...(maskId?{maskId}:{}),...(finalStyleId?{extraRefs:[finalStyleId]}:{})}}
+      })
+      const records=ids.map((nodeId,index)=>({nodeId,sourceVersionId:sources[index].id,mode:opts.mode,
+        margins:opts.margins,lock:opts.lock,styleId:finalStyleId,maskId:prepared[index].maskId,localMaskId:prepared[index].localMaskId}))
+      return {graph:{...graph,nodes:[...graph.nodes,...nodes]},records}
+    }
     setPhotoTools(null)
-    // 与 quick 相同：先挂审批，确认后才 commit；取消不留失效节点。
-    setApproval({id:uniqueId(),graph:next,before:graph,ids:new Set(ids),quick:false,photo:true,
-      targetId:ids.length===1?ids[0]:ids,...(ids.length>1?{pins:{}}:{}),records,
-      configurationId:docRef.current.generation.configurationId})
+    setMessage({text:'等待用户确认'})
+    setApproval({id:uniqueId(),graph:{...graph,nodes:[...graph.nodes,...drafts]},before:graph,ids:new Set(ids),
+      quick:false,photo:true,prepare,sendMask,targetId:ids.length===1?ids[0]:ids,...(ids.length>1?{pins:{}}:{}),configurationId})
     return {nodeIds:ids,count:ids.length}
   }
   function openPhotoCompare(nodeId,version){
@@ -2170,11 +2219,12 @@ function Studio({desktop,hostCatalog}) {
     </ConfirmDialog>}
     {approval && <ConfirmDialog label="确认渠道生成" onCancel={cancelDialog}>
       <strong>确认本次运行</strong>
+      {approval.photo&&<p>下方展示原始参考图。确认后将准备并发送处理副本{approval.sendMask?'和匹配蒙版':''}，保留原图。</p>}
       {approval.pins&&Object.keys(approval.pins).length>0&&<p>仅提交所选节点。复用 {Object.keys(approval.pins).length} 个上游已有结果，上游之后的参数修改不会反映到旧结果。</p>}
       {approval.configurationId!==document.generation.configurationId&&<p role="alert" className="warn">渠道有变化，请取消并重新核对。</p>}
       {canSubmit&&<p>计费渠道 · {document.generation.channelName||'自定义渠道'}</p>}
       <p>最多提交 {canSubmit && !budgetIssue ? paidNodes.length : 0} 个付费节点，每节点仅提交一次。
-        {!canSubmit && (flowMode?' 本次只生成模拟结果。':' 渠道无法使用，请检查设置。')}</p>
+        {!canSubmit && (flowMode&&!approval.photo?' 本次只生成模拟结果。':' 渠道无法使用，请检查设置。')}</p>
       {budgetIssue && <p className="warn">{budgetIssue}</p>}
       {hasSpeech && <p>未开启渠道配音的语音节点仅生成占位素材。</p>}
       <ul>{paidNodes.map(node => {
@@ -2208,8 +2258,9 @@ function Studio({desktop,hostCatalog}) {
         approval.graph.edges.some(edge => edge.target.portId === 'reference' && paidNodes.some(node => node.id === edge.target.nodeId))) &&
         <p>确认后，受支持的参考图会从本机发送到已配置的渠道。</p>}
       {message.error && <p className="warn" role="alert">{message.text}</p>}
-      <button type="button" data-dialog-cancel disabled={busy} onClick={cancelDialog}>取消</button>
-      <button className="primary" type="button" disabled={busy || approval.configurationId!==document.generation.configurationId || Boolean(budgetIssue)||((!flowMode||approval.pins)&&!canSubmit)} onClick={generate}>确认提交</button>
+      {approval.photo&&busy&&<p role="status">{message.text}</p>}
+      <button type="button" data-dialog-cancel disabled={busy&&!approval.photo} onClick={cancelDialog}>取消</button>
+      <button className="primary" type="button" disabled={busy || approval.configurationId!==document.generation.configurationId || Boolean(budgetIssue)||((!flowMode||approval.pins||approval.photo)&&!canSubmit)} onClick={generate}>{approval.photo&&busy?'准备中…':'确认提交'}</button>
     </ConfirmDialog>}
   </div>
 }

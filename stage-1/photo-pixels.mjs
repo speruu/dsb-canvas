@@ -90,16 +90,19 @@ function redraw(canvas, width, height) {
 
 // 参考图 7 MiB、蒙版 4 MiB、外发蒙版 1600 万像素是硬限制：
 // 等比缩小同一对画布，直到图片与蒙版都合规、尺寸保持一致。
-async function encodePair(imageCanvas, maskCanvas) {
+async function encodePair(imageCanvas, maskCanvas, signal) {
   let scale = 1
   for (let attempt = 0; attempt < 9; attempt += 1) {
+    signal?.throwIfAborted()
     const width = Math.max(1, Math.round(imageCanvas.width * scale))
     const height = Math.max(1, Math.round(imageCanvas.height * scale))
     const imageFrame = redraw(imageCanvas, width, height)
     const maskFrame = maskCanvas ? redraw(maskCanvas, width, height) : null
     try {
       const image = await toBlob(imageFrame)
+      signal?.throwIfAborted()
       const mask = maskFrame ? await toBlob(maskFrame) : null
+      signal?.throwIfAborted()
       const imageOk = image.size <= LIMIT_REF
       const maskOk = !mask || (mask.size <= LIMIT_MASK && width * height <= MAX_MASK_PIXELS)
       if (imageOk && maskOk) return { image, mask, width, height }
@@ -118,11 +121,11 @@ async function encodePair(imageCanvas, maskCanvas) {
   fail('too_large', '缩到参考 7 MiB、蒙版 4 MiB、1600 万像素内仍放不下，请先缩小原图')
 }
 
-async function loadBitmap(url, limit, label) {
+async function loadBitmap(url, limit, label, signal) {
   if (typeof url !== 'string' || !url) fail('bad_url', label + '地址无效')
   let blob
   try {
-    const response = await fetch(url)
+    const response = await fetch(url, { signal })
     if (!response.ok) fail('load_failed', label + '读取失败（HTTP ' + response.status + '）')
     blob = await response.blob()
   } catch (error) {
@@ -211,8 +214,9 @@ export async function preparePhoto(url, opts = {}) {
     checkBlob(mask, LIMIT_STORE, 'mask_too_large', '蒙版')
     await pngHead(mask)
   }
-  const source = await loadBitmap(url, LIMIT_ORIGINAL, '原图')
+  const source = await loadBitmap(url, LIMIT_ORIGINAL, '原图', opts.signal)
   try {
+    opts.signal?.throwIfAborted()
     if (source.width < 16 || source.height < 16) fail('bad_source', '原图短边至少 16 像素')
     if (source.width > MAX_SIDE || source.height > MAX_SIDE || source.width * source.height > MAX_PIXELS)
       fail('too_large', '原图超出上限（边长 8192、总量 1600 万像素）')
@@ -230,7 +234,7 @@ export async function preparePhoto(url, opts = {}) {
             protect.ctx.drawImage(checked.bitmap, 0, 0, source.width, source.height)
           } finally { checked.bitmap.close?.() }
         }
-        const pair = await encodePair(frame.canvas, protect?.canvas || null)
+        const pair = await encodePair(frame.canvas, protect?.canvas || null, opts.signal)
         return { image: pair.image, mask: pair.mask, width: pair.width, height: pair.height }
       } finally {
         release(frame.canvas)
@@ -242,7 +246,7 @@ export async function preparePhoto(url, opts = {}) {
     const maskCanvas = rectMask(plan)
     try {
       edgeFill(ctx, source.source, plan)
-      const pair = await encodePair(canvas, maskCanvas)
+      const pair = await encodePair(canvas, maskCanvas, opts.signal)
       return { image: pair.image, mask: pair.mask, width: pair.width, height: pair.height }
     } finally {
       release(canvas)

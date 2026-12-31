@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import css from './ref-picker.css'
 
 // QuickDock 参考图选择器：缩略图为主，支持搜索/来源/收藏筛选、顺序编号、已选条与键盘操作。
@@ -26,7 +26,8 @@ export function RefPicker({
   const [tab, setTab] = useState('all')
   const [query, setQuery] = useState('')
   const [picked, setPicked] = useState([])
-  const [peek, setPeek] = useState(null)
+  const [peekId, setPeekId] = useState(null)
+  const panel = useRef(null)
   const [stars, setStars] = useState(() => readStars(project))
   const [shown, setShown] = useState(PAGE)
   const search = useRef(null)
@@ -48,6 +49,7 @@ export function RefPicker({
   }, [available, tab, query, label, stars])
 
   const visible = filtered.slice(0, shown)
+  const peek = visible.find(item => item.id === peekId)
   const chosen = picked.map(id => items.find(v => v.id === id)).filter(Boolean)
   const full = chosen.length >= room
 
@@ -59,6 +61,27 @@ export function RefPicker({
     return () => window.removeEventListener('canvas-stars', sync)
   }, [project])
   useEffect(() => { search.current?.focus({ preventScroll: true }) }, [])
+  useLayoutEffect(() => {
+    const node = panel.current
+    const dock = node.closest('.quickdock')
+    const canvas = node.closest('.canvas') || node.closest('.studio')
+    if (!dock || !canvas) return
+    // Keep the popover inside the host, including a dock with several rows of references.
+    function fit() {
+      const bounds = canvas.getBoundingClientRect()
+      const top = Math.max(0, bounds.top) + 10
+      const bottom = Math.min(innerHeight, bounds.bottom) - 10
+      const target = dock.getBoundingClientRect().top - 8
+      const height = Math.min(bottom - top, Math.max(390, target - top))
+      node.style.setProperty('--picker-height', height + 'px')
+      node.style.setProperty('--picker-shift', Math.max(0, top + node.offsetHeight - target) + 'px')
+    }
+    const observer = new ResizeObserver(fit)
+    observer.observe(dock)
+    observer.observe(canvas)
+    fit()
+    return () => observer.disconnect()
+  }, [])
 
   const toggle = id => setPicked(old => {
     if (old.includes(id)) return old.filter(item => item !== id)
@@ -109,10 +132,11 @@ export function RefPicker({
     }
     const index = tiles.current.indexOf(event.target)
     if (index < 0) return
-    const step = { ArrowRight: 1, ArrowLeft: -1, ArrowDown: 4, ArrowUp: -4 }[event.key]
+    const columns = getComputedStyle(event.target.closest('.rp-grid')).gridTemplateColumns.split(' ').length
+    const step = { ArrowRight: 1, ArrowLeft: -1, ArrowDown: columns, ArrowUp: -columns }[event.key]
     if (!step) return
     event.preventDefault()
-    tiles.current[Math.max(0, index + step)]?.focus({ preventScroll: true })
+    tiles.current[Math.max(0, index + step)]?.focus()
   }
 
   const onDrop = event => {
@@ -129,7 +153,7 @@ export function RefPicker({
     takeFiles(event.clipboardData.files)
   }
 
-  return <div className="rp" role="dialog" aria-label="选择参考图" onKeyDown={onKeyDown} onPaste={onPaste}>
+  return <div ref={panel} className="rp" role="dialog" aria-label="选择参考图" onKeyDown={onKeyDown} onPaste={onPaste}>
     <style>{css}</style>
     <header className="rp-head">
       <div>
@@ -171,7 +195,7 @@ export function RefPicker({
               className="rp-tile" disabled={disabled}
               aria-pressed={active} aria-label={label(item) || '素材'}
               title={(label(item) || '素材') + ' · ' + readable(item.byteLength)}
-              onMouseEnter={() => setPeek(item)} onFocus={() => setPeek(item)}
+              onMouseEnter={() => setPeekId(item.id)} onFocus={() => setPeekId(item.id)}
               onClick={() => toggle(item.id)}>
               <img src={url(item)} alt="" loading="lazy" decoding="async" draggable={false} />
               {active && <b className="rp-order">{order + 1}</b>}
@@ -187,8 +211,8 @@ export function RefPicker({
       </div>
       <aside className="rp-peek" aria-live="polite">
         {peek ? <>
-          <img src={url(peek)} alt="" />
-          <b>{label(peek) || '素材'}</b>
+          <img src={url(peek)} alt="" decoding="async" />
+          <b title={label(peek)}>{label(peek) || '素材'}</b>
           <small>{readable(peek.byteLength)} · v{peek.seq} · {peek.source?.kind === 'import' ? '导入' : '生成'}</small>
           {preview && <button type="button" className="rp-link" onClick={() => preview(peek)}>查看原图</button>}
         </> : <small className="rp-peek-hint">悬停缩略图查看大图</small>}

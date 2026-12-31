@@ -239,6 +239,12 @@
 .studio .recipe button{pointer-events:auto;display:flex;align-items:center;gap:6px;padding:9px 13px;color:#5147c1;box-shadow:var(--lift)}
 
 .frame-switch,.candidates div{display:flex;flex-wrap:wrap;gap:5px;margin-top:7px}
+.frame-switch{align-items:center}
+.frame-switch small{color:var(--muted);margin-inline:4px}
+.frame-switch .frame-issue{color:#96510a}
+.studio .video-frame{display:grid;justify-items:center;gap:3px}
+.studio .video-frame img{object-fit:contain;background:#f0f0fa}
+.studio .video-frame small{color:var(--muted);font-size:12px;line-height:22px}
 .studio .frame-switch button{font-size:12px;padding:5px 9px}
 .studio .frame-switch button[aria-pressed=true]{color:var(--indigo);background:var(--soft)}
 .studio .q-refs button.swap-frames{width:auto;height:auto;font-size:12px;color:var(--indigo)}
