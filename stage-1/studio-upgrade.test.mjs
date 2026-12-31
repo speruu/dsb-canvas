@@ -44,10 +44,10 @@ const photo=await adapter.submitImage({model:'picture',prompt:'fixture',referenc
 assert.deepEqual(photo.media[0].bytes,bytes)
 assert.equal(calls[0].path,'/v1beta/models/picture:generateContent')
 assert.equal(calls[0].body.contents[0].parts.length,3)
-assert.match(calls[0].body.contents[0].parts[0].text,/勿额外添加水印/)
+assert.equal(calls[0].body.contents[0].parts[0].text,'fixture')
 assert.ok(!('watermark' in calls[0].body))
 assert.equal(calls[0].body.generationConfig.imageConfig.aspectRatio,'3:2')
-const video={model:'movie',prompt:'fixture',references,referenceMode:'pair',duration:5,aspectRatio:'16:9',resolution:'720p'}
+const video={model:'movie',prompt:'fixture',avoidMarks:true,references,referenceMode:'pair',duration:5,aspectRatio:'16:9',resolution:'720p'}
 await adapter.submitVideo(video)
 assert.equal(calls[1].body.watermark,false)
 assert.equal(calls[1].path,'/v1/content_generation/tasks')

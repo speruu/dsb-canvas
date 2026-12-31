@@ -224,7 +224,7 @@ export function createProvider({
   }
   return {
     state, models, get channelId() { return account() },
-    concurrency: channel.concurrency, maxRunCny: channel.maxRunCny,
+    allowUnknown:channel.allowUnknown===true, concurrency: channel.concurrency, maxRunCny: channel.maxRunCny,
     configurationId: () => fingerprint(JSON.stringify({ channel, state: state(), account: account() })),
     available: () => state() === 'ready',
     standardReferences:channel.imageFormat==='task-content'||channel.state!=='configured',
@@ -236,7 +236,7 @@ export function createProvider({
         return true
       } catch { return false }
     },
-    async submitImage({ model, prompt, size, tier, quality, mask, reference, references=reference?[reference]:[], count=1 }) {
+    async submitImage({ model, prompt, avoidMarks=false, size, tier, quality, mask, reference, references=reference?[reference]:[], count=1 }) {
       requireModel('image',model)
       const chosen=models.image.find(m=>m.id===model)
       const invalid=imageProblem(chosen,{size,count,tier,quality},references.length,mask)
@@ -251,7 +251,7 @@ export function createProvider({
           throw failure(400,'提示词或参考图无效')
         if(mask)validateMask(references[0].bytes,mask)
         if(recipe.type==='parts'&&(!/^[\w.-]+$/.test(model)||recipe.path.startsWith('v1beta/')&&endpoint('').pathname!=='/v1/'))throw failure(400,'原生模型路径无效')
-        const {path,body}=imageRequest(recipe,{model,prompt,size,tier,quality,references,mask})
+        const {path,body}=imageRequest(recipe,{model,prompt,avoidMarks,size,tier,quality,references,mask})
         const result=await data(await request(path,{body,timeout:imageTimeout(tier,size),auth:recipe.auth}),90*1024*1024)
         if(recipe.type==='pictureTask'&&!result.data?.[0]&&!result.content?.image_url)
           return {taskId:checkId(result.id??result.task_id),indexes:[0],pending:true}
@@ -283,7 +283,7 @@ export function createProvider({
           r.bytes.length>7*1024*1024||!['image/png','image/jpeg','image/webp'].includes(r.mediaType)||
           sniff(r.bytes)[1]!==r.mediaType))throw failure(400,'请检查提示词或参考图格式')
         const images=references.map(r=>'data:'+r.mediaType+';base64,'+r.bytes.toString('base64'))
-        const body={model,prompt,size,...(chosen.field.array?{n:1}:{response_format:'b64_json'}),...unmarkedOutput}
+        const body={model,prompt,size,...(chosen.field.array?{n:1}:{response_format:'b64_json'}),...(avoidMarks?unmarkedOutput:{})}
         if(images.length)body.image=!chosen.field.array&&images.length===1?images[0]:images
         if(Buffer.byteLength(JSON.stringify(body))>(chosen.field.array?10:32)*1024*1024)throw failure(413,'参考图编码后超过请求上限')
         const result=await data(await request('images/generations',{body,timeout:imageTimeout(tier,size)}),imageJsonLimit)
@@ -384,7 +384,7 @@ export function createProvider({
       if(bytes.length>20*1024*1024||sniff(bytes)[1]!==mediaType)throw failure(502,'音频格式不符合请求')
       return {media:[{bytes,mediaType}]}
     },
-    async submitVideo({ model, prompt, duration, resolution, aspectRatio, references=[], referenceMode, soundtrack,sources=[] }) {
+    async submitVideo({ model, prompt, avoidMarks=false, duration, resolution, aspectRatio, references=[], referenceMode, soundtrack,sources=[] }) {
       requireModel('video',model)
       const selected=models.video.find(m=>m.id===model)
       const issue=videoProblem(selected,{duration,resolution,aspectRatio,soundtrack},references.length,referenceMode)
@@ -396,7 +396,7 @@ export function createProvider({
       if(spec){
         if(references.some(r=>!Buffer.isBuffer(r.bytes)||r.bytes.length>7*1024*1024||sniff(r.bytes)[0]!=='image'||sniff(r.bytes)[1]!==r.mediaType)||
           referenceProblem(selected,[...references,...sources].map(r=>r.bytes.length)))throw failure(400,'参考素材超限或格式不正确')
-        const {path,body}=videoRequest(spec,{model,prompt,duration,resolution,aspectRatio,references,referenceMode,soundtrack,sources})
+        const {path,body}=videoRequest(spec,{model,prompt,avoidMarks,duration,resolution,aspectRatio,references,referenceMode,soundtrack,sources})
         const result=await data(await request(path,{body,auth:spec.auth,timeout:60000}))
         return checkId(result.id??result.task_id??result.data?.task_id)
       }
@@ -408,7 +408,7 @@ export function createProvider({
           type:'image_url',image_url:{url:'data:'+r.mediaType+';base64,'+r.bytes.toString('base64')},
           role:referenceMode==='multi'?'reference_image':i===0?'first_frame':'last_frame'
         }))]
-        const response=await data(await request('content_generation/tasks',{body:{model,content,duration,resolution,ratio:aspectRatio,...audio,...unmarkedOutput},timeout:60_000}))
+        const response=await data(await request('content_generation/tasks',{body:{model,content,duration,resolution,ratio:aspectRatio,...audio,...(avoidMarks?unmarkedOutput:{})},timeout:60_000}))
         return checkId(response.id??response.task_id)
       }
       const body = { model, prompt:cleanVisualPrompt(prompt), duration, resolution, aspect_ratio: aspectRatio,...audio }

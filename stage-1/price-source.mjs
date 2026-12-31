@@ -1,11 +1,11 @@
-import {priceOffers} from './price-catalog.mjs'
+import {parsePriceTable,validPublicPath} from './price-catalog.mjs'
 import {videoResolutions} from './media-library.mjs'
 
 async function getText(url, key, signal, transport) {
-  const headers = {accept:'application/json, text/html'}
+  const headers = {accept:'application/json, text/csv, text/html'}
   if (key) headers.authorization = 'Bearer '+key
   const response = await transport(url,{method:'GET',headers,redirect:'error',credentials:'omit',signal})
-  if (!response.ok) {
+  if (!response.ok || response.redirected) {
     await response.body?.cancel()
     return ''
   }
@@ -23,7 +23,8 @@ async function getText(url, key, signal, transport) {
 export function cardOffer(html,{id,kind}) {
   for (const match of html.matchAll(/ props="([^"]+)"/g)) {
     if (!match[1].includes('initialDetail')) continue
-    const props=JSON.parse(match[1].replaceAll('&quot;','"').replaceAll('&#39;',"'").replaceAll('&amp;','&'))
+    let props
+    try { props=JSON.parse(match[1].replaceAll('&quot;','"').replaceAll('&#39;',"'").replaceAll('&amp;','&')) } catch { continue }
     const detail=props.initialDetail?.[1]
     const currency=detail?.pricing?.[1]?.currency?.[1]
     const tiers=detail?.price_tiers?.[1]
@@ -31,7 +32,9 @@ export function cardOffer(html,{id,kind}) {
         !Array.isArray(tiers) || !tiers.length || tiers.length>256) continue
     const prices=[], resolutions=new Set()
     for (const [,tier] of tiers) {
-      const rate=Number(tier.price?.[1])
+      const raw=tier.price?.[1]
+      if (typeof raw!=='number' && !(typeof raw==='string' && /^\d+(?:\.\d+)?$/.test(raw))) return
+      const rate=Number(raw)
       const bucket=tier.bucket?.[1], unit=tier.unit_en?.[1]
       if (!Number.isFinite(rate)||rate<=0||rate>1e6) return
       const label=String(tier.label_en?.[1]||tier.label?.[1]||'').slice(0,128)
@@ -59,14 +62,23 @@ export function cardOffer(html,{id,kind}) {
   }
 }
 
-export async function readPrices(channel, key, models, site, transport=globalThis.fetch) {
+export async function readPrices(channel, key, models, site, transport=globalThis.fetch, publicPath=undefined) {
   const base=new URL(channel.baseUrl)
   const signal=AbortSignal.timeout(18000)
   const offers=[]
-  if (site) {
+  if (base.protocol!=='https:' || base.username || base.password || base.search || base.hash) return []
+  if (publicPath!==undefined) {
+    if (site || !validPublicPath(publicPath)) return []
+    const url=new URL(publicPath,base.origin)
+    if (url.origin!==base.origin) return []
+    try {
+      return parsePriceTable(await getText(url.href,null,signal,transport),models)
+    } catch { return [] } // Never fall back to an authenticated request for a custom path.
+  }
+  if (site===true) {
     if (!/^api\.[a-z0-9-]+\.[a-z]{2,20}$/.test(base.hostname)||base.port) return []
     const origin='https://'+base.hostname.slice(4)
-    const queue=models.filter(m=>/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(m.id))
+    const queue=models.filter(m=>['image','video'].includes(m.kind)&&/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(m.id))
     async function next() {
       while(queue.length&&!signal.aborted) {
         const model=queue.shift()
@@ -82,9 +94,9 @@ export async function readPrices(channel, key, models, site, transport=globalThi
   }
   for (const [url,auth] of [[base.origin+'/api/pricing',null],[channel.baseUrl+'/models',key]]) {
     try {
-      const payload=JSON.parse(await getText(url,auth,signal,transport))
-      const missing=models.filter(m=>!offers.some(o=>o.id===m.id))
-      offers.push(...priceOffers(payload,missing))
+      const payload=await getText(url,auth,signal,transport)
+      const missing=models.filter(m=>!offers.some(o=>o.id===m.id&&o.kind===m.kind))
+      offers.push(...parsePriceTable(payload,missing))
       if (offers.length===models.length) break
     } catch { /* A missing public price list can fall back to the saved directory. */ }
   }

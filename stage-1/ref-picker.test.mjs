@@ -19,6 +19,11 @@ try {
   const errors = []
   page.on('pageerror', error => errors.push(error.message))
   page.setDefaultTimeout(6000)
+  // A slow settings request must never expose the placeholder variable as this channel's key.
+  await page.route('**/settings',async route=>{
+    await new Promise(done=>setTimeout(done,180))
+    await route.continue()
+  })
   await page.goto(server.url)
   const sources = page.getByLabel('图片来源')
   await sources.selectOption('channel')

@@ -24,7 +24,7 @@ export function parseChannel(value) {
   try { base = new URL(value.baseUrl) } catch { return disabled('config_invalid') }
   const pathname = base.pathname.replace(/\/$/, '')
   if (base.protocol !== 'https:' || base.username || base.password || base.search || base.hash ||
-      !/\/v(?:1(?:beta)?|2|3)$/.test(pathname)) return disabled('config_invalid')
+      !(value.customBase===true ? /^(?:\/[A-Za-z0-9._~-]+)*$/.test(pathname) : /\/v(?:1(?:beta)?|2|3)$/.test(pathname))) return disabled('config_invalid')
   const imagePath = value.imagePath ?? 'images/generations'
   const imageFormat = value.imageFormat ?? 'standard'
   const concurrency = value.concurrency ?? defaultConcurrency
@@ -61,7 +61,7 @@ export function parseChannel(value) {
   }
   // A new connection can be saved before the first read-only model lookup.
   const baseUrl = base.origin + pathname
-  return { state: 'configured', baseUrl, credentialEnv: value.credentialEnv, imagePath, imageFormat, models, concurrency, maxRunCny,
+  return { state: 'configured', baseUrl, ...(value.customBase===true?{customBase:true}:{}), ...(value.allowUnknown===true?{allowUnknown:true}:{}), credentialEnv: value.credentialEnv, imagePath, imageFormat, models, concurrency, maxRunCny,
     channelId: fingerprint(baseUrl) }
 }
 

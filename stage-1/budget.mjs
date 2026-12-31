@@ -40,14 +40,15 @@ export function submissionQuote(kind, params, model) {
 
 export const yuan = amount => `¥${Math.floor(amount / 100)}.${String(amount % 100).padStart(2, '0')}`
 
-export function funding(graph, { available, models, concurrency, maxRunCny }) {
+export function funding(graph, { available, models, concurrency, maxRunCny, allowUnknown=false, acceptUnknown=false }) {
   const paidNodes = graph.nodes.filter(billable)
   const eligible = available && paidNodes.length > 0 && paidNodes.every(node => models[node.kind].length)
   if (!eligible) return { paidNodes, eligible }
   const prices = paidNodes.map(node => modelFor(models, node.kind, node.params))
   if (prices.some(model => !model)) return { paidNodes, eligible, issue: '所选模型已不在渠道配置里，请重新选择' }
-  if (prices.some(model => model.cnyPerUnit == null))
-    return { paidNodes, eligible, issue: '价格未核定，请在模型管理同步价格或填写单价，或使用模拟运行' }
+  const unknownCount=prices.filter(model=>model.cnyPerUnit==null).length
+  if (unknownCount && (!allowUnknown || !acceptUnknown || maxRunCny===0 || prices.some((model,i)=>model.cnyPerUnit==null&&paidNodes[i].kind==='speech')))
+    return { paidNodes, eligible, issue: '价格未核定，请在模型中心同步价格、设置预留或选择模拟运行' }
   for(const [index,node] of paidNodes.entries()){
     if(isNarration(node)){
       const text=narration(graph,node)
@@ -65,14 +66,14 @@ export function funding(graph, { available, models, concurrency, maxRunCny }) {
       :imageProblem(prices[index],node.params,count,node.creation?.maskId||node.params.useMask==='on')
     if(issue)return {paidNodes,eligible,issue}
   }
-  const costs = paidNodes.map((node, index) => estimatedCents(node.kind, isNarration(node)?{text:narration(graph,node)}:node.params, prices[index]))
+  const costs = paidNodes.map((node, index) => prices[index].cnyPerUnit==null ? 0n : estimatedCents(node.kind, isNarration(node)?{text:narration(graph,node)}:node.params, prices[index]))
   if (costs.some(cost => cost === null)) return { paidNodes, eligible, issue: '请检查付费节点的张数或时长' }
   const total = costs.reduce((sum, value) => sum + value, 0n)
   const peak = costs.reduce((highest, value) => value > highest ? value : highest, 0n)
   const wave = peak * BigInt(Math.min(concurrency, costs.length))
   if (total > BigInt(Number.MAX_SAFE_INTEGER) || wave > BigInt(Number.MAX_SAFE_INTEGER))
     return { paidNodes, eligible, issue: '运行估算超出可核算范围，请检查单价' }
-  const budget = { totalCents: Number(total), waveCents: Number(wave), concurrency, maxRunCny }
+  const budget = { ...(unknownCount?{unknownCount}:{}), totalCents: Number(total), waveCents: Number(wave), concurrency, maxRunCny }
   const issue = maxRunCny !== null && total > cents(maxRunCny, 1) ? '整次运行估算超过预算上限，请缩小范围或检查配置' : null
   return { paidNodes, eligible, budget, issue }
 }

@@ -1,3 +1,4 @@
+import {cleanVisualPrompt} from './output-policy.mjs'
 import { readFile } from 'node:fs/promises'
 import { randomUUID, createHash } from 'node:crypto'
 import { failure, sniff, documentLimit } from './store.mjs'
@@ -108,8 +109,9 @@ export function localRoutes({ route, projectRoute, readJson, json, dataRoot, loc
     if (current.runs.some(x => x.id === operationId) || queued.has(operationId) || workers.has(operationId))
       throw failure(409, '任务已经受理，请查看运行记录')
     const node = current.graph.draft.nodes.find(n => n.id === nodeId && n.kind === 'image')
-    const prompt = node?.creation?.prompt?.trim()
-    if (!prompt || prompt.length > 4000 || !revisionId || current.graph.headRevisionId !== revisionId)
+    const raw = node?.creation?.prompt?.trim()
+    const prompt = raw && cleanVisualPrompt(raw,body.visual)
+    if (!prompt || raw.length > 4000 || !revisionId || current.graph.headRevisionId !== revisionId)
       throw failure(409, '项目已变化，请重新确认画面')
     const provider = providers.find(p=>p.id===body.providerId)
     const currentSource=provider&&await describe(provider)

@@ -11,7 +11,7 @@ function formOf(values){
   for(const [k,v] of Object.entries(values))body.set(k,String(v))
   return body
 }
-export function imageRequest(recipe,{model,prompt,size,tier='default',quality='default',references:refs=[],mask}){
+export function imageRequest(recipe,{model,prompt,avoidMarks=false,size,tier='default',quality='default',references:refs=[],mask}){
   const info=contract(recipe)
   let {path,type}=info
   const text=cleanVisualPrompt(prompt)
@@ -51,7 +51,7 @@ export function imageRequest(recipe,{model,prompt,size,tier='default',quality='d
   }
   if(['inline','array'].includes(type))fields.size=size
   else Object.assign(fields,dimensions)
-  if(type==='inline')Object.assign(fields,unmarkedOutput)
+  if(type==='inline'&&avoidMarks)Object.assign(fields,unmarkedOutput)
   if(['inline','unified'].includes(type))fields.response_format='b64_json'
   if(refs.length){
     const key=info.field||(type==='unified'?'input_references':'image')
@@ -71,7 +71,7 @@ export function extractImage(result){
   if(typeof url==='string')return {data:[/^data:image\/(png|jpeg|webp);base64,/.test(url)?{b64_json:url.split(',')[1]}:{url}]}
   return result
 }
-export function videoRequest(recipe,{model,prompt,aspectRatio,resolution,duration,references:refs=[],referenceMode,soundtrack='default',sources=[]}){
+export function videoRequest(recipe,{model,prompt,avoidMarks=false,aspectRatio,resolution,duration,references:refs=[],referenceMode,soundtrack='default',sources=[]}){
   const {path,type}=recipe
   const audio=soundtrack==='default'?{}:{generate_audio:soundtrack==='on'}
   const text=cleanVisualPrompt(prompt)
@@ -93,7 +93,7 @@ export function videoRequest(recipe,{model,prompt,aspectRatio,resolution,duratio
   })
   if(type==='frames'||type==='framesV2'){
     const content=[{type:'text',text},...refs.map((r,i)=>({...urlRef(r),role:role(i)})),...mixed.map((r,i)=>({...r,role:'reference_'+sources[i].kind}))]
-    return {path:type==='framesV2'?'/'+(recipe.variant?recipe.variant+'/':'')+path:path,body:{model,content,duration,resolution,ratio:aspectRatio,...audio,...(type==='frames'?unmarkedOutput:{})}}
+    return {path:type==='framesV2'?'/'+(recipe.variant?recipe.variant+'/':'')+path:path,body:{model,content,duration,resolution,ratio:aspectRatio,...audio,...(type==='frames'&&avoidMarks?unmarkedOutput:{})}}
   }
   const body={model,prompt:text,duration,resolution,aspect_ratio:aspectRatio,...audio}
   if(referenceMode==='multi'||mixed.length)body.input_references=[...refs.map(urlRef),...mixed]

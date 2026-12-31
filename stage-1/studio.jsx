@@ -116,20 +116,31 @@ export function ProjectMenu({project,busy,changeProject,exportLocalProject,impor
   </div>
 }
 
-export function Start({onImport,onPrompt,onVideo}) {
+export function Start({onImport,onImage,onPrompt,onVideo}) {
   return <div className="launch"><div className="folio" aria-hidden="true">
     <div className="swatch"><b/><i/><i/><i/></div>
     <div className="print"><div className="sky"><b/><i/><i/><i/></div></div>
     <div className="film"><svg width="24" height="24" viewBox="0 0 24 24"><path fill="white" d="M7 4v16l13-8z"/></svg></div>
   </div>
-  <h1>想创作什么？</h1><p>拖入素材，或在下方描述你的想法</p>
+  <h1>想创作什么？</h1><p>通用图片与视频，或选择专业商品摄影</p>
   <div><Tool name="upload" label="导入本地素材" onClick={onImport}>导入素材</Tool>
+    <Tool name="image" label="通用图片" onClick={onImage}>通用图片</Tool>
     <Tool name="image" label="使用商品摄影提示词" onClick={onPrompt}>商品摄影</Tool>
     <Tool name="video" label="开始视频创作" onClick={onVideo}>制作短片</Tool></div>
   </div>
 }
 
 const ratios=['1:1','3:2','2:3','4:5','16:9','9:16']
+const generalIdeas={
+  image:[
+    ['森林插画','水彩插画，一只小狐狸沿着长满苔藓的石阶走进森林，树叶间漏下斑驳的阳光。'],
+    ['未来城市','暮色中的海上城市，空中列车穿过层叠的楼宇，远处的灯火映在海面上。']
+  ],
+  video:[
+    ['云海日出','镜头缓慢升出云层，山脊上露出第一缕晨光，云海随风翻涌。'],
+    ['纸船漂流','跟随一只纸船穿过雨后的街巷，水面泛起涟漪，纸船缓缓漂入桥下。']
+  ]
+}
 const ideas={
   image:[
     ['白底主图','保留参考商品的真实结构、颜色、材质和标识。纯白背景，主体完整居中，约占画面 85%，柔和接触阴影，不添加道具、文字或水印。'],
@@ -386,7 +397,7 @@ export function QuickDock({attachRef,preview,generating,tools,field,project,requ
           <option value="settings">管理生成来源…</option>
         </select></label>:<button disabled={disabled||status.checking} onClick={()=>settings('image')}>{status.checking?'检测中…':'连接图片服务'}</button>}
       </>}
-        <Tool name="settings" label="管理生成来源" className="manage-source" onClick={()=>settings(kind)} disabled={disabled}>模型与接口</Tool>
+        <Tool name="settings" label="管理生成来源" className="manage-source" onClick={()=>settings(kind)} disabled={disabled}>模型中心</Tool>
         <Tool name="down" label="收起创作栏" onClick={()=>{pick(false);toggleIdeas(false);collapse(true)}} disabled={disabled}/>
       </div>
     </div>
@@ -446,11 +457,14 @@ export function QuickDock({attachRef,preview,generating,tools,field,project,requ
     {model?.field&&<small className="source-caption">可拖入或粘贴参考图 · 按添加顺序发送 · 在描述中指定画幅</small>}
     {oversized.length>0&&<small className="warn">{oversized.length} 张超过 7 MiB · 保留原图，按比例缩小 <button className="mask-link" disabled={disabled} onClick={shrink}>制作参考副本</button></small>}
     {warning&&<small className="warn" role="alert">{warning}</small>}
-    {inspire&&<section className="ref-menu idea-box"><div><strong>{kind==='image'?'商品与材质':'运镜与转场'}</strong><Tool name="close" label="关闭灵感" onClick={()=>toggleIdeas(false)}/></div>
+    {inspire&&<section className="ref-menu idea-box"><div><strong>{kind==='image'?'通用图片':'通用视频'}</strong><Tool name="close" label="关闭灵感" onClick={()=>toggleIdeas(false)}/></div>
       <small>点击追加到描述，可继续修改。不会自动生成。</small>
-      {ideas[kind].map(([name,body])=><button key={name} disabled={disabled||prompt.length+body.length+1>4000} onClick={()=>{
+      {[generalIdeas[kind],ideas[kind]].flatMap((group,index)=>[
+        index===1&&<div key='professional'><strong>专业 · {kind==='image'?'商品与材质':'运镜与转场'}</strong></div>,
+        ...group.map(([name,body])=><button key={name} disabled={disabled||prompt.length+body.length+1>4000} onClick={()=>{
         setPrompt([prompt.trim(),body].filter(Boolean).join('\n'));toggleIdeas(false);text.current?.focus()
-      }}><b>{name}</b><small>{body}</small></button>)}</section>}
+      }}><b>{name}</b><small>{body}</small></button>)
+      ])}</section>}
     {menu&&max>0&&<RefPicker project={project.project.id} items={usable} used={refs} limit={max} url={url} label={label} preview={preview}
       frameLabel={frameLabel} disabled={disabled||reading}
       onUpload={()=>files.current?.click()} onFiles={list=>void upload(list)}

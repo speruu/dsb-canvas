@@ -469,6 +469,27 @@ test('server rejects a total budget breach even when each wave fits, and refuses
   assert.equal(completed.document.runs[0].budget.waveCents, 50)
 })
 
+test('unknown pricing needs two explicit choices, visual preferences survive queuing without mutating the draft',async()=>{
+  const {store,revisionId,generation}=await setup(await dataRoot(),'image')
+  const config={...fixtureChannel,allowUnknown:true,maxRunCny:5,models:{image:[{id:'fixture-image',endpoint:'images/generations'}]}}
+  const {adapter,observations}=fakeGateway({config})
+  const engine=createGeneration(store,adapter)
+  const id=randomUUID()
+  await assert.rejects(engine.confirm(revisionId,id),/价格未核定/)
+  assert.deepEqual(observations.visits,[])
+  const draft=(await store.read()).graph.draft
+  const text=draft.nodes.find(n=>n.kind==='text').params.text
+  const submitted=[]
+  const original=adapter.submitImage
+  adapter.submitImage=async job=>{submitted.push(job.prompt);return original(job)}
+  const options={acceptUnknown:true,visual:{extra:'Ink lines'}}
+  const result=await engine.confirm(revisionId,id,null,false,adapter.configurationId(),null,null,options)
+  assert.equal(result.document.runs[0].budget.unknownCount,1)
+  assert.deepEqual(submitted,[text+'\nInk lines'])
+  assert.equal(step(result,generation).inputs.prompt.text,submitted[0])
+  assert.deepEqual((await store.read()).graph.draft,draft)
+})
+
 test('speech-only configuration uses a model selector without requesting upstream', async () => {
   const { store, graph, branches: [speech] } = await setupBranches(['speech'])
   speech.node.params.modelId = 'fixture-speech'

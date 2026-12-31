@@ -57,7 +57,7 @@
 .settings-panel .config-foot .primary{padding:8px 20px;font-weight:600}
 @container settings (max-width:650px){
  .config-layout{grid-template-columns:minmax(0,1fr);grid-template-rows:auto minmax(0,1fr)}
- .config-layout nav{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));border:0;border-bottom:1px solid var(--line);padding:7px 10px;max-height:24dvh}
+ .config-layout nav{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));border:0;border-bottom:1px solid var(--line);padding:7px 10px;max-height:24dvh}
  .config-layout nav>button{padding:4px;justify-content:center;min-height:32px}
  .config-body{padding:14px}
  .local-box{grid-column:1/-1;margin-top:3px;padding:3px 4px;display:flex;align-items:center;gap:10px;overflow-x:auto}
@@ -132,4 +132,27 @@
   .settings-panel .info-box { flex-wrap:wrap; gap:6px }
   .settings-panel .profile-strip select { flex-basis:130px }
   .settings-panel .config-foot button { flex-shrink:0 }
+}
+.settings-panel .visual-preferences{display:grid;gap:16px;max-width:640px}
+.settings-panel .visual-preferences :is(h3,p){margin:0;line-height:1.6}
+.settings-panel .visual-preferences label,.settings-panel .model-check,.preference-actions{
+  display:flex;align-items:center;flex-wrap:wrap;gap:9px;min-width:0
+}
+.settings-panel .visual-preferences textarea{flex-basis:100%;resize:vertical}
+.settings-panel :is(.visual-preferences,.model-check) input[type=checkbox],.unknown-price input[type=checkbox]{
+  width:16px;height:16px;accent-color:#5746dc;flex:none
+}
+.preference-preview,.estimate-policy{background:#f5f6ff;border-radius:12px;padding:14px;line-height:1.6}
+.preference-preview p{white-space:pre-wrap;overflow-wrap:anywhere}
+.settings-panel .model-filter{margin:0 0 10px}
+.settings-panel .model-block{padding:0 12px 8px;border:1px solid var(--line);border-radius:12px;margin-block:8px}
+.settings-panel .price-sync summary{cursor:pointer;font-size:13px;padding:4px 0;color:#5144bd}
+.settings-panel .price-sync code{user-select:text;overflow-wrap:anywhere}
+.settings-panel .price-sync textarea{font-family:monospace}
+.settings-panel .price-sync button{min-width:0;white-space:normal}
+.settings-panel .model-entry .native-tag{white-space:normal}
+.unknown-price{padding:10px;background:#fff6e7;border-radius:10px}
+@media(max-width:560px){
+ .settings-panel .config-layout nav>button{font-size:12px;white-space:normal}
+ .settings-panel .model-block{padding-inline:5px}
 }

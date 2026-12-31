@@ -83,7 +83,7 @@ export function portableDocument(raw) {
     })),
     runs: list(raw.runs, run => ({
       ...flat(run, 'id projectId graphId revisionId status mode createdAt finishedAt targetNodeId fallback outcome'),
-      ...(run.budget ? { budget: flat(run.budget, 'totalCents waveCents concurrency maxRunCny') } : {}),
+      ...(run.budget ? { budget: flat(run.budget, 'totalCents waveCents concurrency maxRunCny unknownCount') } : {}),
       ...(run.mode === 'live' ? { archived: true } : {}),
     })),
     nodeRuns: list(raw.nodeRuns, step => ({

@@ -1,3 +1,4 @@
+import {cleanVisualPrompt,visualPolicy} from './output-policy.mjs'
 import { imageProblem, referenceProblem } from './capabilities.mjs'
 import { validateMask } from './mask.mjs'
 import { createHash, randomUUID } from 'node:crypto'
@@ -85,7 +86,7 @@ export function createGeneration(store, adapter, withSubmitSlot = createSubmissi
   const actions = new Map()
   const submissions = new Set()
   const preflights = new Set()
-  const limits = { concurrency: adapter.concurrency ?? defaultConcurrency, maxRunCny: adapter.maxRunCny ?? null }
+  const limits = { allowUnknown:adapter.allowUnknown===true, concurrency: adapter.concurrency ?? defaultConcurrency, maxRunCny: adapter.maxRunCny ?? null }
   const speechState = adapter.models.speech?.length ? 'unverified' : 'unconfigured'
   function serialize(runId, work) {
     const operation = (actions.get(runId) ?? Promise.resolve()).catch(() => {}).then(work).finally(() => {
@@ -250,6 +251,9 @@ export function createGeneration(store, adapter, withSubmitSlot = createSubmissi
     }
     const original = requireRun(await store.read(), runId)
     checkConfiguration(original.configurationId)
+    if (node.kind!=='speech' && inputs.prompt) {
+      inputs={...inputs,prompt:{...inputs.prompt,text:cleanVisualPrompt(inputs.prompt.text,original.visual)}}
+    }
     submissions.add(step.id)
     try {
       const claimed = await patchStep(runId, step.id, next => {
@@ -274,9 +278,9 @@ export function createGeneration(store, adapter, withSubmitSlot = createSubmissi
       try {
         receipt = node.kind==='speech'?await adapter.submitSpeech({...node.params,model:step.execution.model,text:inputs.text.text,
           speaker:node.params.speaker,speed:node.params.speed}):node.kind === 'image'
-          ? await adapter.submitImage({ ...node.params,model: step.execution.model, prompt: inputs.prompt.text,
+          ? await adapter.submitImage({ ...node.params, avoidMarks:original.visual?.avoidMarks===true,model: step.execution.model, prompt: inputs.prompt.text,
             size: node.params.size, count: node.params.count ?? 1, reference:references[0],references,...(mask?{mask}:{}) })
-          : { taskId: await adapter.submitVideo({ ...node.params, references,sources, referenceMode:node.creation?.referenceMode??(inputs.reference&&!node.creation?node.params.frameMode||(references.length===2?'pair':references.length>2?'multi':'first'):undefined), model: step.execution.model, prompt: inputs.prompt.text }), indexes: [0] }
+          : { taskId: await adapter.submitVideo({ ...node.params, avoidMarks:original.visual?.avoidMarks===true, references,sources, referenceMode:node.creation?.referenceMode??(inputs.reference&&!node.creation?node.params.frameMode||(references.length===2?'pair':references.length>2?'multi':'first'):undefined), model: step.execution.model, prompt: inputs.prompt.text }), indexes: [0] }
       } catch (error) {
         await patchStep(runId, step.id, next => {
           next.execution.phase = 'submission_unknown'
@@ -354,7 +358,7 @@ export function createGeneration(store, adapter, withSubmitSlot = createSubmissi
     }
   }
 
-  async function confirm(revisionId, operationId, targetNodeId = null, allowSimulation = true, expected = adapter.configurationId(), accepted = null,pins=null) {
+  async function confirm(revisionId, operationId, targetNodeId = null, allowSimulation = true, expected = adapter.configurationId(), accepted = null,pins=null,options={}) {
     if (!uuid(operationId) || (targetNodeId !== null && !Array.isArray(targetNodeId) && !uuid(targetNodeId))) throw failure(400, '确认标识无效')
     return serialize(operationId, async () => {
       const reserved = await store.transact(document => {
@@ -377,7 +381,7 @@ export function createGeneration(store, adapter, withSubmitSlot = createSubmissi
           throw failure(409,'已有重叠的生成任务。可继续编辑，请稍后再提交。')
         const graph = requireGraph(document, revisionId, targetNodeId,pins)
         const { paidNodes, eligible: wantLive, budget, issue } = funding(graph, {
-          available: adapter.available(), models: adapter.models, ...limits,
+          available: adapter.available(), models: adapter.models, ...limits, acceptUnknown:options.acceptUnknown===true,
         })
         if (issue) throw failure(400, issue)
         if (wantLive && Buffer.byteLength(JSON.stringify(document)) > documentLimit - 256000)
@@ -413,6 +417,7 @@ export function createGeneration(store, adapter, withSubmitSlot = createSubmissi
           revisionId, mode: 'live', status: 'preflight', createdAt: clock(), finishedAt: null,
           channelId: adapter.channelId, configurationId: adapter.configurationId(),
           ...(budget ? { budget } : {}),
+          visual:visualPolicy(options.visual),
           ...(Array.isArray(targetNodeId)?{targetIds:targetNodeId}:targetNodeId ? { targetNodeId } : {}),...(pins?{pins}:{}),
         }
         document.runs.push(run)

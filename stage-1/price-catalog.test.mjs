@@ -114,3 +114,69 @@ test('public model tiers, compatible video options and budget use the same resol
   const graph={nodes:[{kind:'video',id:'clip',params}],edges:[]}
   assert.equal(funding(graph,{models,available:true,concurrency:1,maxRunCny:null}).budget.totalCents,1500)
 })
+
+import {parsePriceTable,validPublicPath} from './price-catalog.mjs'
+
+test('pasted JSON and quoted CSV share exact matching and conflict checks',()=>{
+  assert.deepEqual(parsePriceTable(JSON.stringify({data:[row]}),models),[expected])
+  const header='id,rate,currency,unit,note\r\n'
+  const line='"Art/x-1",0.25,CNY,image,"a,b""c\ntext"'
+  assert.deepEqual(parsePriceTable('\uFEFF'+header+line,models),[expected])
+  assert.deepEqual(parsePriceTable(header+line+'\nArt/x-1,,CNY,image,x',models),[])
+  for(const bad of ['','{',header+line+'"',header+'a,b','id,rate,rate\nx,1,2',header+'a,b,c,d,e,'])
+    assert.throws(()=>parsePriceTable(bad,models))
+})
+
+test('same ID can have distinct kinds without applying another kind’s price',()=>{
+  const clip={...image,kind:'video'}
+  const other={...clip,rate:3,currency:'CNY',unit:'call'}
+  assert.deepEqual(priceOffers([other],models),[])
+  assert.deepEqual(priceOffers([other,{...row,kind:'image'}],[image,clip]),[expected,other])
+  assert.deepEqual(priceOffers([{...row,price:{id:'wrong',amount:1}}],models),[])
+  assert.deepEqual(priceOffers([{id:12,model_name:image.id,quota_type:1,model_price:1}],models),
+    [{...image,unit:'call',currency:'USD',rate:1}])
+})
+
+const channel={baseUrl:'https://relay.example.test/v1'}
+test('invalid paths and conflicting modes fail closed before transport',async()=>{
+  let sent=0
+  const send=async()=>{sent++;return new Response('[]')}
+  for(const path of [null,1,[],{},'', 'prices','//other.test/x','https://other.test/x','/../a','/a/./b',
+    '/a//b','/a\\b','/a?x','/a#x','/%2e%2e/x','/a%2fb','/a\n','/'+ 'a'.repeat(200)]){
+    assert.equal(validPublicPath(path),false)
+    assert.deepEqual(await readPrices(channel,'unused',models,false,send,path),[])
+  }
+  assert.deepEqual(await readPrices(channel,'unused',models,true,send,'/prices'),[])
+  assert.equal(sent,0)
+})
+
+test('custom public path is anonymous and isolated even on failure',async()=>{
+  const calls=[]
+  for(const body of [JSON.stringify([row]),'model,price,unit,currency\nArt/x-1,0.25,image,CNY','bad',null]){
+    const offers=await readPrices(channel,'unused',models,false,async(url,options)=>{
+      calls.push({url,options})
+      return body===null?new Response(null,{status:302}):new Response(body)
+    },'/public/price-list.csv')
+    assert.deepEqual(offers,body&&body!=='bad'?[expected]:[])
+  }
+  assert.equal(calls.length,4)
+  for(const {url,options} of calls){
+    assert.equal(url,'https://relay.example.test/public/price-list.csv')
+    assert.equal(options.method,'GET')
+    assert.equal(options.redirect,'error')
+    assert.equal(options.credentials,'omit')
+    assert.deepEqual(Object.keys(options.headers),['accept'])
+  }
+})
+
+test('default lookup stays on configured origin and fills missing pairs only',async()=>{
+  const clip={...image,kind:'video'}
+  const other={...clip,rate:2,unit:'second',currency:'CNY'}
+  const urls=[]
+  const result=await readPrices(channel,'unused',[image,clip],false,async url=>{
+    urls.push(url)
+    return Response.json(urls.length===1?[row]:[other])
+  })
+  assert.deepEqual(urls,['https://relay.example.test/api/pricing',channel.baseUrl+'/models'])
+  assert.deepEqual(result,[expected,other])
+})

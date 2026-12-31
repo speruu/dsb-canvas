@@ -86,7 +86,7 @@ export function settingsRoutes({route,projectRoute,readJson,json,dataRoot,config
     }),
     route('GET','/settings',async req=>json((await load()).describe(new URL(req.url).searchParams.get('profile')??undefined))),
     route('POST','/model-prices',async req=>{
-      const {profile,revision,kind,ids,site}=await readJson(req)
+      const {profile,revision,kind,ids,site,publicPath}=await readJson(req)
       if(!kinds.includes(kind)||!Array.isArray(ids)||!ids.length||ids.length>100||!ids.every(validModelId))
         throw failure(400,'请选择需要同步的模型')
       if(saving||querying)throw failure(409,'渠道正在使用，请稍后再试')
@@ -98,7 +98,7 @@ export function settingsRoutes({route,projectRoute,readJson,json,dataRoot,config
         if(before.invalid||before.revision!==revision||channel.state!=='configured')
           throw failure(409,'请先保存连接，再读取价格')
         const models=[...new Set(ids)].map(id=>({id,kind}))
-        const offers=await readPrices(channel,credential(channel),models,site===true)
+        const offers=await readPrices(channel,credential(channel),models,site===true,undefined,publicPath)
         if((await load()).describe(profile).revision!==revision)throw failure(409,'渠道已变化，请重新读取')
         return json({offers})
       }finally{querying=false}
@@ -182,7 +182,7 @@ export function settingsRoutes({route,projectRoute,readJson,json,dataRoot,config
         }
         if(action==='activate'||action==='remove')return await finish()
         const next=parseChannel(config)
-        if(next.state!=='configured'||next.maxRunCny==null)throw failure(400,'请核对 HTTPS 基址、模型、价格与预算，地址须以 /v1、/v1beta、/v2 或 /v3 结尾')
+        if(next.state!=='configured'||next.maxRunCny==null)throw failure(400,'请检查 HTTPS 地址、模型和预算。非标准地址请启用自定义根路径。')
         if(!prefix.test(next.credentialEnv)&&!(next.credentialEnv===old.credentialEnv && next.baseUrl===old.baseUrl))
           throw failure(400,'请使用 DSB_CANVAS_ 开头的专用环境变量名')
         if(old.baseUrl && old.baseUrl!==next.baseUrl && old.credentialEnv.toUpperCase()===next.credentialEnv.toUpperCase())

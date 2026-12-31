@@ -29,7 +29,7 @@ const containers = ['data', 'models', 'pricing', 'prices']
 const currencies = ['currency', 'currency_code', 'price_currency', 'priceCurrency']
 const billing = ['unit', 'price_unit', 'billing_unit', 'priceUnit', 'billingUnit', 'per']
 const prices = ['rate', 'amount', 'price', 'unit_price', 'unitPrice', 'model_price']
-const variable = /dynamic|graduated|volume_?pricing|tier|range|variant|token|slab|ladder|prices|rates|price_?(list|by|table)|(?:min|max|base|starting|input|output|discount|group|resolution)_?(?:price|rate)/i
+const variable = /dynamic|^resolution$|^duration$|graduated|volume_?pricing|tier|range|variant|token|slab|ladder|prices|rates|price_?(list|by|table)|(?:min|max|base|starting|input|output|discount|group|resolution)_?(?:price|rate)/i
 
 function zero(value) {
   return value === 0 || (typeof value === 'string' && value.length <= 32 && /^0+(\.0+)?$/.test(value))
@@ -54,6 +54,8 @@ function quote(row, parents) {
   }
   for (const layer of layers) {
     const parent = parents.includes(layer)
+    if (layer !== row && !parent && ids.some(k => own(layer,k))) return null
+    if (layer !== row && own(layer,'kind') && layer.kind !== row.kind) return null
     const keys = Object.keys(layer)
     if (keys.length > 128) return null
     for (const key of keys) {
@@ -73,7 +75,7 @@ function quote(row, parents) {
       } else if (!parent) {
         if (layer === row.pricing && ['prompt', 'completion', 'request'].includes(key) &&
             own(layer, 'image') && zero(value)) continue
-        if (['prompt', 'completion'].includes(key)) return null
+        if (['prompt', 'completion'].includes(key) || (layer === row && units.has(key))) return null
         const match = /^(?:price|rate|cny|usd)_per_(.+)$/.exec(key)
         if (match) {
           const unit = units.get(match[1])
@@ -104,15 +106,20 @@ export function priceOffers(payload, models) {
   }
   const found = new Map()
   function read(row, parents, key) {
-    const names = record(row) ? ids.filter(k => own(row, k)).map(k => row[k]) : []
+    const names = record(row) ? ids.filter(k => own(row, k) &&
+      !(k === 'id' && Number.isSafeInteger(row.id) && own(row,'model_name'))).map(k => row[k]) : []
     if (key !== undefined) names.push(key)
     for (const id of new Set(names)) {
       if (!wanted.has(id)) continue
       const next = record(row) && names.every(name => name === id) ? quote(row, parents) : null
-      const prev = found.get(id)
-      if (prev === undefined) found.set(id, next)
-      else if (!next || !prev || prev.rate !== next.rate || prev.unit !== next.unit ||
-               prev.currency !== next.currency) found.set(id, null)
+      for (const kind of wanted.get(id)) {
+        if (record(row) && own(row,'kind') && row.kind !== kind) continue
+        const pair = kind + ':' + id
+        const prev = found.get(pair)
+        if (prev === undefined) found.set(pair, next)
+        else if (!next || !prev || prev.rate !== next.rate || prev.unit !== next.unit ||
+                 prev.currency !== next.currency) found.set(pair, null)
+      }
     }
   }
 
@@ -141,9 +148,9 @@ export function priceOffers(payload, models) {
   if (!visit(payload, [])) return []
   const result = []
   for (const [id, kinds] of wanted) {
-    const offer = found.get(id)
-    if (!offer) continue
     for (const kind of kinds) {
+      const offer = found.get(kind + ':' + id)
+      if (!offer) continue
       const unit = offer.unit
       if (unit === 'call' || (kind === 'image' && unit === 'image') ||
           (kind === 'video' && ['second', 'minute'].includes(unit)) ||
@@ -151,4 +158,50 @@ export function priceOffers(payload, models) {
     }
   }
   return result
+}
+
+// Root-relative only. No encoded separators, traversal, query, fragment or authority.
+export function validPublicPath(path) {
+  return typeof path === 'string' && path.length <= 200 &&
+    /^(?:\/[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*){1,12}\/?$/.test(path)
+}
+
+function csvRows(text) {
+  const fail = () => { throw new Error('请检查 CSV 表头、引号和每行列数。') }
+  const cell = /(?:"((?:[^"]|"")*)"|([^",\r\n]*))(,|\r\n?|\n|$)/y
+  const rows = []
+  let header, fields = []
+  while (cell.lastIndex < text.length) {
+    const match = cell.exec(text)
+    if (!match || fields.length >= 128) fail()
+    fields.push(match[1] === undefined ? match[2] : match[1].replaceAll('""','"'))
+    if (match[3] === ',' && cell.lastIndex < text.length) {
+      continue
+    }
+    if (match[3] === ',') fields.push('')
+    if (!header) {
+      header = fields.map(k => k.trim())
+      if (!header.some(k => ids.includes(k)) || header.some(k => !k || k.length > 80) ||
+          new Set(header.map(k => k.toLowerCase())).size !== header.length) fail()
+    } else if (fields.length !== 1 || fields[0] !== '') {
+      if (fields.length !== header.length || rows.length >= 10000) fail()
+      rows.push(Object.fromEntries(header.map((k,i) => [k,fields[i]])))
+    }
+    fields = []
+  }
+  if (!rows.length) fail()
+  return rows
+}
+
+export function parsePriceTable(text, models) {
+  if (typeof text !== 'string' || text.length > 4*1024*1024)
+    throw new Error('价表过大或格式无效。')
+  text = text.trimStart()
+  if (!text) throw new Error('请粘贴 JSON 或 CSV 价表。')
+  let data
+  if (text.startsWith('[') || text.startsWith('{')) {
+    try { data = JSON.parse(text) }
+    catch { throw new Error('JSON 格式有误，请检查引号和逗号。') }
+  } else data = csvRows(text)
+  return priceOffers(data, models)
 }

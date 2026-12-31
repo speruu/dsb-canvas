@@ -1,3 +1,5 @@
+import {loadVisualPreferences} from './visual-preferences.jsx'
+import {cleanVisualPrompt} from './output-policy.mjs'
 import {AssetGrid,referenceCopy} from './asset-grid.jsx'
 import {captureNodes,pasteNodes,createBatch,nearestLink} from './workflow-tools.mjs'
 import {expandBatches} from './model.mjs'
@@ -311,7 +313,7 @@ function RunHistory({ document, busy, act }) {
         {item.fallback && <small>{channelMessages[item.fallback]}</small>}
         {item.archived && <small>迁入的运行 · 历史记录</small>}
         {live && !item.archived && !completed && !item.localSubscription && !item.canResume && <small>恢复原渠道配置后可查询或取件</small>}
-        {item.budget && <small>确认时整次估算上界 {yuan(item.budget.totalCents)}</small>}
+        {item.budget && <small>{item.budget.unknownCount?'含未定价任务 · 已知小计':'确认时整次估算上界'} {yuan(item.budget.totalCents)}</small>}
         {live && !item.archived && !item.budget && queuedPaid && <small>旧运行仅支持续取。需提交剩余节点时，请保存新图版本后单独确认这些节点。</small>}
         {steps.map(step => {
           const { execution, displayPhase } = step
@@ -457,6 +459,7 @@ function Studio({desktop,hostCatalog}) {
   const [assetPreview, setAssetPreview] = useState(null)
   const [inspectorOpen, setInspectorOpen] = useState(()=>{try{return localStorage.getItem('canvas.view')==='flow'&&readInspectorOpen()}catch{return false}})
   const [inspectorView, setInspectorView] = useState('project')
+  const [visual,setVisual]=useState(loadVisualPreferences)
   const [approval, setApproval] = useState(null)
   const preparingPhoto=useRef(null)
   useEffect(()=>()=>preparingPhoto.current?.abort(),[])
@@ -1068,7 +1071,7 @@ function Studio({desktop,hostCatalog}) {
           const ready=await plan.prepare(controller.signal)
           controller.signal.throwIfAborted()
           plan={...plan,...ready}
-          const actual=funding(graphForRun(plan.graph,plan.targetId,plan.pins),docRef.current.generation)
+          const actual=funding(graphForRun(plan.graph,plan.targetId,plan.pins),{...docRef.current.generation,acceptUnknown:plan.acceptUnknown===true})
           if(!actual.eligible||actual.issue||!budget||actual.budget?.totalCents!==budget.totalCents)
             throw new Error(actual.issue||'渠道或费用发生变化，请取消后重新确认')
         }catch(error){
@@ -1102,7 +1105,7 @@ function Studio({desktop,hostCatalog}) {
         setWatchingRun(plan.id)
         const receipt = await request('/confirm', {
           revisionId:result.graph.headRevisionId,operationId:plan.id,targetNodeId:plan.targetId,
-          configurationId:plan.configurationId,allowSimulation:!plan.quick&&!plan.pins&&!plan.photo,background:true,pins:plan.pins,
+          visual,acceptUnknown:plan.acceptUnknown===true,configurationId:plan.configurationId,allowSimulation:!plan.quick&&!plan.pins&&!plan.photo,background:true,pins:plan.pins,
         })
         if(projectKey&&docRef.current?.projectKey!==projectKey)return
         updateDocument(receipt.document)
@@ -1358,7 +1361,10 @@ function Studio({desktop,hostCatalog}) {
     const sendMask=canMask && (opts.mode==='expand'||Boolean(payload.readMask))
     const abilityIssue=imageProblem(model,params,refsNeeded,sendMask)
     if(abilityIssue)throw new Error(abilityIssue)
-    const prompt=(String(payload?.prompt||'').trim()||promptFor(opts.mode,opts.margins)).slice(0,4000)
+    const rawPrompt=String(payload?.prompt||'')
+    const generalWash=opts.mode==='wash'&&payload?.opts?.washMode==='general'
+    if(generalWash&&!rawPrompt.trim())throw new Error('请输入洗图提示词')
+    const prompt=(generalWash?rawPrompt:rawPrompt.trim()||promptFor(opts.mode,opts.margins)).slice(0,4000)
     const projectId=docRef.current.project.id
     const projectKey=docRef.current.projectKey
     // 审批只需要最终参数、参考数量和蒙版能力。原图 ID 仅供核对，不提交此图。
@@ -1575,7 +1581,7 @@ function Studio({desktop,hostCatalog}) {
       revealNodes.current=q.ids.add(q.nodeId)
       choose({nodes:new Set([q.nodeId]),edges:new Set()})
       setStarting({ids:[q.nodeId],phase:'sending',start:Date.now()})
-        const value=await request('/local-image',{confirmed:true,providerId:q.provider.id,experimental:q.provider.experimental,operationId:q.id,revisionId:saved.graph.headRevisionId,
+        const value=await request('/local-image',{confirmed:true,visual,providerId:q.provider.id,experimental:q.provider.experimental,operationId:q.id,revisionId:saved.graph.headRevisionId,
           nodeId:q.nodeId,ratio:q.ratio,refs:q.refs})
         if(projectKey&&docRef.current?.projectKey!==projectKey)return
         updateDocument(value.document)
@@ -1900,7 +1906,7 @@ function Studio({desktop,hostCatalog}) {
   })
   const approvalGraph = approval && graphForRun(approval.graph, approval.targetId,approval.pins)
   const { paidNodes, eligible: canSubmit, budget, issue: budgetIssue } = approvalGraph
-    ? funding(approvalGraph, document.generation) : { paidNodes: [] }
+    ? funding(approvalGraph, {...document.generation,acceptUnknown:true}) : { paidNodes: [] }
   function review(ids,maskId){
     if(!ids.length)return null
     return <div className="review-inputs">{ids.map((id,i)=><span key={i}>
@@ -1921,7 +1927,7 @@ function Studio({desktop,hostCatalog}) {
         <Tool name="redo" label="重做操作" disabled={busy||!history.future.length} onClick={forward}/>
         {document.storagePercent>=80&&<button className="warn" title="项目记录接近上限，点击导出备份" disabled={busy} onClick={exportLocalProject}>已用 {document.storagePercent}% · 导出</button>}
         <Tool name="save" label="保存画布" onClick={saveOnly} disabled={busy}><span>{dirty?'保存':'已保存'}</span></Tool></>}
-        <Tool name="settings" label="生成设置" onClick={()=>showSettings('channels')} disabled={busy}><span>生成设置</span></Tool>
+        <Tool name="settings" label="生成设置" onClick={()=>showSettings('channels')} disabled={busy}><span>模型中心</span></Tool>
         {!flowMode&&<div className="side-actions">
           {['assets','runs','project'].map((view,i)=><Tool key={view} name={['assets','runs','panel'][i]}
             label={['素材库','运行记录','画布详情'][i]} aria-controls="studio-inspector"
@@ -1986,7 +1992,8 @@ function Studio({desktop,hostCatalog}) {
       <div className="canvas" ref={boundsRef} onPointerDownCapture={startCanvasGesture}
         onDragOver={e=>{if(e.dataTransfer.types.includes('Files'))e.preventDefault()}}
         onDrop={e=>{e.preventDefault();const list=Array.from(e.dataTransfer.files);if(list.length&&!busy)void(async()=>{for(const f of list)await upload(f,null)})()}}>
-        {!flowMode&&!graph.nodes.length&&!inspectorOpen&&<Start onImport={()=>chooseImportFile()} onVideo={()=>{setMode('video');if(!videoLive)showSettings('video')}}
+        {!flowMode&&!graph.nodes.length&&!inspectorOpen&&<Start onImport={()=>chooseImportFile()}
+        onImage={()=>{setMode('image');patchTool('fold',false,document.projectKey);requestAnimationFrame(()=>rootRef.current?.querySelector('.quickdock textarea')?.focus())}} onVideo={()=>{setMode('video');if(!videoLive)showSettings('video')}}
           onPrompt={()=>{setMode('image');setPrompt(drafts.image||'以参考图中的商品为主体，保持产品结构、比例与颜色不变。浅色石材台面，左侧柔和窗光，自然接触阴影，画面右侧留白，不添加文字。','image')}}/>}
         {!flowMode&&<QuickDock attachRef={attachRef} preview={showPreview} tools={tools} field={(k,v)=>patchTool(k,v,document.projectKey)} key={document.project.id} project={document} request={request} versions={versions}
           url={v=>mediaUrl(v,document.projectKey)} label={v=>assetNames.get(v.assetId)}
@@ -2161,7 +2168,7 @@ function Studio({desktop,hostCatalog}) {
           ?mediaUrl({id:photoCompare.record.localMaskId},document.projectKey):null}
         onSave={savePhotoCompare} close={()=>setPhotoCompare(null)}/>}
     {preview&&!photo&&<Preview editPhoto={v=>{showPreview(null);editPhoto(v)}} desktop={desktop} request={request} version={preview} label={assetNames.get(preview.assetId)} url={v=>mediaUrl(v,document.projectKey)} close={()=>showPreview(null)}/>}
-    {settings&&<ChannelPanel assets={versions.filter(v=>v.kind==='audio'&&v.sha256&&v.byteLength<=20*1024*1024).map(v=>({id:v.id,label:(assetNames.get(v.assetId)||'音频')+' · v'+v.seq}))} hostCatalog={hostCatalog} tools={tools} field={(k,v)=>patchTool(k,v,document.projectKey)} initialTab={settings} request={request} close={()=>showSettings(null)}
+    {settings&&<ChannelPanel onVisualChange={setVisual} assets={versions.filter(v=>v.kind==='audio'&&v.sha256&&v.byteLength<=20*1024*1024).map(v=>({id:v.id,label:(assetNames.get(v.assetId)||'音频')+' · v'+v.seq}))} hostCatalog={hostCatalog} tools={tools} field={(k,v)=>patchTool(k,v,document.projectKey)} initialTab={settings} request={request} close={()=>showSettings(null)}
       localStatus={subscription} checkLocal={checkLocal}
       refresh={async switched=>{
         const next=await request()
@@ -2176,7 +2183,7 @@ function Studio({desktop,hostCatalog}) {
     {confirmation&&<ConfirmDialog label="生成一张图片" onCancel={()=>!busy&&setConfirmation(null)}>
       <strong>用{confirmation.provider.bridge?'本机桥接':'本地订阅'} {confirmation.provider.name} 生成 1 张图</strong>
       <p>目标比例 {confirmation.ratio} · {confirmation.refs.length} 张参考图</p>
-      <p className="prompt-review">{confirmation.prompt}</p>
+      <p className="prompt-review">{cleanVisualPrompt(confirmation.prompt,visual)}</p>
       {review(confirmation.refs)}
       {confirmation.provider.experimental?<p>实验性调用，尚未验证本机账号及出图权限。提示词会提交给该 CLI 的云端服务，可能消耗额度或产生费用。请先确认当前账号和计费方式，失败后不要重复提交。</p>:confirmation.provider.bridge?<p>本机桥接服务将收到提示词，可能转发到外部平台并产生费用。请核对服务商、额度和素材授权。不会自动切换来源。</p>:
       <p>将由本机的 {confirmation.provider.name} 把提示词和所选图片发送给当前订阅的云端服务，使用当前登录账户的额度。请确认素材允许外发。原生尺寸由模型决定，可另行放大导出。</p>}
@@ -2243,7 +2250,7 @@ function Studio({desktop,hostCatalog}) {
           {canSubmit ? ` ${quote(node.kind, node.params, model)}` : ' 模拟'}
           {node.kind==='video'&&model?.native&&approvalGraph.edges.some(e=>e.target.nodeId===node.id&&e.target.portId==='reference')&&<strong> · {node.params.frameMode==='multi'?'多图参考':node.params.slots===2?'首尾帧':'上游图片作首帧'}</strong>}
           {node.creation?.reference&&<strong> · {({pair:'首尾帧',first:'首帧',multi:'多图参考'})[node.creation.referenceMode]||'参考图'} × {1+(node.creation.extraRefs?.length||0)}</strong>}
-          {canSubmit&&prompt&&<div className="prompt-review">{prompt}</div>}
+          {canSubmit&&prompt&&<div className="prompt-review">{cleanVisualPrompt(prompt,visual)}</div>}
           {canSubmit&&refs.length>0&&review(refs,node.creation?.maskId||upstream('mask')?.params.assetVersionId)}
           {canSubmit&&['videoRef','audioRef','mask'].map(port=>upstream(port)&&<small key={port}>将发送{names[port]} · {upstream(port).title}</small>)}
           {node.params.tier&&node.params.tier!=='default'&&<small> · {node.params.tier}</small>}
@@ -2251,7 +2258,12 @@ function Studio({desktop,hostCatalog}) {
           {node.params.soundtrack&&node.params.soundtrack!=='default'&&<small> · {node.params.soundtrack==='on'?'有声':'静音'}</small>}
           {canSubmit&&!image&&upstream('reference')&&<small>将发送上游生成的图片</small>}</li>
       })}</ul>
-      {budget && <p>并发上限 {budget.concurrency} · 同时提交估算上界 {yuan(budget.waveCents)} · 整次点击估算上界 {yuan(budget.totalCents)}
+      {budget?.unknownCount>0&&<section className="warn unknown-price">
+        <p>有 {budget.unknownCount} 个任务的费用未知。已定价部分小计 {yuan(budget.totalCents)}，实际总额可能超过预算。</p>
+        <label><input type="checkbox" disabled={busy} checked={!!approval.acceptUnknown}
+          onChange={e=>setApproval({...approval,acceptUnknown:e.target.checked})}/> 本次接受未知费用，预算仅检查已定价部分</label>
+      </section>}
+      {budget && !budget.unknownCount && <p>并发上限 {budget.concurrency} · 同时提交估算上界 {yuan(budget.waveCents)} · 整次点击估算上界 {yuan(budget.totalCents)}
         {budget.maxRunCny !== null && ` · 配置的整次预算上限 ¥${budget.maxRunCny.toFixed(2)}`}</p>}
       {canSubmit && <small>预估按本地单价计算。参考素材、分辨率、音轨或用量可能另计，实扣以渠道账单为准。</small>}
       {canSubmit && (paidNodes.some(node => node.creation?.reference) ||
@@ -2260,7 +2272,7 @@ function Studio({desktop,hostCatalog}) {
       {message.error && <p className="warn" role="alert">{message.text}</p>}
       {approval.photo&&busy&&<p role="status">{message.text}</p>}
       <button type="button" data-dialog-cancel disabled={busy&&!approval.photo} onClick={cancelDialog}>取消</button>
-      <button className="primary" type="button" disabled={busy || approval.configurationId!==document.generation.configurationId || Boolean(budgetIssue)||((!flowMode||approval.pins||approval.photo)&&!canSubmit)} onClick={generate}>{approval.photo&&busy?'准备中…':'确认提交'}</button>
+      <button className="primary" type="button" disabled={busy || approval.configurationId!==document.generation.configurationId || Boolean(budgetIssue)||Boolean(budget?.unknownCount&&!approval.acceptUnknown)||((!flowMode||approval.pins||approval.photo)&&!canSubmit)} onClick={generate}>{approval.photo&&busy?'准备中…':'确认提交'}</button>
     </ConfirmDialog>}
   </div>
 }

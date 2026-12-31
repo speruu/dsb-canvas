@@ -1,10 +1,9 @@
-# DSH Canvas (dsh-dsbcanvas)
+# DS Bot Canvas (dsb-canvas)
 
-The infinite-canvas plugin for the DSH desktop app. It shares one codebase and one plugin ID, `dsb-canvas`, with the [DS Bot canvas](https://github.com/speruu/dsb-canvas): arrange references, crop, lay out boards, and wire text, image and video generation into node workflows, with multi-channel model settings and project import/export.
+Create images and short videos, organize assets, and connect generation tasks in DS Bot. The canvas also supports offline arrangement, editing and export. For the DSH desktop app, use the [DSH package](https://github.com/speruu/dsh-dsbcanvas).
 
-**Source version 1.2.3** — public releases are published separately. Video models support extra resolutions, price lookup and tiered estimates. Outpainting and restyling now show costs before processing. Video modes follow model capabilities and let you reorder frames. Configured channels stay visible when credentials are missing. Adds outpaint and image restyle, a reference picker with search plus source and favourite filters and reorderable picks, and a result-node side-by-side compare that saves a composite behind an overwrite guard. Canvas imports keep original PNG/JPEG/WebP up to 64 MiB, and references above 7 MiB use an automatic proportional copy. Channel capability and generation quality vary by provider. Each submission is confirmed on its own from the canvas dock, and once a request is accepted you can change the copy or references and submit again right away; channels run at their existing concurrency limit and queue the rest, local subscriptions queue one at a time, and after an interruption you reconcile existing records before continuing instead of resubmitting. The 4K image wait limit is now 5 minutes instead of 3, and a 502 means reconcile the billing and run records first — nothing is resubmitted automatically. The 1.1.0 starting points, shared style, upstream tracing and local web preview stay in place. The latest installable build is still [v1.0.0-alpha.1](https://github.com/speruu/dsh-dsbcanvas/releases/tag/v1.0.0-alpha.1) (`dsb-canvas-1.0.0-alpha.1.tgz`).
+**Source version 1.3.0** — public releases are published separately. Model Center supports custom HTTPS roots, public prices and local CSV or JSON imports. Visual prompts default to the original text, with optional product presets. Outpainting and restyling now show costs before processing. Video modes follow model capabilities and let you reorder frames. Configured channels stay visible when credentials are missing. Adds outpaint and image restyle, a reference picker with search plus source and favourite filters and reorderable picks, and a result-node side-by-side compare that saves a composite behind an overwrite guard. Canvas imports keep original PNG/JPEG/WebP up to 64 MiB, and references above 7 MiB use an automatic proportional copy. Channel capability and generation quality vary by provider. Each submission is confirmed on its own from the canvas dock, and once a request is accepted you can change the copy or references and submit again right away; channels run at their existing concurrency limit and queue the rest, local subscriptions queue one at a time, and after an interruption you reconcile existing records before continuing instead of resubmitting. The 4K image wait limit is now 5 minutes instead of 3, and a 502 means reconcile the billing and run records first — nothing is resubmitted automatically. The 1.1.0 starting points, shared style, upstream tracing and local web preview stay in place. The latest installable build is still [v1.0.0-alpha.1](https://github.com/speruu/dsh-dsbcanvas/releases/tag/v1.0.0-alpha.1) (`dsb-canvas-1.0.0-alpha.1.tgz`).
 
-> 1.0.0-alpha.1 is a preview: host compatibility, two-way project migration and panel slots were verified in an isolated environment, but **installation in a real DSH client has not been accepted yet**, and real channel generation, subscriptions and billing are unverified. Until 1.2.0 is published publicly, follow the install steps with the 1.0.0-alpha.1 archive.
 
 ## New in 1.1.0
 
@@ -13,19 +12,17 @@ The infinite-canvas plugin for the DSH desktop app. It shares one codebase and o
 - **Find a node and trace its upstream**: locate nodes by name and type, then walk the links back to where the input came from before you change anything.
 - **Local web preview**: a third entry point that needs no host plugin — build the canvas as an offline package and open the same canvas in a local browser. No network, no local CLI scan, and simulation only until a channel is configured. Loopback-only, never shipped with the plugin.
 
-## Install in DSH
+## Install in DS Bot
 
-1. Build in this repository: run `npm ci`, then `npm run pack:hosts`; the DSH archive lands in `dist/dsh-artifacts/`. Or use the published `dsb-canvas-1.0.0-alpha.1.tgz`.
-2. Open the DSH plugin manager, choose a local package, enter the full path of the tgz, then install and enable it. If this host rejects local packages or reports a missing dependency, stop — do not overwrite client files by hand.
-3. **Design mode** appears in the sidebar; open it to reach the canvas.
+1. Run `npm ci` and `npm run pack:hosts` to build from this source. The DS Bot package is `dist/dsb-canvas-1.3.0.tgz`. Keep the archive intact.
+2. In DS Bot, open **Settings → Plugins → Add plugin** and enter `file:` followed by the full local path to the archive.
+3. Check the plugin ID and version, enable the plugin and open **Design mode** in the sidebar.
 
-**Each host is packaged and installed separately.** This repository produces the DSH package only; the DS Bot package is built in the [dsb-canvas](https://github.com/speruu/dsb-canvas) tree. Do not install one archive into both hosts. A wrong package usually shows up as a missing panel or a manifest validation failure.
+## Projects and generation
 
-## Where data lives
-
-- DSH: `$DSH_HOME/data/dsb-canvas/`, or `~/.dsh/data/dsb-canvas/` when `DSH_HOME` is unset
-- Canvas routes go through the DSH host connection service and inherit host permissions; no extra port is opened
-- Local editing, saving and export work without a channel or subscription; real output needs your own channel
+- Export projects as TAR archives to move them between hosts. Each host maintains its own data.
+- Use Model Center to connect an HTTPS service and select models. Configure the named environment variable in the host environment before launching DS Bot.
+- Editing and exporting existing assets work locally. Generation depends on the selected service or subscription.
 
 ## Local web preview
 

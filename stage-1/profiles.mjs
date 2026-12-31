@@ -12,7 +12,7 @@ const validName=name=>typeof name==='string'&&name.trim()===name&&name.length>0&
 export function clean(c) {
   if(c.state!=='configured')return null
   const {baseUrl,credentialEnv,concurrency,maxRunCny,models,imagePath,imageFormat}=c
-  return {protocol:'compatible-v1',baseUrl,credentialEnv,concurrency,maxRunCny,models,imagePath,imageFormat}
+  return {protocol:'compatible-v1',...(c.allowUnknown?{allowUnknown:true}:{}),...(c.customBase?{customBase:true}:{}),baseUrl,credentialEnv,concurrency,maxRunCny,models,imagePath,imageFormat}
 }
 async function read(file,fallback){
   try{return JSON.parse((await readFile(file,'utf8')).replace(/^\uFEFF/,''))}

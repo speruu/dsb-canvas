@@ -4,7 +4,9 @@ import { suggestMask } from './photo-pixels.mjs'
 import photoCss from './photo-tools.css'
 
 const MODES = [{ id: 'expand', name: '扩图' }, { id: 'wash', name: '洗图' }]
+const GENERAL_PROMPT = '改善画面细节，保持原有构图和风格。'
 const WASH_MODES = [
+  { id: 'general', name: '通用洗图' },
   { id: 'real', name: '渲染转实拍' },
   { id: 'realism', name: '真实感增强' },
   { id: 'scene', name: '场景重构' },
@@ -65,10 +67,13 @@ export function PhotoTools({ initial = 'expand', sources = [], assets = [], url,
   const [lock, setLock] = useState('structure')
   const [strength, setStrength] = useState('balanced')
   const [preserve, setPreserve] = useState(() => new Set(PRESERVES.map(item => item.id)))
-  const [washMode, setWashMode] = useState('real')
+  const [washMode, setWashMode] = useState('general')
   const [style, setStyle] = useState('daylight')
   const [tier, setTier] = useState('')
-  const [prompt, setPrompt] = useState('')
+  const generalWash = mode === 'wash' && washMode === 'general'
+  const [generalDraft, setGeneralDraft] = useState(null)
+  const [presetPrompt, setPrompt] = useState('')
+  const prompt = generalWash ? (generalDraft ?? GENERAL_PROMPT) : presetPrompt
   const [styleId, setStyleId] = useState('')
   const [modelId, setModelId] = useState(models[0]?.id || '')
   const [size, setSize] = useState('')
@@ -327,7 +332,7 @@ export function PhotoTools({ initial = 'expand', sources = [], assets = [], url,
       + '%，只填补原图外圈，补全自然光影、材质与生活细节，与外沿无接缝，主体构图保持不动，不添加文字。'
     : washParts.join('')
   const [autoPrompt, setAutoPrompt] = useState(true)
-  useEffect(() => { if (autoPrompt) setPrompt(suggestion) }, [suggestion, autoPrompt])
+  useEffect(() => { if (!generalWash && autoPrompt) setPrompt(suggestion) }, [generalWash, suggestion, autoPrompt])
 
   function saveRecipe() {
     const name = recipeName.trim() || MODES.find(item => item.id === mode).name + '配方'
@@ -349,9 +354,11 @@ export function PhotoTools({ initial = 'expand', sources = [], assets = [], url,
     setStyle(item.style || 'daylight')
     setTier(item.tier || '')
     setPreserve(new Set(item.preserve || []))
-    setPrompt(item.prompt || '')
+    const generalRecipe = item.mode === 'wash' && item.washMode === 'general'
+    if (generalRecipe) setGeneralDraft(item.prompt ?? null)
+    else setPrompt(item.prompt || '')
     setStyleId(item.styleId || '')
-    setAutoPrompt(false)
+    if (!generalRecipe) setAutoPrompt(false)
     if (item.modelId && models.some(entry => entry.id === item.modelId)) setModelId(item.modelId)
     setSize(item.size || '')
   }
@@ -377,6 +384,7 @@ export function PhotoTools({ initial = 'expand', sources = [], assets = [], url,
       setError('请先设置扩展范围，至少一边大于 0%')
       return
     }
+    if (generalWash && !prompt.trim()) { setError('请输入洗图提示词'); return }
     if (mode === 'wash' && lock === 'exact' && (!single || !painted)) {
       setError('绝对锁定需要单图，并先在预览里涂出保护区')
       return
@@ -392,14 +400,15 @@ export function PhotoTools({ initial = 'expand', sources = [], assets = [], url,
         margins: mode === 'expand' ? margins : { top: 0, right: 0, bottom: 0, left: 0 },
         lock: mode === 'wash' ? lock : undefined,
         strength: mode === 'wash' ? strength : undefined,
-        preserve: mode === 'wash' ? [...preserve] : [],
+        ...(generalWash ? { washMode } : {}),
+        preserve: mode === 'wash' && !generalWash ? [...preserve] : [],
       }
       const final = fitParams('image', model, { ...(params || {}), modelId: model.id }, true)
       await submit({
         sources: chosen,
         readMask: needsMask ? () => maskBlob(canvas) : null,
         opts,
-        prompt: prompt.trim(),
+        prompt: generalWash ? prompt : prompt.trim(),
         params: final,
         styleId: mode === 'wash' ? (styleId || undefined) : undefined,
       })
@@ -495,12 +504,14 @@ export function PhotoTools({ initial = 'expand', sources = [], assets = [], url,
                   onClick={() => setWashMode(item.id)}>{item.name}</button>)}
               </div>
               <span className="pt-hint">{{
+                  general: '按提示词处理。商品洗图可选择渲染转实拍等模式。',
                 real: '把渲染图变成真实拍摄，产品原样保留。',
                 realism: '保留现有画面，只提升光照与材质真实感。',
                 scene: '重做场景与光线，产品外观和位置不变。',
                 retouch: '商业修图，清理杂物瑕疵，产品不动。',
               }[washMode]}</span>
             </div>
+            {!generalWash && <>
             <div className="pt-sec">
               <span className="pt-label">摄影风格</span>
               <div className="pt-choices">
@@ -522,6 +533,7 @@ export function PhotoTools({ initial = 'expand', sources = [], assets = [], url,
               <span className="pt-hint">{freeMode ? '自由重绘不使用保护项。'
                 : '勾选项会写进提示词，提醒模型不删改产品本体。'}</span>
             </div>
+            </>}
             <div className="pt-sec">
               <span className="pt-label">保护档位</span>
               <div className="pt-seg">
@@ -529,15 +541,15 @@ export function PhotoTools({ initial = 'expand', sources = [], assets = [], url,
                   onClick={() => setLock(item.id)}>{item.name}</button>)}
               </div>
               <span className="pt-hint">{lock === 'exact' ? '除重绘区域外尽量不改动。'
-                : lock === 'structure' ? '保持构图、主体轮廓与主要色块。' : '允许整体重画，风格更自由。'}</span>
+                : generalWash ? (freeMode?'整图按提示词处理。':'可手绘保护区，构图要求请写在提示词中。') : lock === 'structure' ? '保持构图、主体轮廓与主要色块。' : '允许整体重画，风格更自由。'}</span>
             </div>
-            <div className="pt-sec">
+            {!generalWash && <div className="pt-sec">
               <span className="pt-label">改动强度</span>
               <div className="pt-seg">
                 {STRENGTHS.map(item => <button key={item.id} type="button" aria-pressed={strength === item.id}
                   onClick={() => setStrength(item.id)}>{item.name}</button>)}
               </div>
-            </div>
+            </div>}
             <div className="pt-sec">
               <span className="pt-label">保护区{freeMode ? '' : '（可选）'}</span>
               {freeMode
@@ -559,13 +571,13 @@ export function PhotoTools({ initial = 'expand', sources = [], assets = [], url,
             </div>
           </> : null}
           <div className="pt-sec">
-            <div className="pt-row"><span className="pt-label">额外要求</span>
+            <div className="pt-row"><span className="pt-label">{generalWash ? '洗图提示词' : '额外要求'}</span>
               <button type="button" className="pt-btn" style={{ marginLeft: 'auto' }}
-                onClick={() => { setAutoPrompt(true); setPrompt(suggestion) }}>用建议</button></div>
+                onClick={() => { if (generalWash) setGeneralDraft(null); else { setAutoPrompt(true); setPrompt(suggestion) } }}>用建议</button></div>
             <textarea className="pt-in" rows={3} maxLength={600} value={prompt}
-              onChange={event => { setAutoPrompt(false); setPrompt(event.target.value) }}
+              onChange={event => { if (generalWash) setGeneralDraft(event.target.value); else { setAutoPrompt(false); setPrompt(event.target.value) } }}
               placeholder={mode === 'expand' ? '例如：底部补成浅色石台面，右侧留出浅色空间' : '例如：墙面换成暖白微水泥，保留招牌和窗框'} />
-            <span className="pt-hint">{autoPrompt ? '已按模式生成提示词，可直接修改。' : '已手动修改提示词。'}</span>
+            <span className="pt-hint">{generalWash ? '可直接替换为自己的提示词，不追加商品摄影要求。' : autoPrompt ? '已按模式生成提示词，可直接修改。' : '已手动修改提示词。'}</span>
           </div>
           <details className="pt-details">
             <summary>模型与配方</summary>
@@ -609,7 +621,7 @@ export function PhotoTools({ initial = 'expand', sources = [], assets = [], url,
                   {assets.filter(item => item.id !== primary?.id).map(item =>
                     <option key={item.id} value={item.id}>{label(item)}</option>)}
                 </select>
-                <span className="pt-hint">第 1 张是产品，第 2 张仅借色调与光影，不复制其中物品。</span>
+                <span className="pt-hint">{generalWash ? '第 1 张是原图，第 2 张是风格参考图，请在提示词中说明用途。' : '第 1 张是产品，第 2 张仅借色调与光影，不复制其中物品。'}</span>
               </div>}
               <div className="pt-sec">
                 <span className="pt-label">本项目配方</span>

@@ -36,7 +36,7 @@ for(const base of ['https://one.example.test/v1','https://two.example.test/edge/
       for(const k of ['n','input_references','contents','referenceMode','mask'])assert.ok(!(k in body))
       return Response.json({data:[{b64_json:bytes.toString('base64')}]})
     }})
-  const input={model:name,prompt:'fixture',size:'2K'}
+  const input={model:name,prompt:'fixture',size:'2K',avoidMarks:true}
   const start=calls.length
   for(const references of [[],[first],[other,first],Array(14).fill(first)]){
     const res=await adapter.submitImage({...input,references})
